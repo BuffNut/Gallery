@@ -1,24 +1,39 @@
 package com.videotagger.app
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.DocumentsContract
+import android.util.LruCache
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.*
@@ -26,138 +41,458 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import kotlin.math.max
 
-private data class VideoEntry(val name: String, val uri: Uri)
+private data class FolderSource(val uri: Uri, val name: String)
+private data class VideoEntry(
+    val name: String,
+    val uri: Uri,
+    val sourceUri: Uri,
+    val sourceName: String,
+    val modified: Long,
+    val size: Long
+)
+
+private enum class LibrarySort(val label: String) {
+    NAME_ASC("Name · A to Z"), NAME_DESC("Name · Z to A"),
+    NEWEST("Date · Newest first"), OLDEST("Date · Oldest first"),
+    LARGEST("Size · Largest first"), SMALLEST("Size · Smallest first")
+}
+
+private enum class LibraryLayout { LIST, GRID }
+
+private object ThumbnailCache {
+    private val cache = object : LruCache<String, Bitmap>(
+        (Runtime.getRuntime().maxMemory() / 8 / 1024).toInt()
+    ) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+
+    fun get(key: String): Bitmap? = cache.get(key)
+    fun put(key: String, bitmap: Bitmap) { cache.put(key, bitmap) }
+}
 
 class MainActivity : ComponentActivity() {
-    private var selectedTree by mutableStateOf<Uri?>(null)
+    private var sources by mutableStateOf<List<FolderSource>>(emptyList())
     private var videoItems by mutableStateOf<List<VideoEntry>>(emptyList())
-    private var sourceName by mutableStateOf("No folder selected")
+    private var isScanning by mutableStateOf(false)
+    private var scannedCount by mutableIntStateOf(0)
+    private var scanError by mutableStateOf<String?>(null)
+    private var playingQueue by mutableStateOf<List<VideoEntry>>(emptyList())
     private var playingIndex by mutableIntStateOf(-1)
+    private var scanJob: Job? = null
 
     private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
-            contentResolver.takePersistableUriPermission(
-                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
-            selectedTree = uri
-            sourceName = DocumentFile.fromTreeUri(this, uri)?.name ?: "Selected folder"
-            scanVideos()
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { contentResolver.takePersistableUriPermission(uri, flags) }
+            val source = sourceFor(uri)
+            if (sources.none { it.uri == uri }) {
+                sources = sources + source
+                persistSources()
+                scanVideos()
+            }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        sources = loadSources()
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
-                primary = Color(0xFFB39DDB), background = Color(0xFF101014), surface = Color(0xFF1B1B22)
+                primary = Color(0xFF9C7BFF), secondary = Color(0xFF64B5F6),
+                background = Color(0xFF101014), surface = Color(0xFF1B1B22)
             )) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    if (playingIndex in videoItems.indices) {
+                    if (playingIndex in playingQueue.indices) {
                         InAppVideoPlayer(
-                            videos = videoItems,
+                            videos = playingQueue,
                             startIndex = playingIndex,
-                            onClose = { playingIndex = -1 }
+                            onClose = { playingIndex = -1; playingQueue = emptyList() }
                         )
                     } else {
                         LibraryScreen(
-                            sourceName = sourceName,
+                            sources = sources,
                             videos = videoItems,
-                            canRescan = selectedTree != null,
+                            isScanning = isScanning,
+                            scannedCount = scannedCount,
+                            scanError = scanError,
                             onAddFolder = { folderPicker.launch(null) },
-                            onRescan = { scanVideos() },
-                            onPlay = { index -> playingIndex = index }
+                            onRemoveFolder = ::removeSource,
+                            onRescan = ::scanVideos,
+                            onPlay = { queue, index -> playingQueue = queue; playingIndex = index }
                         )
                     }
                 }
             }
         }
+        if (sources.isNotEmpty()) scanVideos()
+    }
+
+    private fun sourceFor(uri: Uri): FolderSource = FolderSource(
+        uri = uri,
+        name = DocumentFile.fromTreeUri(this, uri)?.name?.takeIf { it.isNotBlank() } ?: "Selected folder"
+    )
+
+    private fun loadSources(): List<FolderSource> {
+        val stored = getSharedPreferences("gallery_library", MODE_PRIVATE)
+            .getStringSet("source_uris", emptySet()).orEmpty()
+        return stored.mapNotNull { value ->
+            val uri = runCatching { Uri.parse(value) }.getOrNull() ?: return@mapNotNull null
+            runCatching { sourceFor(uri) }.getOrNull()
+        }.sortedBy { it.name.lowercase() }
+    }
+
+    private fun persistSources() {
+        getSharedPreferences("gallery_library", MODE_PRIVATE).edit()
+            .putStringSet("source_uris", sources.map { it.uri.toString() }.toSet())
+            .apply()
+    }
+
+    private fun removeSource(source: FolderSource) {
+        sources = sources.filterNot { it.uri == source.uri }
+        persistSources()
+        runCatching {
+            contentResolver.releasePersistableUriPermission(
+                source.uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }
+        scanVideos()
     }
 
     private fun scanVideos() {
-        val tree = selectedTree ?: return
-        val root = DocumentFile.fromTreeUri(this, tree) ?: return
-        val found = mutableListOf<VideoEntry>()
-        fun walk(folder: DocumentFile) {
-            folder.listFiles().forEach { file ->
-                if (file.isDirectory) walk(file)
-                else if (file.isFile && (file.type?.startsWith("video/") == true ||
-                    file.name?.substringAfterLast('.', "")?.lowercase()?.let {
-                        it in setOf("mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v", "ts")
-                    } == true)) {
-                    found += VideoEntry(file.name ?: "Unnamed video", file.uri)
+        scanJob?.cancel()
+        scanJob = lifecycleScope.launch {
+            isScanning = true
+            scannedCount = 0
+            scanError = null
+            if (sources.isEmpty()) {
+                videoItems = emptyList()
+                isScanning = false
+                return@launch
+            }
+            try {
+                val scanSources = sources
+                val result = withContext(Dispatchers.IO) {
+                    val found = LinkedHashMap<String, VideoEntry>()
+                    scanSources.forEach { source ->
+                        coroutineContext.ensureActive()
+                        val root = DocumentFile.fromTreeUri(this@MainActivity, source.uri)
+                        if (root != null && root.canRead()) {
+                            suspend fun walk(folder: DocumentFile) {
+                                coroutineContext.ensureActive()
+                                folder.listFiles().forEach { file ->
+                                    coroutineContext.ensureActive()
+                                    if (file.isDirectory) {
+                                        walk(file)
+                                    } else if (isVideo(file)) {
+                                        val documentId = runCatching { DocumentsContract.getDocumentId(file.uri) }
+                                            .getOrNull()?.takeIf { it.isNotBlank() }
+                                        val key = if (documentId != null) "${file.uri.authority}:$documentId"
+                                            else file.uri.toString()
+                                        found.putIfAbsent(key, VideoEntry(
+                                            name = file.name ?: "Unnamed video",
+                                            uri = file.uri,
+                                            sourceUri = source.uri,
+                                            sourceName = source.name,
+                                            modified = file.lastModified(),
+                                            size = file.length()
+                                        ))
+                                        if (found.size % 25 == 0) {
+                                            withContext(Dispatchers.Main) { scannedCount = found.size }
+                                        }
+                                    }
+                                }
+                            }
+                            try {
+                                walk(root)
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (error: SecurityException) {
+                                throw error
+                            } catch (_: Exception) {
+                                // Keep videos found in other folders if one provider directory is unreadable.
+                            }
+                        }
+                    }
+                    found.values.toList()
                 }
+                videoItems = result
+                scannedCount = result.size
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: SecurityException) {
+                scanError = "Folder access was revoked. Remove and add the folder again."
+            } catch (error: Exception) {
+                scanError = "Couldn't finish scanning the selected folders. Try rescanning."
+            } finally {
+                isScanning = false
             }
         }
-        walk(root)
-        videoItems = found.sortedBy { it.name.lowercase() }
     }
+
+    private fun isVideo(file: DocumentFile): Boolean = file.isFile && (
+        file.type?.startsWith("video/") == true ||
+            file.name?.substringAfterLast('.', "")?.lowercase()?.let {
+                it in setOf("mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v", "ts", "mpeg", "mpg")
+            } == true
+        )
 }
 
 @Composable
 private fun LibraryScreen(
-    sourceName: String,
+    sources: List<FolderSource>,
     videos: List<VideoEntry>,
-    canRescan: Boolean,
+    isScanning: Boolean,
+    scannedCount: Int,
+    scanError: String?,
     onAddFolder: () -> Unit,
+    onRemoveFolder: (FolderSource) -> Unit,
     onRescan: () -> Unit,
-    onPlay: (Int) -> Unit
+    onPlay: (List<VideoEntry>, Int) -> Unit
 ) {
-    Column(Modifier.fillMaxSize().padding(20.dp)) {
-        Text("VideoTagger", style = MaterialTheme.typography.headlineMedium)
-        Spacer(Modifier.height(6.dp))
-        Text("Your local video library", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(20.dp))
+    var selectedSource by remember { mutableStateOf<Uri?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var sort by remember { mutableStateOf(LibrarySort.NAME_ASC) }
+    var layout by remember { mutableStateOf(LibraryLayout.GRID) }
+    var showManageSources by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
+
+    val displayedVideos = remember(videos, selectedSource, searchQuery, sort) {
+        val query = searchQuery.trim()
+        videos.asSequence()
+            .filter { selectedSource == null || it.sourceUri == selectedSource }
+            .filter { query.isEmpty() || it.name.contains(query, ignoreCase = true) }
+            .let { sequence -> when (sort) {
+                LibrarySort.NAME_ASC -> sequence.sortedBy { it.name.lowercase() }
+                LibrarySort.NAME_DESC -> sequence.sortedByDescending { it.name.lowercase() }
+                LibrarySort.NEWEST -> sequence.sortedByDescending { it.modified }
+                LibrarySort.OLDEST -> sequence.sortedBy { it.modified }
+                LibrarySort.LARGEST -> sequence.sortedByDescending { it.size }
+                LibrarySort.SMALLEST -> sequence.sortedBy { it.size }
+            } }.toList()
+    }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Folder, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
-                Text(sourceName, style = MaterialTheme.typography.titleMedium)
-                Text("${videos.size} videos found", style = MaterialTheme.typography.bodySmall)
+                Text("Gallery", style = MaterialTheme.typography.headlineMedium)
+                Text("Your local video library", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            IconButton(onClick = onRescan, enabled = canRescan) {
-                Icon(Icons.Default.Refresh, contentDescription = "Rescan")
+            IconButton(onClick = onRescan, enabled = sources.isNotEmpty() && !isScanning) {
+                Icon(Icons.Default.Refresh, contentDescription = "Rescan folders")
+            }
+            TextButton(onClick = { showManageSources = true }) { Text("Sources") }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = selectedSource == null, onClick = { selectedSource = null }, label = { Text("All folders") })
+            sources.forEach { source ->
+                FilterChip(
+                    selected = selectedSource == source.uri,
+                    onClick = { selectedSource = source.uri },
+                    label = { Text(source.name, maxLines = 1) },
+                    leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                )
             }
         }
-        Spacer(Modifier.height(12.dp))
-        Button(onClick = onAddFolder, modifier = Modifier.fillMaxWidth()) { Text("Add video folder") }
-        Spacer(Modifier.height(18.dp))
-        if (videos.isEmpty()) {
-            Text("Choose a folder containing videos to start.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                placeholder = { Text("Search filenames") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) }
+            )
+            Box {
+                TextButton(onClick = { showSortMenu = true }) { Text("Sort") }
+                DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                    LibrarySort.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(option.label) },
+                            onClick = { sort = option; showSortMenu = false },
+                            leadingIcon = if (sort == option) ({ Text("✓") }) else null
+                        )
+                    }
+                }
+            }
+            IconButton(onClick = { layout = if (layout == LibraryLayout.GRID) LibraryLayout.LIST else LibraryLayout.GRID }) {
+                Icon(
+                    if (layout == LibraryLayout.GRID) Icons.Default.List else Icons.Default.GridView,
+                    contentDescription = if (layout == LibraryLayout.GRID) "Switch to list view" else "Switch to grid view"
+                )
+            }
+        }
+
+        if (isScanning) {
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text("Scanning folders… $scannedCount videos found", style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        scanError?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 8.dp))
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("${displayedVideos.size} videos", style = MaterialTheme.typography.labelLarge)
+            Text(sort.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.height(8.dp))
+
+        if (displayedVideos.isEmpty()) {
+            Column(Modifier.fillMaxWidth().weight(1f), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center) {
+                Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(42.dp),
+                    tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.height(12.dp))
+                Text(if (sources.isEmpty()) "Add a folder to start your library." else "No videos match this view.")
+                if (sources.isEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = onAddFolder) { Text("Add video folder") }
+                }
+            }
+        } else if (layout == LibraryLayout.GRID) {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 148.dp),
+                contentPadding = PaddingValues(bottom = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                items(displayedVideos, key = { it.uri.toString() }) { video ->
+                    Card(Modifier.fillMaxWidth().clickable { onPlay(displayedVideos, displayedVideos.indexOf(video)) }) {
+                        Column {
+                            VideoThumbnail(video, Modifier.fillMaxWidth().height(104.dp))
+                            Column(Modifier.padding(10.dp)) {
+                                Text(video.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodyMedium)
+                                Text(video.sourceName, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(videos) { video ->
-                    val index = videos.indexOf(video)
-                    Card(Modifier.fillMaxWidth().clickable { onPlay(index) }) {
-                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("▶", color = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(12.dp))
-                            Text(video.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp),
+                contentPadding = PaddingValues(bottom = 16.dp)) {
+                items(displayedVideos, key = { it.uri.toString() }) { video ->
+                    Card(Modifier.fillMaxWidth().clickable { onPlay(displayedVideos, displayedVideos.indexOf(video)) }) {
+                        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            VideoThumbnail(video, Modifier.size(width = 96.dp, height = 64.dp))
+                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                Text(video.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(video.sourceName, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text(formatBytes(video.size), style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
             }
         }
-        Spacer(Modifier.weight(1f))
-        Text("Prototype build · Local folder access", style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+
+    if (showManageSources) {
+        AlertDialog(
+            onDismissRequest = { showManageSources = false },
+            title = { Text("Folder sources") },
+            text = {
+                Column {
+                    if (sources.isEmpty()) Text("No folders added yet.")
+                    sources.forEach { source ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text(source.name, Modifier.weight(1f).padding(horizontal = 8.dp), maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                            IconButton(onClick = { onRemoveFolder(source); if (selectedSource == source.uri) selectedSource = null }) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "Remove ${source.name}")
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(onClick = onAddFolder, modifier = Modifier.fillMaxWidth()) { Text("Add folder") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showManageSources = false }) { Text("Done") } }
+        )
+    }
+}
+
+@Composable
+private fun VideoThumbnail(video: VideoEntry, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val key = "${video.uri}:${video.modified}:${video.size}"
+    val bitmap by produceState<Bitmap?>(initialValue = ThumbnailCache.get(key), key1 = key) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) {
+                ThumbnailCache.get(key) ?: runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        context.contentResolver.loadThumbnail(video.uri, android.util.Size(480, 270), null)
+                    } else {
+                        val retriever = MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(context, video.uri)
+                            retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        } finally {
+                            retriever.release()
+                        }
+                    }
+                }.getOrNull()?.also { ThumbnailCache.put(key, it) }
+            }
+        }
+    }
+    Box(modifier.background(Color(0xFF292932)), contentAlignment = Alignment.Center) {
+        if (bitmap != null) {
+            Image(bitmap!!.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop)
+        } else {
+            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color(0xFFB5A2E8),
+                modifier = Modifier.size(32.dp))
+        }
+    }
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes <= 0 -> ""
+    bytes >= 1024L * 1024 * 1024 -> "%.1f GB".format(bytes / (1024.0 * 1024 * 1024))
+    bytes >= 1024L * 1024 -> "%.0f MB".format(bytes / (1024.0 * 1024))
+    else -> "%.0f KB".format(bytes / 1024.0)
 }
 
 @Composable
@@ -177,16 +512,11 @@ private fun InAppVideoPlayer(
     var isSeeking by remember { mutableStateOf(false) }
     val savedPositions = remember { mutableStateMapOf<String, Long>() }
 
-    val player = remember {
-        ExoPlayer.Builder(context).build().apply {
-            playWhenReady = true
-        }
-    }
+    val player = remember { ExoPlayer.Builder(context).build().apply { playWhenReady = true } }
 
     fun loadVideo(index: Int) {
         if (index !in videos.indices) return
-        if (player.currentMediaItem != null && currentIndex in videos.indices &&
-            player.playbackState != Player.STATE_ENDED) {
+        if (player.currentMediaItem != null && currentIndex in videos.indices && player.playbackState != Player.STATE_ENDED) {
             savedPositions[videos[currentIndex].uri.toString()] = player.currentPosition.coerceAtLeast(0L)
         }
         currentIndex = index
@@ -206,28 +536,21 @@ private fun InAppVideoPlayer(
                     if (currentIndex < videos.lastIndex) {
                         savedPositions[videos[currentIndex].uri.toString()] = 0L
                         loadVideo(currentIndex + 1)
-                    } else {
-                        controlsVisible = true
-                    }
+                    } else controlsVisible = true
                 }
             }
         }
         player.addListener(listener)
         loadVideo(startIndex)
         onDispose {
-            if (currentIndex in videos.indices) {
-                savedPositions[videos[currentIndex].uri.toString()] = player.currentPosition
-            }
+            if (currentIndex in videos.indices) savedPositions[videos[currentIndex].uri.toString()] = player.currentPosition
             player.removeListener(listener)
             player.release()
         }
     }
 
     LaunchedEffect(controlsVisible, isPlaying) {
-        if (controlsVisible && isPlaying) {
-            delay(3500)
-            controlsVisible = false
-        }
+        if (controlsVisible && isPlaying) { delay(3500); controlsVisible = false }
     }
     LaunchedEffect(player) {
         while (true) {
@@ -265,80 +588,45 @@ private fun InAppVideoPlayer(
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
-            factory = { viewContext ->
-                PlayerView(viewContext).apply {
-                    useController = false
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    setPlayer(player)
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                }
-            },
+            factory = { viewContext -> PlayerView(viewContext).apply {
+                useController = false
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                setPlayer(player)
+                setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+            } },
             update = { it.player = player }
         )
-        Box(
-            Modifier.fillMaxSize().pointerInput(Unit) {
-                detectTapGestures(onTap = { controlsVisible = !controlsVisible })
-            }
-        )
+        Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { controlsVisible = !controlsVisible }) })
         if (controlsVisible) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.38f)))
-            Row(
-                Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(horizontal = 8.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onClose) {
-                    Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White)
-                }
-                Text(
-                    videos.getOrNull(currentIndex)?.name.orEmpty(),
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+            Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White) }
+                Text(videos.getOrNull(currentIndex)?.name.orEmpty(), color = Color.White, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             }
-            Row(
-                Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 30.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 30.dp),
+                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { if (currentIndex > 0) loadVideo(currentIndex - 1) }, enabled = currentIndex > 0) {
-                    Icon(Icons.Default.SkipPrevious, contentDescription = "Previous video", tint = Color.White,
-                        modifier = Modifier.size(42.dp))
+                    Icon(Icons.Default.SkipPrevious, contentDescription = "Previous video", tint = Color.White, modifier = Modifier.size(42.dp))
                 }
                 Spacer(Modifier.width(28.dp))
-                FilledIconButton(
-                    onClick = { if (player.isPlaying) player.pause() else player.play() },
-                    modifier = Modifier.size(68.dp),
-                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.White)
-                ) {
-                    Icon(
-                        if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
-                        tint = Color.Black,
-                        modifier = Modifier.size(38.dp)
-                    )
+                FilledIconButton(onClick = { if (player.isPlaying) player.pause() else player.play() }, modifier = Modifier.size(68.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.White)) {
+                    Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause" else "Play", tint = Color.Black, modifier = Modifier.size(38.dp))
                 }
                 Spacer(Modifier.width(28.dp))
                 IconButton(onClick = { if (currentIndex < videos.lastIndex) loadVideo(currentIndex + 1) },
                     enabled = currentIndex < videos.lastIndex) {
-                    Icon(Icons.Default.SkipNext, contentDescription = "Next video", tint = Color.White,
-                        modifier = Modifier.size(42.dp))
+                    Icon(Icons.Default.SkipNext, contentDescription = "Next video", tint = Color.White, modifier = Modifier.size(42.dp))
                 }
             }
-            Column(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp, vertical = 12.dp)
-            ) {
-                Slider(
-                    value = seekValue.coerceIn(0f, 1f),
-                    onValueChange = { seekValue = it; isSeeking = true },
-                    onValueChangeFinished = {
-                        if (duration > 0) player.seekTo((seekValue * duration).toLong())
-                        isSeeking = false
-                    },
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp, vertical = 12.dp)) {
+                Slider(value = seekValue.coerceIn(0f, 1f), onValueChange = { seekValue = it; isSeeking = true },
+                    onValueChangeFinished = { if (duration > 0) player.seekTo((seekValue * duration).toLong()); isSeeking = false },
                     colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.35f))
-                )
+                        inactiveTrackColor = Color.White.copy(alpha = 0.35f)))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(formatTime(if (isSeeking) (seekValue * duration).toLong() else position), color = Color.White,
                         style = MaterialTheme.typography.labelMedium)

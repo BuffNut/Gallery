@@ -1,5 +1,5 @@
 <resources>
-    <style name="Theme.VideoTagger" parent="android:style/Theme.Material.NoActionBar">
+    <style name="Theme.Gallery" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:colorAccent">#B39DDB</item>
         <item name="android:statusBarColor">#101014</item>

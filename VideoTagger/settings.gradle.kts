@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "VideoTagger"
+rootProject.name = "Gallery"
 include(":app")

@@ -1,23 +1,19 @@
-# VideoTagger
+# Gallery Android app
 
-A small Android prototype for browsing local video folders. This is an early scaffold, not the complete feature set previously discussed. Current prototype version: 0.2.0.
+This Android app is an offline video library built with Kotlin, Jetpack Compose, DocumentFile, and Media3. Minimum Android version is API 26; the project uses Java 17 and compiles against SDK 35.
 
-## Build with GitHub Actions
+## Current functionality
 
-The included workflow at `.github/workflows/build.yml` builds a debug APK on every push and on manual workflow dispatch. After a successful run, download the `VideoTagger-debug` artifact from the Actions run page and extract `app-debug.apk`.
+- Add and persist multiple folders selected with Android's Storage Access Framework.
+- Recursively scan folders away from the UI thread and show scan progress.
+- Filter the library by source and search filenames.
+- Switch between grid and list layouts.
+- Sort by filename, modified date, or file size.
+- Load video thumbnails asynchronously and cache them in memory.
+- Play videos in the integrated full-screen Media3 player. Next and previous follow the current displayed order.
 
-## Current prototype functionality
+Tags, Room persistence, Shorts, technical metadata filters, file operations, and advanced playback settings are not implemented yet.
 
-- Select a folder using Android's system folder picker.
-- Recursively scan that folder and its subfolders for common video formats.
-- Display detected videos in a simple list.
-- Play videos inside the app in a full-screen Media3 player.
-- Tap the video to show or hide controls.
-- Previous/next controls and automatic next-video playback follow the displayed alphabetical library order.
-- Seek bar, elapsed/total time, and in-session playback-position memory.
+## Build
 
-## Not yet implemented
-
-Manual tag assignment, metadata filters, Shorts feed and watched-state database, grid/list modes, sorting controls, per-folder playback behavior, advanced player settings (speed, loop, configurable gestures and persistent playback position), file operations, duplicate detection, and the complete settings interface remain future work.
-
-Minimum Android version: Android 8.0 (API 26). Compile SDK: 35. JDK: 17. Gradle: 8.9.
+Run `gradle assembleDebug` from this directory. The repository workflow runs the same command and uploads `app/build/outputs/apk/debug/app-debug.apk` as the `VideoTagger-debug` artifact.
