@@ -11,8 +11,11 @@ This Android app is an offline video library built with Kotlin, Jetpack Compose,
 - Sort by filename, modified date, or file size.
 - Load video thumbnails asynchronously and cache them in memory.
 - Play videos in the integrated full-screen Media3 player. Next and previous follow the current displayed order.
+- Persist folder sources, scanned video records, tags, and video/tag relationships in Room.
+- Create, rename, and delete manual tags; assign or remove tags from selected videos in batches.
+- Filter videos by selected tags with ANY (OR) or ALL (AND) matching.
 
-Tags, Room persistence, Shorts, technical metadata filters, file operations, and advanced playback settings are not implemented yet.
+Shorts, technical metadata filters, file operations, and advanced playback settings are not implemented yet.
 
 ## Build
 

@@ -58,6 +58,10 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.videotagger.app.data.FolderSourceEntity
+import com.videotagger.app.data.GalleryDatabase
+import com.videotagger.app.data.TagEntity
+import com.videotagger.app.data.VideoEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
@@ -65,6 +69,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collect
 import kotlin.coroutines.coroutineContext
 import kotlin.math.max
 
@@ -75,7 +81,8 @@ private data class VideoEntry(
     val sourceUri: Uri,
     val sourceName: String,
     val modified: Long,
-    val size: Long
+    val size: Long,
+    val tagIds: Set<Long> = emptySet()
 )
 
 private enum class LibrarySort(val label: String) {
@@ -98,8 +105,10 @@ private object ThumbnailCache {
 }
 
 class MainActivity : ComponentActivity() {
+    private lateinit var database: GalleryDatabase
     private var sources by mutableStateOf<List<FolderSource>>(emptyList())
     private var videoItems by mutableStateOf<List<VideoEntry>>(emptyList())
+    private var tags by mutableStateOf<List<TagEntity>>(emptyList())
     private var isScanning by mutableStateOf(false)
     private var scannedCount by mutableIntStateOf(0)
     private var scanError by mutableStateOf<String?>(null)
@@ -113,16 +122,18 @@ class MainActivity : ComponentActivity() {
             runCatching { contentResolver.takePersistableUriPermission(uri, flags) }
             val source = sourceFor(uri)
             if (sources.none { it.uri == uri }) {
-                sources = sources + source
-                persistSources()
-                scanVideos()
+                lifecycleScope.launch {
+                    database.folderSourceDao().upsert(FolderSourceEntity(uri.toString(), source.name))
+                    sources = (sources + source).distinctBy { it.uri }
+                    scanVideos()
+                }
             }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        sources = loadSources()
+        database = GalleryDatabase.get(this)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
                 primary = Color(0xFF9C7BFF), secondary = Color(0xFF64B5F6),
@@ -139,19 +150,25 @@ class MainActivity : ComponentActivity() {
                         LibraryScreen(
                             sources = sources,
                             videos = videoItems,
+                            tags = tags,
                             isScanning = isScanning,
                             scannedCount = scannedCount,
                             scanError = scanError,
                             onAddFolder = { folderPicker.launch(null) },
                             onRemoveFolder = ::removeSource,
                             onRescan = ::scanVideos,
+                            onCreateTag = ::createTag,
+                            onRenameTag = ::renameTag,
+                            onDeleteTag = ::deleteTag,
+                            onEditTags = ::editTags,
                             onPlay = { queue, index -> playingQueue = queue; playingIndex = index }
                         )
                     }
                 }
             }
         }
-        if (sources.isNotEmpty()) scanVideos()
+        observeDatabase()
+        migrateLegacySourcesAndScan()
     }
 
     private fun sourceFor(uri: Uri): FolderSource = FolderSource(
@@ -159,7 +176,7 @@ class MainActivity : ComponentActivity() {
         name = DocumentFile.fromTreeUri(this, uri)?.name?.takeIf { it.isNotBlank() } ?: "Selected folder"
     )
 
-    private fun loadSources(): List<FolderSource> {
+    private fun loadLegacySources(): List<FolderSource> {
         val stored = getSharedPreferences("gallery_library", MODE_PRIVATE)
             .getStringSet("source_uris", emptySet()).orEmpty()
         return stored.mapNotNull { value ->
@@ -168,22 +185,75 @@ class MainActivity : ComponentActivity() {
         }.sortedBy { it.name.lowercase() }
     }
 
-    private fun persistSources() {
-        getSharedPreferences("gallery_library", MODE_PRIVATE).edit()
-            .putStringSet("source_uris", sources.map { it.uri.toString() }.toSet())
-            .apply()
+    private fun removeSource(source: FolderSource) {
+        lifecycleScope.launch {
+            database.folderSourceDao().delete(source.uri.toString())
+            database.videoDao().markSourceUnavailable(source.uri.toString())
+            sources = sources.filterNot { it.uri == source.uri }
+            scanVideos()
+        }
+        runCatching {
+            contentResolver.releasePersistableUriPermission(source.uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
     }
 
-    private fun removeSource(source: FolderSource) {
-        sources = sources.filterNot { it.uri == source.uri }
-        persistSources()
-        runCatching {
-            contentResolver.releasePersistableUriPermission(
-                source.uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
+    private fun observeDatabase() {
+        lifecycleScope.launch {
+            database.folderSourceDao().observeAll().collect { rows ->
+                sources = rows.map { FolderSource(Uri.parse(it.uri), it.name) }
+            }
         }
-        scanVideos()
+        lifecycleScope.launch {
+            database.tagDao().observeAll().collect { tags = it }
+        }
+        lifecycleScope.launch {
+            combine(database.videoDao().observeAvailable(), database.tagDao().observeAssignments()) { videoRows, assignments ->
+                val tagMap = assignments.groupBy { it.videoUri }.mapValues { (_, refs) -> refs.map { it.tagId }.toSet() }
+                videoRows.map { row ->
+                    VideoEntry(row.name, Uri.parse(row.uri), Uri.parse(row.sourceUri), row.sourceName,
+                        row.modified, row.size, tagMap[row.uri].orEmpty())
+                }
+            }.collect { videoItems = it }
+        }
+    }
+
+    private fun migrateLegacySourcesAndScan() {
+        lifecycleScope.launch {
+            val existing = database.folderSourceDao().getAll()
+            if (existing.isEmpty()) {
+                val legacy = loadLegacySources()
+                if (legacy.isNotEmpty()) {
+                    database.folderSourceDao().upsertAll(legacy.map { FolderSourceEntity(it.uri.toString(), it.name) })
+                }
+            }
+            sources = database.folderSourceDao().getAll().map { FolderSource(Uri.parse(it.uri), it.name) }
+            scanVideos()
+        }
+    }
+
+    private fun createTag(name: String) {
+        val normalized = name.trim()
+        if (normalized.isNotEmpty()) lifecycleScope.launch {
+            database.tagDao().insert(TagEntity(name = normalized))
+        }
+    }
+
+    private fun renameTag(id: Long, name: String) {
+        val normalized = name.trim()
+        if (normalized.isNotEmpty()) lifecycleScope.launch {
+            runCatching { database.tagDao().rename(id, normalized) }
+        }
+    }
+
+    private fun deleteTag(id: Long) {
+        lifecycleScope.launch { database.tagDao().deleteById(id) }
+    }
+
+    private fun editTags(videoUris: Set<String>, tagIds: Set<Long>, add: Boolean) {
+        if (videoUris.isNotEmpty() && tagIds.isNotEmpty()) lifecycleScope.launch {
+            database.tagDao().editAssignments(videoUris.toList(), tagIds.toList(), add)
+        }
     }
 
     private fun scanVideos() {
@@ -193,7 +263,7 @@ class MainActivity : ComponentActivity() {
             scannedCount = 0
             scanError = null
             if (sources.isEmpty()) {
-                videoItems = emptyList()
+                database.videoDao().markAllUnavailable()
                 isScanning = false
                 return@launch
             }
@@ -243,7 +313,14 @@ class MainActivity : ComponentActivity() {
                     }
                     found.values.toList()
                 }
-                videoItems = result
+                database.videoDao().reconcileScan(result.map { video -> VideoEntity(
+                    uri = video.uri.toString(),
+                    sourceUri = video.sourceUri.toString(),
+                    sourceName = video.sourceName,
+                    name = video.name,
+                    modified = video.modified,
+                    size = video.size
+                ) })
                 scannedCount = result.size
             } catch (error: CancellationException) {
                 throw error
@@ -269,12 +346,17 @@ class MainActivity : ComponentActivity() {
 private fun LibraryScreen(
     sources: List<FolderSource>,
     videos: List<VideoEntry>,
+    tags: List<TagEntity>,
     isScanning: Boolean,
     scannedCount: Int,
     scanError: String?,
     onAddFolder: () -> Unit,
     onRemoveFolder: (FolderSource) -> Unit,
     onRescan: () -> Unit,
+    onCreateTag: (String) -> Unit,
+    onRenameTag: (Long, String) -> Unit,
+    onDeleteTag: (Long) -> Unit,
+    onEditTags: (Set<String>, Set<Long>, Boolean) -> Unit,
     onPlay: (List<VideoEntry>, Int) -> Unit
 ) {
     var selectedSource by remember { mutableStateOf<Uri?>(null) }
@@ -282,13 +364,27 @@ private fun LibraryScreen(
     var sort by remember { mutableStateOf(LibrarySort.NAME_ASC) }
     var layout by remember { mutableStateOf(LibraryLayout.GRID) }
     var showManageSources by remember { mutableStateOf(false) }
+    var showManageTags by remember { mutableStateOf(false) }
+    var showAssignTags by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedVideoUris by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedTagIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var requireAllTags by remember { mutableStateOf(false) }
+    var newTagName by remember { mutableStateOf("") }
+    var tagError by remember { mutableStateOf<String?>(null) }
+    var renameTarget by remember { mutableStateOf<TagEntity?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+    var deleteTarget by remember { mutableStateOf<TagEntity?>(null) }
+    val activeTagFilter = selectedTagIds
 
-    val displayedVideos = remember(videos, selectedSource, searchQuery, sort) {
+    val displayedVideos = remember(videos, selectedSource, searchQuery, sort, activeTagFilter, requireAllTags) {
         val query = searchQuery.trim()
         videos.asSequence()
             .filter { selectedSource == null || it.sourceUri == selectedSource }
             .filter { query.isEmpty() || it.name.contains(query, ignoreCase = true) }
+            .filter { activeTagFilter.isEmpty() || if (requireAllTags) it.tagIds.containsAll(activeTagFilter)
+                else it.tagIds.any(activeTagFilter::contains) }
             .let { sequence -> when (sort) {
                 LibrarySort.NAME_ASC -> sequence.sortedBy { it.name.lowercase() }
                 LibrarySort.NAME_DESC -> sequence.sortedByDescending { it.name.lowercase() }
@@ -309,6 +405,15 @@ private fun LibraryScreen(
                 Icon(Icons.Default.Refresh, contentDescription = "Rescan folders")
             }
             TextButton(onClick = { showManageSources = true }) { Text("Sources") }
+            if (selectionMode) {
+                TextButton(onClick = { showAssignTags = true }, enabled = selectedVideoUris.isNotEmpty()) {
+                    Text("Tag (${selectedVideoUris.size})")
+                }
+                TextButton(onClick = { selectionMode = false; selectedVideoUris = emptySet() }) { Text("Done") }
+            } else {
+                TextButton(onClick = { showManageTags = true }) { Text("Tags") }
+                TextButton(onClick = { selectionMode = true; selectedVideoUris = emptySet() }) { Text("Select") }
+            }
         }
 
         Spacer(Modifier.height(12.dp))
@@ -321,6 +426,23 @@ private fun LibraryScreen(
                     label = { Text(source.name, maxLines = 1) },
                     leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) }
                 )
+            }
+        }
+
+        if (tags.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = { requireAllTags = !requireAllTags }) {
+                    Text(if (requireAllTags) "ALL" else "ANY")
+                }
+                tags.forEach { tag ->
+                    FilterChip(
+                        selected = tag.id in activeTagFilter,
+                        onClick = { selectedTagIds = if (tag.id in selectedTagIds) selectedTagIds - tag.id else selectedTagIds + tag.id },
+                        label = { Text(tag.name, maxLines = 1) }
+                    )
+                }
             }
         }
 
@@ -392,7 +514,12 @@ private fun LibraryScreen(
                 modifier = Modifier.weight(1f)
             ) {
                 items(displayedVideos, key = { it.uri.toString() }) { video ->
-                    Card(Modifier.fillMaxWidth().clickable { onPlay(displayedVideos, displayedVideos.indexOf(video)) }) {
+                    Card(Modifier.fillMaxWidth().clickable {
+                        if (selectionMode) selectedVideoUris = if (video.uri.toString() in selectedVideoUris)
+                            selectedVideoUris - video.uri.toString() else selectedVideoUris + video.uri.toString()
+                        else onPlay(displayedVideos, displayedVideos.indexOf(video))
+                    }, colors = CardDefaults.cardColors(containerColor = if (video.uri.toString() in selectedVideoUris)
+                        MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)) {
                         Column {
                             VideoThumbnail(video, Modifier.fillMaxWidth().height(104.dp))
                             Column(Modifier.padding(10.dp)) {
@@ -401,6 +528,7 @@ private fun LibraryScreen(
                                 Text(video.sourceName, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                VideoTagLabels(video, tags)
                             }
                         }
                     }
@@ -410,7 +538,12 @@ private fun LibraryScreen(
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp),
                 contentPadding = PaddingValues(bottom = 16.dp)) {
                 items(displayedVideos, key = { it.uri.toString() }) { video ->
-                    Card(Modifier.fillMaxWidth().clickable { onPlay(displayedVideos, displayedVideos.indexOf(video)) }) {
+                    Card(Modifier.fillMaxWidth().clickable {
+                        if (selectionMode) selectedVideoUris = if (video.uri.toString() in selectedVideoUris)
+                            selectedVideoUris - video.uri.toString() else selectedVideoUris + video.uri.toString()
+                        else onPlay(displayedVideos, displayedVideos.indexOf(video))
+                    }, colors = CardDefaults.cardColors(containerColor = if (video.uri.toString() in selectedVideoUris)
+                        MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)) {
                         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             VideoThumbnail(video, Modifier.size(width = 96.dp, height = 64.dp))
                             Column(Modifier.weight(1f).padding(start = 12.dp)) {
@@ -418,6 +551,7 @@ private fun LibraryScreen(
                                 Text(video.sourceName, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                VideoTagLabels(video, tags)
                             }
                             Text(formatBytes(video.size), style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -451,6 +585,120 @@ private fun LibraryScreen(
             },
             confirmButton = { TextButton(onClick = { showManageSources = false }) { Text("Done") } }
         )
+    }
+
+    if (showManageTags) {
+        AlertDialog(
+            onDismissRequest = { showManageTags = false },
+            title = { Text("Manage tags") },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = newTagName,
+                            onValueChange = { newTagName = it; tagError = null },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            label = { Text("New tag") }
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = {
+                            val normalized = newTagName.trim()
+                            if (normalized.isEmpty()) tagError = "Enter a tag name."
+                            else if (tags.any { it.name.equals(normalized, ignoreCase = true) }) tagError = "That tag already exists."
+                            else { onCreateTag(normalized); newTagName = ""; tagError = null }
+                        }) { Text("Add") }
+                    }
+                    tagError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                    Spacer(Modifier.height(8.dp))
+                    if (tags.isEmpty()) Text("Create tags to organize videos.")
+                    else Column(Modifier.verticalScroll(rememberScrollState())) {
+                        tags.forEach { tag ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(tag.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                TextButton(onClick = { renameTarget = tag; renameDraft = tag.name }) { Text("Rename") }
+                                TextButton(onClick = { deleteTarget = tag }) { Text("Delete") }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showManageTags = false }) { Text("Done") } }
+        )
+    }
+
+    if (showAssignTags) {
+        var assignmentTagIds by remember(showAssignTags) { mutableStateOf(emptySet<Long>()) }
+        var addMode by remember(showAssignTags) { mutableStateOf(true) }
+        AlertDialog(
+            onDismissRequest = { showAssignTags = false },
+            title = { Text("Tags for ${selectedVideoUris.size} videos") },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = addMode, onClick = { addMode = true }, label = { Text("Add") })
+                        FilterChip(selected = !addMode, onClick = { addMode = false }, label = { Text("Remove") })
+                    }
+                    Text(if (addMode) "Add checked tags to every selected video." else "Remove checked tags from every selected video.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (tags.isEmpty()) Text("Create tags first using the Tags button.")
+                    else Column(Modifier.verticalScroll(rememberScrollState())) {
+                        tags.forEach { tag ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = tag.id in assignmentTagIds, onCheckedChange = { checked ->
+                                    assignmentTagIds = if (checked) assignmentTagIds + tag.id else assignmentTagIds - tag.id
+                                })
+                                Text(tag.name)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onEditTags(selectedVideoUris, assignmentTagIds, addMode)
+                    showAssignTags = false
+                }) { Text(if (addMode) "Add tags" else "Remove tags") }
+            },
+            dismissButton = { TextButton(onClick = { showAssignTags = false }) { Text("Cancel") } }
+        )
+    }
+
+    renameTarget?.let { tag ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename tag") },
+            text = { OutlinedTextField(value = renameDraft, onValueChange = { renameDraft = it }, singleLine = true) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val normalized = renameDraft.trim()
+                    if (normalized.isNotEmpty() && tags.none { it.id != tag.id && it.name.equals(normalized, true) }) {
+                        onRenameTag(tag.id, normalized)
+                        renameTarget = null
+                    } else tagError = "Enter a unique tag name."
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } }
+        )
+    }
+
+    deleteTarget?.let { tag ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Delete ${tag.name}?") },
+            text = { Text("This removes the tag from all videos. The videos and files are not deleted.") },
+            confirmButton = { TextButton(onClick = { onDeleteTag(tag.id); deleteTarget = null }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+private fun VideoTagLabels(video: VideoEntry, tags: List<TagEntity>) {
+    val names = tags.filter { it.id in video.tagIds }.map { it.name }
+    if (names.isNotEmpty()) {
+        Text(names.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
     }
 }
 

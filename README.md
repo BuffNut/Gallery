@@ -11,8 +11,11 @@ Gallery is an offline Android video library for browsing and playing videos in f
 - Asynchronous video thumbnails with a bounded in-memory cache.
 - Integrated full-screen Media3 playback following the visible library order.
 - Gallery app name and a custom adaptive launcher icon.
+- Room-backed persistence for folder sources, scanned videos, manual tags, and video/tag assignments.
+- Create, rename, and delete manual tags; assign or remove tags from one or multiple videos.
+- Filter the library by selected tags using ANY or ALL matching.
 
-The project is still an early foundation. Tags, technical metadata filters, Shorts, Room-backed persistence, file operations, and advanced player preferences remain planned work.
+The project is still an early foundation. Technical metadata filters, Shorts, file operations, and advanced player preferences remain planned work.
 
 ## Build
 
