@@ -3311,6 +3311,8 @@ private fun PlaybackQueueDialog(
                 videos.forEachIndexed { index, video ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("${index + 1}.", Modifier.width(28.dp), style = MaterialTheme.typography.labelMedium)
+                        VideoThumbnail(video, Modifier.size(width = 48.dp, height = 40.dp).clip(RoundedCornerShape(8.dp)))
+                        Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f)) {
                             Text(if (index == currentIndex) "Now playing · ${video.name}" else video.name,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
@@ -3347,7 +3349,11 @@ private fun PlaybackQueueDialog(
         dismissButton = {
             Row {
                 TextButton(onClick = { showAdd = !showAdd }) { Text(if (showAdd) "Done adding" else "Add") }
-                TextButton(onClick = { onChange(emptyList()) }, enabled = videos.isNotEmpty() && currentIndex < 0) { Text("Clear") }
+                TextButton(onClick = {
+                    onChange(if (currentIndex < 0) emptyList() else videos.take(currentIndex + 1))
+                }, enabled = if (currentIndex < 0) videos.isNotEmpty() else videos.size > currentIndex + 1) {
+                    Text(if (currentIndex < 0) "Clear" else "Clear upcoming")
+                }
             }
         }
     )
