@@ -78,6 +78,7 @@ import kotlin.coroutines.coroutineContext
 import kotlin.math.max
 
 private data class FolderSource(val uri: Uri, val name: String)
+private data class SubfolderOption(val uri: Uri, val name: String, val depth: Int, val included: Boolean)
 private data class VideoEntry(
     val name: String,
     val uri: Uri,
@@ -89,13 +90,19 @@ private data class VideoEntry(
     val durationMs: Long? = null,
     val width: Int? = null,
     val height: Int? = null,
-    val hasAudio: Boolean? = null
+    val hasAudio: Boolean? = null,
+    val aspectRatio: Float? = null,
+    val automaticTags: Set<String> = emptySet()
 )
 
-private data class VideoMetadata(val durationMs: Long?, val width: Int?, val height: Int?, val hasAudio: Boolean?)
+private data class VideoMetadata(
+    val durationMs: Long?, val width: Int?, val height: Int?, val hasAudio: Boolean?,
+    val aspectRatio: Float?, val automaticTags: Set<String>
+)
 private enum class OrientationFilter { ANY, PORTRAIT, LANDSCAPE, SQUARE }
 private enum class AudioFilter { ANY, WITH_AUDIO, WITHOUT_AUDIO }
 private enum class ResolutionFilter(val minHeight: Int) { ANY(0), HD(720), FULL_HD(1080), UHD(2160) }
+private enum class AspectFilter { ANY, WIDE, STANDARD, TALL }
 
 private enum class LibrarySort(val label: String) {
     NAME_ASC("Name · A to Z"), NAME_DESC("Name · Z to A"),
@@ -169,6 +176,8 @@ class MainActivity : ComponentActivity() {
                             scanError = scanError,
                             onAddFolder = { folderPicker.launch(null) },
                             onRemoveFolder = ::removeSource,
+                            onLoadSubfolders = ::loadSubfolders,
+                            onSetSubfolderIncluded = ::setSubfolderIncluded,
                             onRescan = ::scanVideos,
                             onCreateTag = ::createTag,
                             onRenameTag = ::renameTag,
@@ -201,6 +210,7 @@ class MainActivity : ComponentActivity() {
     private fun removeSource(source: FolderSource) {
         lifecycleScope.launch {
             database.folderSourceDao().delete(source.uri.toString())
+            database.folderRuleDao().deleteForSource(source.uri.toString())
             database.videoDao().markSourceUnavailable(source.uri.toString())
             sources = sources.filterNot { it.uri == source.uri }
             scanVideos()
@@ -225,7 +235,8 @@ class MainActivity : ComponentActivity() {
                 val tagMap = assignments.groupBy { it.videoUri }.mapValues { (_, refs) -> refs.map { it.tagId }.toSet() }
                 videoRows.map { row ->
                     VideoEntry(row.name, Uri.parse(row.uri), Uri.parse(row.sourceUri), row.sourceName,
-                        row.modified, row.size, tagMap[row.uri].orEmpty(), row.durationMs, row.width, row.height, row.hasAudio)
+                        row.modified, row.size, tagMap[row.uri].orEmpty(), row.durationMs, row.width, row.height,
+                        row.hasAudio, row.aspectRatio, row.automaticTags.split('|').filter { it.isNotBlank() }.toSet())
                 }
             }.collect { videoItems = it }
         }
@@ -263,6 +274,38 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch { database.tagDao().deleteById(id) }
     }
 
+    private fun loadSubfolders(source: FolderSource, callback: (List<SubfolderOption>) -> Unit) {
+        lifecycleScope.launch {
+            val rules = database.folderRuleDao().getAll().filter { it.sourceUri == source.uri.toString() }
+                .associate { it.folderUri to it.included }
+            val folders = withContext(Dispatchers.IO) {
+                val root = DocumentFile.fromTreeUri(this@MainActivity, source.uri)
+                val result = mutableListOf<SubfolderOption>()
+                suspend fun walk(folder: DocumentFile, depth: Int, inherited: Boolean) {
+                    folder.listFiles().filter { it.isDirectory }.sortedBy { it.name?.lowercase().orEmpty() }.forEach { child ->
+                        coroutineContext.ensureActive()
+                        val included = rules[child.uri.toString()] ?: inherited
+                        result += SubfolderOption(child.uri, child.name ?: "Unnamed folder", depth, included)
+                        walk(child, depth + 1, included)
+                    }
+                }
+                if (root != null && root.canRead()) runCatching { walk(root, 0, true) }
+                result
+            }
+            callback(folders)
+        }
+    }
+
+    private fun setSubfolderIncluded(source: FolderSource, folderUri: Uri, included: Boolean, callback: (List<SubfolderOption>) -> Unit) {
+        lifecycleScope.launch {
+            database.folderRuleDao().upsert(com.videotagger.app.data.FolderRuleEntity(
+                source.uri.toString(), folderUri.toString(), included
+            ))
+            scanVideos()
+            loadSubfolders(source, callback)
+        }
+    }
+
     private fun editTags(videoUris: Set<String>, tagIds: Set<Long>, add: Boolean) {
         if (videoUris.isNotEmpty() && tagIds.isNotEmpty()) lifecycleScope.launch {
             database.tagDao().editAssignments(videoUris.toList(), tagIds.toList(), add)
@@ -283,19 +326,24 @@ class MainActivity : ComponentActivity() {
             try {
                 val scanSources = sources
                 val oldVideos = database.videoDao().getAll().associateBy { it.uri }
+                val folderRules = database.folderRuleDao().getAll().groupBy { it.sourceUri }
+                    .mapValues { (_, rows) -> rows.associate { it.folderUri to it.included } }
                 val result = withContext(Dispatchers.IO) {
                     val found = LinkedHashMap<String, VideoEntry>()
                     scanSources.forEach { source ->
                         coroutineContext.ensureActive()
                         val root = DocumentFile.fromTreeUri(this@MainActivity, source.uri)
                         if (root != null && root.canRead()) {
-                            suspend fun walk(folder: DocumentFile) {
+                            val sourceRules = folderRules[source.uri.toString()].orEmpty()
+                            suspend fun walk(folder: DocumentFile, inheritedIncluded: Boolean) {
                                 coroutineContext.ensureActive()
+                                val included = if (folder.uri == root.uri) inheritedIncluded
+                                    else sourceRules[folder.uri.toString()] ?: inheritedIncluded
                                 folder.listFiles().forEach { file ->
                                     coroutineContext.ensureActive()
                                     if (file.isDirectory) {
-                                        walk(file)
-                                    } else if (isVideo(file)) {
+                                        walk(file, included)
+                                    } else if (included && isVideo(file)) {
                                         val documentId = runCatching { DocumentsContract.getDocumentId(file.uri) }
                                             .getOrNull()?.takeIf { it.isNotBlank() }
                                         val key = if (documentId != null) "${file.uri.authority}:$documentId"
@@ -305,7 +353,7 @@ class MainActivity : ComponentActivity() {
                                         val size = file.length()
                                         val previous = oldVideos[uriKey]
                                         val metadata = if (previous != null && previous.modified == modified && previous.size == size) {
-                                            VideoMetadata(previous.durationMs, previous.width, previous.height, previous.hasAudio)
+                                            metadataFrom(previous)
                                         } else readVideoMetadata(this@MainActivity, file.uri)
                                         found.putIfAbsent(key, VideoEntry(
                                             name = file.name ?: "Unnamed video",
@@ -317,7 +365,9 @@ class MainActivity : ComponentActivity() {
                                             durationMs = metadata.durationMs,
                                             width = metadata.width,
                                             height = metadata.height,
-                                            hasAudio = metadata.hasAudio
+                                            hasAudio = metadata.hasAudio,
+                                            aspectRatio = metadata.aspectRatio,
+                                            automaticTags = metadata.automaticTags
                                         ))
                                         if (found.size % 25 == 0) {
                                             withContext(Dispatchers.Main) { scannedCount = found.size }
@@ -326,7 +376,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             try {
-                                walk(root)
+                                walk(root, true)
                             } catch (error: CancellationException) {
                                 throw error
                             } catch (error: SecurityException) {
@@ -338,7 +388,7 @@ class MainActivity : ComponentActivity() {
                     }
                     found.values.toList()
                 }
-                database.videoDao().reconcileScan(result.map { video -> VideoEntity(
+                val scannedEntities = result.map { video -> VideoEntity(
                     uri = video.uri.toString(),
                     sourceUri = video.sourceUri.toString(),
                     sourceName = video.sourceName,
@@ -348,8 +398,15 @@ class MainActivity : ComponentActivity() {
                     durationMs = video.durationMs,
                     width = video.width,
                     height = video.height,
-                    hasAudio = video.hasAudio
-                ) })
+                    hasAudio = video.hasAudio,
+                    aspectRatio = video.aspectRatio,
+                    automaticTags = video.automaticTags.sorted().joinToString("|")
+                ) }
+                val changedEntities = scannedEntities.filter { row ->
+                    val previous = oldVideos[row.uri]
+                    previous == null || row.copy(available = previous.available) != previous
+                }
+                database.videoDao().reconcileScan(changedEntities, scannedEntities.map { it.uri })
                 scannedCount = result.size
             } catch (error: CancellationException) {
                 throw error
@@ -376,17 +433,63 @@ private fun readVideoMetadata(context: android.content.Context, uri: Uri): Video
     return try {
         retriever.setDataSource(context, uri)
         fun intValue(key: Int) = retriever.extractMetadata(key)?.toIntOrNull()
+        var width = intValue(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+        var height = intValue(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+        val rotation = intValue(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) ?: 0
+        if (rotation % 180 != 0) {
+            val originalWidth = width
+            width = height
+            height = originalWidth
+        }
+        val audio = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)?.let { it.equals("yes", true) }
         VideoMetadata(
             durationMs = intValue(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong(),
-            width = intValue(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH),
-            height = intValue(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT),
-            hasAudio = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)?.let { it.equals("yes", true) }
+            width = width,
+            height = height,
+            hasAudio = audio,
+            aspectRatio = if (width != null && height != null && height != 0) width.toFloat() / height else null,
+            automaticTags = automaticMetadataTags(width, height, audio)
         )
     } catch (_: Exception) {
-        VideoMetadata(null, null, null, null)
+        VideoMetadata(null, null, null, null, null, emptySet())
     } finally {
         runCatching { retriever.release() }
     }
+}
+
+private fun metadataFrom(video: VideoEntity): VideoMetadata {
+    val tags = automaticMetadataTags(video.width, video.height, video.hasAudio)
+    return VideoMetadata(video.durationMs, video.width, video.height, video.hasAudio,
+        video.aspectRatio ?: if (video.width != null && video.height != null && video.height != 0)
+            video.width.toFloat() / video.height else null,
+        tags)
+}
+
+private fun automaticMetadataTags(width: Int?, height: Int?, hasAudio: Boolean?): Set<String> = buildSet {
+    if (width != null && height != null && width > 0 && height > 0) {
+        val shortSide = minOf(width, height)
+        add(when {
+            shortSide >= 2160 || max(width, height) >= 3840 -> "4K"
+            shortSide >= 1440 -> "1440p"
+            shortSide >= 1080 -> "1080p"
+            shortSide >= 720 -> "720p"
+            else -> "${shortSide}p"
+        })
+        add(when {
+            height > width -> "Portrait"
+            width > height -> "Landscape"
+            else -> "Square"
+        })
+        add("Aspect ${formatAspectRatio(width.toFloat() / height)}")
+    }
+    hasAudio?.let { add(if (it) "With audio" else "No audio") }
+}
+
+private fun formatAspectRatio(value: Float): String {
+    val common = listOf(1f to "1:1", 4f / 3f to "4:3", 3f / 2f to "3:2", 16f / 9f to "16:9", 18f / 9f to "18:9", 21f / 9f to "21:9", 9f / 16f to "9:16")
+    return common.minByOrNull { kotlin.math.abs(it.first - value) }
+        ?.takeIf { kotlin.math.abs(it.first - value) < 0.035f }?.second
+        ?: "%.2f:1".format(value)
 }
 
 @Composable
@@ -399,6 +502,8 @@ private fun LibraryScreen(
     scanError: String?,
     onAddFolder: () -> Unit,
     onRemoveFolder: (FolderSource) -> Unit,
+    onLoadSubfolders: (FolderSource, (List<SubfolderOption>) -> Unit) -> Unit,
+    onSetSubfolderIncluded: (FolderSource, Uri, Boolean, (List<SubfolderOption>) -> Unit) -> Unit,
     onRescan: () -> Unit,
     onCreateTag: (String) -> Unit,
     onRenameTag: (Long, String) -> Unit,
@@ -411,6 +516,11 @@ private fun LibraryScreen(
     var sort by remember { mutableStateOf(LibrarySort.NAME_ASC) }
     var layout by remember { mutableStateOf(LibraryLayout.GRID) }
     var showManageSources by remember { mutableStateOf(false) }
+    var subfolderSource by remember { mutableStateOf<FolderSource?>(null) }
+    var subfolderOptions by remember { mutableStateOf<List<SubfolderOption>>(emptyList()) }
+    var subfoldersLoading by remember { mutableStateOf(false) }
+    var tileSizeDp by remember { mutableIntStateOf(168) }
+    var showTileMenu by remember { mutableStateOf(false) }
     var showManageTags by remember { mutableStateOf(false) }
     var showAssignTags by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
@@ -421,6 +531,7 @@ private fun LibraryScreen(
     var orientationFilter by remember { mutableStateOf(OrientationFilter.ANY) }
     var audioFilter by remember { mutableStateOf(AudioFilter.ANY) }
     var resolutionFilter by remember { mutableStateOf(ResolutionFilter.ANY) }
+    var aspectFilter by remember { mutableStateOf(AspectFilter.ANY) }
     var newTagName by remember { mutableStateOf("") }
     var tagError by remember { mutableStateOf<String?>(null) }
     var renameTarget by remember { mutableStateOf<TagEntity?>(null) }
@@ -429,7 +540,7 @@ private fun LibraryScreen(
     val activeTagFilter = selectedTagIds
 
     val displayedVideos = remember(videos, selectedSource, searchQuery, sort, activeTagFilter, requireAllTags,
-        orientationFilter, audioFilter, resolutionFilter) {
+        orientationFilter, audioFilter, resolutionFilter, aspectFilter) {
         val query = searchQuery.trim()
         videos.asSequence()
             .filter { selectedSource == null || it.sourceUri == selectedSource }
@@ -447,7 +558,21 @@ private fun LibraryScreen(
                 AudioFilter.WITH_AUDIO -> video.hasAudio != false
                 AudioFilter.WITHOUT_AUDIO -> video.hasAudio != true
             } }
-            .filter { video -> video.height == null || max(video.width ?: 0, video.height) >= resolutionFilter.minHeight }
+            .filter { video ->
+                if (resolutionFilter == ResolutionFilter.ANY || video.width == null || video.height == null) true
+                else if (resolutionFilter == ResolutionFilter.UHD) max(video.width, video.height) >= 3840 ||
+                    minOf(video.width, video.height) >= resolutionFilter.minHeight
+                else minOf(video.width, video.height) >= resolutionFilter.minHeight
+            }
+            .filter { video ->
+                val ratio = video.aspectRatio
+                ratio == null || when (aspectFilter) {
+                    AspectFilter.ANY -> true
+                    AspectFilter.WIDE -> ratio >= 1.8f
+                    AspectFilter.STANDARD -> ratio in 1.2f..1.8f
+                    AspectFilter.TALL -> ratio < 0.9f
+                }
+            }
             .let { sequence -> when (sort) {
                 LibrarySort.NAME_ASC -> sequence.sortedBy { it.name.lowercase() }
                 LibrarySort.NAME_DESC -> sequence.sortedByDescending { it.name.lowercase() }
@@ -518,6 +643,16 @@ private fun LibraryScreen(
                 FilterChip(selected = orientationFilter == option, onClick = { orientationFilter = option },
                     label = { Text(option.name.lowercase().replaceFirstChar { it.uppercase() }) })
             }
+            listOf(AspectFilter.ANY, AspectFilter.WIDE, AspectFilter.STANDARD, AspectFilter.TALL).forEach { option ->
+                FilterChip(selected = aspectFilter == option, onClick = { aspectFilter = option }, label = {
+                    Text(when (option) {
+                        AspectFilter.ANY -> "Any ratio"
+                        AspectFilter.WIDE -> "Wide ratio"
+                        AspectFilter.STANDARD -> "Standard ratio"
+                        AspectFilter.TALL -> "Tall ratio"
+                    })
+                })
+            }
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -555,11 +690,26 @@ private fun LibraryScreen(
                     }
                 }
             }
-            IconButton(onClick = { layout = if (layout == LibraryLayout.GRID) LibraryLayout.LIST else LibraryLayout.GRID }) {
-                Icon(
-                    if (layout == LibraryLayout.GRID) Icons.Default.List else Icons.Default.GridView,
-                    contentDescription = if (layout == LibraryLayout.GRID) "Switch to list view" else "Switch to grid view"
-                )
+            Box {
+                Row {
+                    IconButton(onClick = { layout = if (layout == LibraryLayout.GRID) LibraryLayout.LIST else LibraryLayout.GRID }) {
+                        Icon(
+                            if (layout == LibraryLayout.GRID) Icons.Default.List else Icons.Default.GridView,
+                            contentDescription = if (layout == LibraryLayout.GRID) "Switch to list view" else "Switch to grid view"
+                        )
+                    }
+                    if (layout == LibraryLayout.GRID) {
+                        IconButton(onClick = { showTileMenu = true }) {
+                            Icon(Icons.Default.Tune, contentDescription = "Adjust tile size")
+                        }
+                    }
+                }
+                DropdownMenu(expanded = showTileMenu, onDismissRequest = { showTileMenu = false }) {
+                    listOf(136 to "Compact", 168 to "Comfortable", 208 to "Large").forEach { (size, label) ->
+                        DropdownMenuItem(text = { Text(label) }, onClick = { tileSizeDp = size; showTileMenu = false },
+                            leadingIcon = if (tileSizeDp == size) ({ Text("✓") }) else null)
+                    }
+                }
             }
         }
 
@@ -594,7 +744,7 @@ private fun LibraryScreen(
             }
         } else if (layout == LibraryLayout.GRID) {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 148.dp),
+                columns = GridCells.Adaptive(minSize = tileSizeDp.dp),
                 contentPadding = PaddingValues(bottom = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -609,7 +759,7 @@ private fun LibraryScreen(
                         MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface),
                         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)) {
                         Column {
-                            VideoThumbnail(video, Modifier.fillMaxWidth().height(104.dp))
+                            VideoThumbnail(video, Modifier.fillMaxWidth().height((tileSizeDp * 0.62f).dp))
                             Column(Modifier.padding(10.dp)) {
                                 Text(video.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.bodyMedium)
@@ -617,6 +767,7 @@ private fun LibraryScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 VideoTagLabels(video, tags)
+                                VideoAutomaticTags(video)
                                 TextButton(onClick = { selectedVideoUris = setOf(video.uri.toString()); showAssignTags = true },
                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
                                     Icon(Icons.Default.Label, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -647,6 +798,7 @@ private fun LibraryScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 VideoTagLabels(video, tags)
+                                VideoAutomaticTags(video)
                                 TextButton(onClick = { selectedVideoUris = setOf(video.uri.toString()); showAssignTags = true },
                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
                                     Icon(Icons.Default.Label, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -675,6 +827,12 @@ private fun LibraryScreen(
                             Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
                             Text(source.name, Modifier.weight(1f).padding(horizontal = 8.dp), maxLines = 1,
                                 overflow = TextOverflow.Ellipsis)
+                            TextButton(onClick = {
+                                subfolderSource = source
+                                subfolderOptions = emptyList()
+                                subfoldersLoading = true
+                                onLoadSubfolders(source) { subfolderOptions = it; subfoldersLoading = false }
+                            }) { Text("Folders") }
                             IconButton(onClick = { onRemoveFolder(source); if (selectedSource == source.uri) selectedSource = null }) {
                                 Icon(Icons.Default.DeleteOutline, contentDescription = "Remove ${source.name}")
                             }
@@ -685,6 +843,34 @@ private fun LibraryScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { showManageSources = false }) { Text("Done") } }
+        )
+    }
+
+    subfolderSource?.let { source ->
+        AlertDialog(
+            onDismissRequest = { subfolderSource = null },
+            title = { Text("Subfolders · ${source.name}") },
+            text = {
+                if (subfoldersLoading) Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+                else if (subfolderOptions.isEmpty()) Text("No subfolders found.")
+                else Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
+                    Text("Included folders are scanned. Excluded folders are skipped.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    subfolderOptions.forEach { option ->
+                        Row(Modifier.fillMaxWidth().padding(start = (option.depth * 14).dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(option.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Checkbox(checked = option.included, onCheckedChange = { included ->
+                                subfoldersLoading = true
+                                onSetSubfolderIncluded(source, option.uri, included) { subfolderOptions = it; subfoldersLoading = false }
+                            })
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { subfolderSource = null }) { Text("Done") } }
         )
     }
 
@@ -827,6 +1013,15 @@ private fun VideoTagLabels(video: VideoEntry, tags: List<TagEntity>) {
 }
 
 @Composable
+private fun VideoAutomaticTags(video: VideoEntry) {
+    if (video.automaticTags.isNotEmpty()) {
+        Text("Auto · ${video.automaticTags.sorted().joinToString(" · ")}", maxLines = 1,
+            overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.tertiary)
+    }
+}
+
+@Composable
 private fun VideoMetadataLabel(video: VideoEntry) {
     val resolution = if (video.width != null && video.height != null) "${max(video.width, video.height)}p" else null
     val orientation = when {
@@ -836,7 +1031,8 @@ private fun VideoMetadataLabel(video: VideoEntry) {
         else -> "Square"
     }
     val duration = video.durationMs?.let { ms -> "%d:%02d".format(ms / 60000, (ms / 1000) % 60) }
-    val labels = listOfNotNull(resolution, orientation, duration, video.hasAudio?.let { if (it) "Audio" else "Silent" })
+    val ratio = video.aspectRatio?.let { "${formatAspectRatio(it)} ratio" }
+    val labels = listOfNotNull(resolution, orientation, ratio, duration, video.hasAudio?.let { if (it) "Audio" else "Silent" })
     if (labels.isNotEmpty()) Text(labels.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis,
         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
 }

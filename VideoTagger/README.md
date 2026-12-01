@@ -5,10 +5,13 @@ This Android app is an offline video library built with Kotlin, Jetpack Compose,
 ## Current functionality
 
 - Add and persist multiple folders selected with Android's Storage Access Framework.
+- Include or exclude individual subfolders in each source, with an automatic rescan after changes.
 - Recursively scan folders away from the UI thread and show scan progress.
+- Reuse cached metadata for unchanged files and deduplicate overlapping folder sources.
 - Filter the library by source and search filenames.
 - Switch between grid and list layouts.
-- Sort by filename, modified date, or file size.
+- Adjust the minimum grid tile size.
+- Sort by filename, modified date, file size, duration, or resolution.
 - Load video thumbnails asynchronously and cache them in memory.
 - Play videos in the integrated full-screen Media3 player. Next and previous follow the current displayed order.
 - Persist folder sources, scanned video records, tags, and video/tag relationships in Room.
@@ -16,6 +19,7 @@ This Android app is an offline video library built with Kotlin, Jetpack Compose,
 - Filter videos by selected tags with ANY (OR) or ALL (AND) matching.
 - Edit tags on an individual video directly from its card or row.
 - Cache duration, dimensions, and audio presence, with orientation/audio/resolution filters and metadata sorting.
+- Store aspect ratio and display generated technical tags separately from custom manual tags.
 - Fall back to an extracted video frame when the folder provider has no thumbnail.
 
 Shorts, file operations, and advanced playback settings are not implemented yet.

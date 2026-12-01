@@ -25,6 +25,13 @@ data class FolderSourceEntity(
     val name: String
 )
 
+@Entity(tableName = "folder_rules", primaryKeys = ["sourceUri", "folderUri"], indices = [Index("sourceUri")])
+data class FolderRuleEntity(
+    val sourceUri: String,
+    val folderUri: String,
+    val included: Boolean
+)
+
 @Entity(tableName = "videos", indices = [Index("sourceUri")])
 data class VideoEntity(
     @PrimaryKey val uri: String,
@@ -37,6 +44,8 @@ data class VideoEntity(
     val width: Int? = null,
     val height: Int? = null,
     val hasAudio: Boolean? = null,
+    val aspectRatio: Float? = null,
+    @ColumnInfo(defaultValue = "''") val automaticTags: String = "",
     val available: Boolean = true
 )
 
@@ -79,6 +88,21 @@ interface FolderSourceDao {
 }
 
 @Dao
+interface FolderRuleDao {
+    @Query("SELECT * FROM folder_rules")
+    suspend fun getAll(): List<FolderRuleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(rule: FolderRuleEntity)
+
+    @Query("DELETE FROM folder_rules WHERE sourceUri = :sourceUri AND folderUri = :folderUri")
+    suspend fun delete(sourceUri: String, folderUri: String)
+
+    @Query("DELETE FROM folder_rules WHERE sourceUri = :sourceUri")
+    suspend fun deleteForSource(sourceUri: String)
+}
+
+@Dao
 interface VideoDao {
     @Query("SELECT * FROM videos")
     suspend fun getAll(): List<VideoEntity>
@@ -95,10 +119,14 @@ interface VideoDao {
     @Query("UPDATE videos SET available = 0 WHERE sourceUri = :sourceUri")
     suspend fun markSourceUnavailable(sourceUri: String)
 
+    @Query("UPDATE videos SET available = 1 WHERE uri IN (:uris)")
+    suspend fun markAvailable(uris: List<String>)
+
     @Transaction
-    suspend fun reconcileScan(videos: List<VideoEntity>) {
+    suspend fun reconcileScan(videos: List<VideoEntity>, scannedUris: List<String>) {
         markAllUnavailable()
         if (videos.isNotEmpty()) upsertAll(videos.map { it.copy(available = true) })
+        scannedUris.chunked(500).forEach { batch -> if (batch.isNotEmpty()) markAvailable(batch) }
     }
 }
 
@@ -136,12 +164,13 @@ interface TagDao {
 }
 
 @Database(
-    entities = [FolderSourceEntity::class, VideoEntity::class, TagEntity::class, VideoTagCrossRef::class],
-    version = 2,
+    entities = [FolderSourceEntity::class, FolderRuleEntity::class, VideoEntity::class, TagEntity::class, VideoTagCrossRef::class],
+    version = 3,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
     abstract fun folderSourceDao(): FolderSourceDao
+    abstract fun folderRuleDao(): FolderRuleDao
     abstract fun videoDao(): VideoDao
     abstract fun tagDao(): TagDao
 
@@ -155,6 +184,15 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE videos ADD COLUMN aspectRatio REAL")
+                db.execSQL("ALTER TABLE videos ADD COLUMN automaticTags TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE TABLE IF NOT EXISTS folder_rules (sourceUri TEXT NOT NULL, folderUri TEXT NOT NULL, included INTEGER NOT NULL, PRIMARY KEY(sourceUri, folderUri))")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_folder_rules_sourceUri ON folder_rules(sourceUri)")
+            }
+        }
+
         @Volatile private var instance: GalleryDatabase? = null
 
         fun get(context: Context): GalleryDatabase = instance ?: synchronized(this) {
@@ -162,7 +200,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                 context.applicationContext,
                 GalleryDatabase::class.java,
                 "gallery-library.db"
-            ).addMigrations(MIGRATION_1_2).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
         }
     }
 }

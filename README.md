@@ -6,8 +6,11 @@ Gallery is an offline Android video library for browsing and playing videos in f
 
 - Multiple SAF folder sources, persisted across app restarts.
 - Background recursive scanning with progress and a manual rescan action.
+- Persistent per-source subfolder include/exclude rules; changing a rule refreshes the library.
+- Incremental record updates that reuse cached metadata for unchanged videos and deduplicate overlapping sources.
 - Search by filename and filter by source folder.
 - Grid and list layouts with name, modified-date, and file-size sorting.
+- Adjustable grid tile size.
 - Asynchronous video thumbnails with a bounded in-memory cache.
 - Integrated full-screen Media3 playback following the visible library order.
 - Gallery app name and a custom adaptive launcher icon.
@@ -16,6 +19,7 @@ Gallery is an offline Android video library for browsing and playing videos in f
 - Filter the library by selected tags using ANY or ALL matching.
 - Assign tags directly from each video card, with a separate batch selection workflow.
 - Show cached duration, resolution, orientation, and audio metadata; filter and sort by those details.
+- Store aspect ratios and show automatic technical tags separately from manual tags.
 - Generate a video frame preview when the selected folder provider cannot supply a thumbnail.
 
 Shorts, file operations, and advanced player preferences remain planned work.
