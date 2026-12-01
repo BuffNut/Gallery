@@ -220,7 +220,6 @@ private enum class PlayerCustomControl(val label: String, val defaultVisibility:
     TAGS("Tags", "ALWAYS"),
     QUEUE("Queue", "ALWAYS"),
     PREVIOUS("Previous video", "EXPANDED"),
-    PLAY_PAUSE("Play / Pause", "EXPANDED"),
     NEXT("Next video", "EXPANDED"),
     FIT("Fit / Fill", "EXPANDED"),
     LOCK("Lock", "EXPANDED"),
@@ -1760,21 +1759,29 @@ private fun LibraryScreen(
         }
 
         if (selectionMode) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("${selectedVideoUris.size} selected", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+            var selectionMenu by remember { mutableStateOf(false) }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("${selectedVideoUris.size}", style = MaterialTheme.typography.labelLarge, maxLines = 1,
+                    modifier = Modifier.widthIn(min = 28.dp))
                 TextButton(onClick = {
                     selectedVideoUris = if (displayedVideos.all { it.uri.toString() in selectedVideoUris }) emptySet()
                         else displayedVideos.map { it.uri.toString() }.toSet()
                     if (selectedVideoUris.isEmpty()) selectionMode = false
-                }) { Text(if (displayedVideos.isNotEmpty() && displayedVideos.all { it.uri.toString() in selectedVideoUris }) "Clear all" else "Select all") }
-                TextButton(onClick = { showAssignTags = true }, enabled = selectedVideoUris.isNotEmpty()) { Text("Tag") }
+                }) { Text(if (displayedVideos.isNotEmpty() && displayedVideos.all { it.uri.toString() in selectedVideoUris }) "Clear" else "All") }
+                TextButton(onClick = { showAssignTags = true }, enabled = selectedVideoUris.isNotEmpty()) { Icon(Icons.Default.Label, "Tags") }
                 TextButton(onClick = {
                     val additions = displayedVideos.filter { it.uri.toString() in selectedVideoUris }
                     onSetPendingQueue((pendingQueue + additions).distinctBy { it.uri.toString() })
                     selectionMode = false
                     selectedVideoUris = emptySet()
-                }, enabled = selectedVideoUris.isNotEmpty()) { Text("Queue") }
-                TextButton(onClick = { showFileActions = true }, enabled = selectedVideoUris.isNotEmpty()) { Text("Files") }
+                }, enabled = selectedVideoUris.isNotEmpty()) { Icon(Icons.Default.QueueMusic, "Queue") }
+                Box {
+                    IconButton(onClick = { selectionMenu = true }, enabled = selectedVideoUris.isNotEmpty()) { Icon(Icons.Default.MoreVert, "More actions") }
+                    DropdownMenu(expanded = selectionMenu, onDismissRequest = { selectionMenu = false }) {
+                        DropdownMenuItem(text = { Text("File actions") }, onClick = { selectionMenu = false; showFileActions = true })
+                    }
+                }
                 TextButton(onClick = { selectionMode = false; selectedVideoUris = emptySet() }) { Text("Done") }
             }
         } else if (showSearch && currentTab == LibraryTab.FOLDERS && folderContentsOpen) {
@@ -3057,8 +3064,7 @@ private fun InAppVideoPlayer(
         Box(Modifier.fillMaxSize()
             .pointerInput(currentIndex, preferences, controlsLocked, transitioningVideo) {
                 detectTapGestures(onTap = {
-                    if (controlsLocked) controlsVisible = true
-                    else controlsVisible = !controlsVisible
+                    if (!controlsLocked) controlsVisible = !controlsVisible
                 }, onDoubleTap = { point ->
                     if (!controlsLocked && preferences.doubleTapSeek) {
                         val delta = if (point.x < size.width / 2f) -preferences.doubleTapSeconds * 1000L else preferences.doubleTapSeconds * 1000L
@@ -3188,19 +3194,18 @@ private fun InAppVideoPlayer(
                     PlayerControlAction(PlayerCustomControl.PREVIOUS, "ALWAYS", preferences, "Previous", Icons.Default.SkipPrevious) {
                         if (currentIndex > 0) loadVideo(currentIndex - 1)
                     }
-                    PlayerControlAction(PlayerCustomControl.PLAY_PAUSE, "ALWAYS", preferences,
-                        if (isPlaying) "Pause" else "Play", if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow) {
+                    PlayerRailAction(if (isPlaying) "Pause" else "Play", onClick = {
                         if (player.isPlaying) player.pause() else player.play()
-                    }
+                    }) { Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, null) }
                     PlayerControlAction(PlayerCustomControl.NEXT, "ALWAYS", preferences, "Next", Icons.Default.SkipNext) {
                         if (currentIndex < queueState.value.lastIndex) loadVideo(currentIndex + 1)
                     }
                     PlayerControlAction(PlayerCustomControl.FIT, "ALWAYS", preferences,
                         if (fillMode) "Fill" else "Fit", Icons.Default.GridView) { fillMode = !fillMode }
                     PlayerControlAction(PlayerCustomControl.LOCK, "ALWAYS", preferences,
-                        if (controlsLocked) "Unlock" else "Lock", if (controlsLocked) Icons.Default.LockOpen else Icons.Default.Lock) {
-                        controlsLocked = !controlsLocked
-                        controlsVisible = true
+                        "Lock", Icons.Default.Lock) {
+                        controlsLocked = true
+                        controlsVisible = false
                     }
                     PlayerControlAction(PlayerCustomControl.SETTINGS, "ALWAYS", preferences, "Settings", Icons.Default.Settings) {
                         showPlayerSettings = true
@@ -3226,10 +3231,6 @@ private fun InAppVideoPlayer(
                         PlayerControlAction(PlayerCustomControl.PREVIOUS, "EXPANDED", preferences, "Previous", Icons.Default.SkipPrevious) {
                             if (currentIndex > 0) loadVideo(currentIndex - 1)
                         }
-                        PlayerControlAction(PlayerCustomControl.PLAY_PAUSE, "EXPANDED", preferences,
-                            if (isPlaying) "Pause" else "Play", if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow) {
-                            if (player.isPlaying) player.pause() else player.play()
-                        }
                         PlayerControlAction(PlayerCustomControl.NEXT, "EXPANDED", preferences, "Next", Icons.Default.SkipNext) {
                             if (currentIndex < queueState.value.lastIndex) loadVideo(currentIndex + 1)
                         }
@@ -3239,9 +3240,9 @@ private fun InAppVideoPlayer(
                         PlayerControlAction(PlayerCustomControl.FIT, "EXPANDED", preferences,
                             if (fillMode) "Fill" else "Fit", Icons.Default.GridView) { fillMode = !fillMode }
                         PlayerControlAction(PlayerCustomControl.LOCK, "EXPANDED", preferences,
-                            if (controlsLocked) "Unlock" else "Lock", if (controlsLocked) Icons.Default.LockOpen else Icons.Default.Lock) {
-                            controlsLocked = !controlsLocked
-                            controlsVisible = true
+                            "Lock", Icons.Default.Lock) {
+                            controlsLocked = true
+                            controlsVisible = false
                         }
                         PlayerControlAction(PlayerCustomControl.SETTINGS, "EXPANDED", preferences, "Settings", Icons.Default.Settings) {
                             showPlayerSettings = true
@@ -3273,7 +3274,15 @@ private fun InAppVideoPlayer(
                     }
                 }
             }
+            Box(Modifier.align(Alignment.CenterEnd).padding(end = 8.dp)) {
+                PlayerRailAction("More", onClick = { showPlayerSettings = true }) { Icon(Icons.Default.MoreVert, null) }
+            }
           }
+        }
+        if (controlsLocked) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
+            PlayerRailAction("Unlock", onClick = { controlsLocked = false; controlsVisible = true }) {
+                Icon(Icons.Default.Lock, contentDescription = "Unlock player")
+            }
         }
         if (showPlaybackQueue) PlaybackQueueDialog(
             videos = if (customQueueState.value) queueState.value else manualQueue,
