@@ -3878,7 +3878,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier) {
         if (detectedVideoCount > 0) Text("$detectedVideoCount video element${if (detectedVideoCount == 1) "" else "s"} detected · streams are not verified yet",
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        AndroidView(Modifier.weight(1f).fillMaxWidth(), factory = { viewContext ->
+        AndroidView(factory = { viewContext ->
             WebView(viewContext).apply {
                 settings.javaScriptEnabled = javaScriptEnabled
                 settings.domStorageEnabled = true
@@ -3902,10 +3902,10 @@ private fun BrowserScreen(modifier: Modifier = Modifier) {
                 webView = this
                 loadUrl(address)
             }
-        }, update = { view ->
+        }, modifier = Modifier.weight(1f).fillMaxWidth(), update = { view ->
             webView = view
             if (view.settings.javaScriptEnabled != javaScriptEnabled) view.settings.javaScriptEnabled = javaScriptEnabled
-        }, onRelease = { it.stopLoading(); webView = null })
+        })
         LaunchedEffect(webView, address, javaScriptEnabled) {
             while (webView != null && javaScriptEnabled) {
                 webView?.evaluateJavascript(VIDEO_DETECTION_SCRIPT) { result ->
