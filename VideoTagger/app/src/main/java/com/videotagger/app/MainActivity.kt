@@ -15,8 +15,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -45,6 +47,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -217,12 +221,14 @@ class MainActivity : ComponentActivity() {
                     if (playingIndex in playingQueue.indices) {
                         InAppVideoPlayer(
                             videos = playingQueue,
+                            tags = tags,
                             startIndex = playingIndex,
                             playbackPositions = playbackPositions,
                             folderAutoplayModes = folderPlaybackSettings.associate { it.sourceUri to it.autoplayMode },
                             preferences = playerPreferences,
                             onSavePosition = ::savePlaybackPosition,
                             onSavePlayerPreferences = ::savePlayerPreferences,
+                            onEditTags = ::editTags,
                             onClose = { playingIndex = -1; playingQueue = emptyList() }
                         )
                     } else if (showingShorts) {
@@ -819,6 +825,7 @@ private fun formatAspectRatio(value: Float): String {
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 private fun LibraryScreen(
     sources: List<FolderSource>,
     videos: List<VideoEntry>,
@@ -945,7 +952,8 @@ private fun LibraryScreen(
             } }.toList()
     }
 
-    Column(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().statusBarsPadding()) {
+      Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -967,11 +975,11 @@ private fun LibraryScreen(
             IconButton(onClick = onRescan, enabled = sources.isNotEmpty() && !isScanning) {
                 Icon(Icons.Default.Refresh, contentDescription = "Rescan folders")
             }
-            IconButton(onClick = onOpenShorts, enabled = videos.isNotEmpty()) {
-                Icon(Icons.Default.PlayArrow, contentDescription = "Open Shorts")
+            TextButton(onClick = onOpenShorts, enabled = videos.isNotEmpty()) {
+                Text("Shorts")
             }
             IconButton(onClick = { showAppSettings = true }) {
-                Icon(Icons.Default.Tune, contentDescription = "Settings")
+                Icon(Icons.Default.Settings, contentDescription = "Settings")
             }
         }
 
@@ -1117,11 +1125,14 @@ private fun LibraryScreen(
                         modifier = Modifier.weight(1f)) {
                         items(displayedVideos, key = { it.uri.toString() }) { video ->
                             val selected = video.uri.toString() in selectedVideoUris
-                            Card(Modifier.fillMaxWidth().clickable {
-                                if (selectionMode) selectedVideoUris = if (selected) selectedVideoUris - video.uri.toString()
-                                    else selectedVideoUris + video.uri.toString()
-                                else onPlay(displayedVideos, displayedVideos.indexOf(video))
-                            }, colors = CardDefaults.cardColors(containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
+                            Card(Modifier.fillMaxWidth().combinedClickable(
+                                onClick = {
+                                    if (selectionMode) selectedVideoUris = if (selected) selectedVideoUris - video.uri.toString()
+                                        else selectedVideoUris + video.uri.toString()
+                                    else onPlay(displayedVideos, displayedVideos.indexOf(video))
+                                },
+                                onLongClick = { selectionMode = true; selectedVideoUris = selectedVideoUris + video.uri.toString() }
+                            ), colors = CardDefaults.cardColors(containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
                                 else MaterialTheme.colorScheme.surfaceVariant), elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)) {
                                 Column {
                                     Box {
@@ -1168,11 +1179,14 @@ private fun LibraryScreen(
                         verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         items(displayedVideos, key = { it.uri.toString() }) { video ->
                             val selected = video.uri.toString() in selectedVideoUris
-                            Card(Modifier.fillMaxWidth().clickable {
-                                if (selectionMode) selectedVideoUris = if (selected) selectedVideoUris - video.uri.toString()
-                                    else selectedVideoUris + video.uri.toString()
-                                else onPlay(displayedVideos, displayedVideos.indexOf(video))
-                            }, colors = CardDefaults.cardColors(containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
+                            Card(Modifier.fillMaxWidth().combinedClickable(
+                                onClick = {
+                                    if (selectionMode) selectedVideoUris = if (selected) selectedVideoUris - video.uri.toString()
+                                        else selectedVideoUris + video.uri.toString()
+                                    else onPlay(displayedVideos, displayedVideos.indexOf(video))
+                                },
+                                onLongClick = { selectionMode = true; selectedVideoUris = selectedVideoUris + video.uri.toString() }
+                            ), colors = CardDefaults.cardColors(containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
                                 else MaterialTheme.colorScheme.surfaceVariant), elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)) {
                                 Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     VideoThumbnail(video, Modifier.size(width = 76.dp, height = 58.dp).clip(RoundedCornerShape(10.dp)))
@@ -1206,6 +1220,17 @@ private fun LibraryScreen(
                 onClick = { currentTab = LibraryTab.TAGS; showManageTags = true }, icon = { Icon(Icons.Default.Label, contentDescription = null) },
                 label = { Text("Tags") })
         }
+      }
+      if (currentTab == LibraryTab.LIBRARY && displayedVideos.isNotEmpty() && !selectionMode) {
+          FloatingActionButton(
+              onClick = { onPlay(displayedVideos.shuffled(), 0) },
+              modifier = Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 116.dp),
+              containerColor = MaterialTheme.colorScheme.primary,
+              contentColor = MaterialTheme.colorScheme.onPrimary
+          ) {
+              Icon(Icons.Default.Shuffle, contentDescription = "Shuffle videos")
+          }
+      }
     }
 
     if (showFilters) AlertDialog(
@@ -1421,7 +1446,7 @@ private fun LibraryScreen(
                 PreferenceSwitch("Volume swipe · right side", playerPreferences.volumeSwipe) {
                     onSavePlayerPreferences(playerPreferences.copy(volumeSwipe = it))
                 }
-                PreferenceSwitch("Horizontal swipe seeks", playerPreferences.horizontalSeek) {
+                PreferenceSwitch("Swipe left/right changes videos", playerPreferences.horizontalSeek) {
                     onSavePlayerPreferences(playerPreferences.copy(horizontalSeek = it))
                 }
                 PreferenceSwitch("Double tap seeks 10 seconds", playerPreferences.doubleTapSeek) {
@@ -1748,12 +1773,14 @@ private fun formatBytes(bytes: Long): String = when {
 @Composable
 private fun InAppVideoPlayer(
     videos: List<VideoEntry>,
+    tags: List<TagEntity>,
     startIndex: Int,
     playbackPositions: Map<String, Long>,
     folderAutoplayModes: Map<String, String>,
     preferences: PlayerPreferencesEntity,
     onSavePosition: (String, Long) -> Unit,
     onSavePlayerPreferences: (PlayerPreferencesEntity) -> Unit,
+    onEditTags: (Set<String>, Set<Long>, Boolean) -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1772,6 +1799,8 @@ private fun InAppVideoPlayer(
     var repeatCurrent by remember { mutableStateOf(false) }
     var showSpeedMenu by remember { mutableStateOf(false) }
     var showPlayerSettings by remember { mutableStateOf(false) }
+    var showPlayerTagPicker by remember { mutableStateOf(false) }
+    var playerTagIds by remember(currentIndex) { mutableStateOf(videos.getOrNull(currentIndex)?.tagIds.orEmpty()) }
     val savedPositions = remember { mutableStateMapOf<String, Long>().apply { putAll(playbackPositions) } }
     LaunchedEffect(playbackPositions) { playbackPositions.forEach { (uri, pos) -> savedPositions[uri] = pos } }
 
@@ -1909,19 +1938,19 @@ private fun InAppVideoPlayer(
             }
             .pointerInput(currentIndex, preferences, controlsLocked) {
                 var totalHorizontal = 0f
-                var horizontalStartPosition = 0L
                 var volumeRemainder = 0f
-                detectDragGestures(onDragStart = {
-                    totalHorizontal = 0f
-                    horizontalStartPosition = player.currentPosition
-                    volumeRemainder = 0f
-                }) { change, amount ->
+                detectDragGestures(
+                    onDragStart = { totalHorizontal = 0f; volumeRemainder = 0f },
+                    onDragEnd = {
+                        if (!controlsLocked && preferences.horizontalSeek && kotlin.math.abs(totalHorizontal) > size.width * 0.14f) {
+                            val target = if (totalHorizontal < 0f) currentIndex + 1 else currentIndex - 1
+                            if (target in videos.indices) loadVideo(target)
+                        }
+                    }
+                ) { change, amount ->
                     if (!controlsLocked) {
-                        if (preferences.horizontalSeek && kotlin.math.abs(amount.x) > kotlin.math.abs(amount.y) && duration > 0) {
+                        if (kotlin.math.abs(amount.x) > kotlin.math.abs(amount.y)) {
                             totalHorizontal += amount.x
-                            val delta = (totalHorizontal / size.width * duration).toLong()
-                            player.seekTo((horizontalStartPosition + delta).coerceIn(0L, duration))
-                            controlsVisible = true
                         } else if (kotlin.math.abs(amount.y) > kotlin.math.abs(amount.x)) {
                             if (change.position.x < size.width / 2f && preferences.brightnessSwipe) {
                                 activity?.window?.let { window ->
@@ -1984,6 +2013,7 @@ private fun InAppVideoPlayer(
                 val currentVideo = videos.getOrNull(currentIndex)
                 Text(currentVideo?.name.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleMedium, color = Color.White)
+                currentVideo?.let { VideoTagLabels(it.copy(tagIds = playerTagIds), tags) }
                 Spacer(Modifier.height(7.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     currentVideo?.let { video ->
@@ -2021,6 +2051,9 @@ private fun InAppVideoPlayer(
             }
             Column(Modifier.align(Alignment.CenterEnd).padding(end = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                PlayerRailAction("Tags", onClick = { showPlayerTagPicker = true }) {
+                    Icon(Icons.Default.Label, contentDescription = null)
+                }
                 PlayerRailAction("Repeat", selected = repeatCurrent, onClick = {
                     repeatCurrent = !repeatCurrent
                     player.repeatMode = if (repeatCurrent || videos.getOrNull(currentIndex)?.let {
@@ -2034,7 +2067,7 @@ private fun InAppVideoPlayer(
                     Icon(Icons.Default.Lock, contentDescription = null)
                 }
                 PlayerRailAction("More", onClick = { showPlayerSettings = true }) {
-                    Icon(Icons.Default.Tune, contentDescription = null)
+                    Icon(Icons.Default.Settings, contentDescription = null)
                 }
             }
         }
@@ -2049,7 +2082,7 @@ private fun InAppVideoPlayer(
                     PreferenceSwitch("Volume swipe · right side", preferences.volumeSwipe) {
                         onSavePlayerPreferences(preferences.copy(volumeSwipe = it))
                     }
-                    PreferenceSwitch("Horizontal swipe seeks", preferences.horizontalSeek) {
+                    PreferenceSwitch("Swipe left/right changes videos", preferences.horizontalSeek) {
                         onSavePlayerPreferences(preferences.copy(horizontalSeek = it))
                     }
                     PreferenceSwitch("Double tap seeks 10 seconds", preferences.doubleTapSeek) {
@@ -2058,6 +2091,33 @@ private fun InAppVideoPlayer(
                 }
             },
             confirmButton = { TextButton(onClick = { showPlayerSettings = false }) { Text("Done") } }
+        )
+        if (showPlayerTagPicker) AlertDialog(
+            onDismissRequest = { showPlayerTagPicker = false },
+            title = { Text("Video tags") },
+            text = {
+                if (tags.isEmpty()) Text("Create a tag from the Tags tab before assigning it here.")
+                else Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    tags.forEach { tag ->
+                        val checked = tag.id in playerTagIds
+                        Row(Modifier.fillMaxWidth().clickable {
+                            videos.getOrNull(currentIndex)?.uri?.toString()?.let { uri ->
+                                playerTagIds = if (checked) playerTagIds - tag.id else playerTagIds + tag.id
+                                onEditTags(setOf(uri), setOf(tag.id), !checked)
+                            }
+                        }, verticalAlignment = Alignment.CenterVertically) {
+                            Text(tag.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            Checkbox(checked = checked, onCheckedChange = { shouldAdd ->
+                                videos.getOrNull(currentIndex)?.uri?.toString()?.let { uri ->
+                                    playerTagIds = if (shouldAdd) playerTagIds + tag.id else playerTagIds - tag.id
+                                    onEditTags(setOf(uri), setOf(tag.id), shouldAdd)
+                                }
+                            })
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showPlayerTagPicker = false }) { Text("Done") } }
         )
     }
 }
@@ -2241,7 +2301,7 @@ private fun ShortsFeed(
             if (controlsVisible) {
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.22f)))
                 Row(Modifier.fillMaxWidth().align(Alignment.TopCenter)
-                    .background(Color.Black.copy(alpha = 0.30f)).padding(horizontal = 8.dp, vertical = 6.dp),
+                    .background(Color.Black.copy(alpha = 0.30f)).statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White) }
                     Column(Modifier.weight(1f)) {
@@ -2249,7 +2309,7 @@ private fun ShortsFeed(
                         Text("${activeIndex + 1} of ${shortsQueue.size}", color = Color.White.copy(alpha = 0.75f),
                             style = MaterialTheme.typography.labelSmall)
                     }
-                    IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Tune, contentDescription = "Shorts settings", tint = Color.White) }
+                    IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, contentDescription = "Shorts settings", tint = Color.White) }
                 }
                 val current = shortsQueue.getOrNull(activeIndex) ?: shortsQueue.first()
                 Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp),
