@@ -32,6 +32,35 @@ data class FolderRuleEntity(
     val included: Boolean
 )
 
+@Entity(tableName = "playback_positions")
+data class PlaybackPositionEntity(@PrimaryKey val videoUri: String, val positionMs: Long)
+
+@Entity(tableName = "shorts_watched")
+data class ShortsWatchedEntity(@PrimaryKey val videoUri: String, val watchedAt: Long)
+
+@Entity(tableName = "folder_playback_settings")
+data class FolderPlaybackSettingsEntity(@PrimaryKey val sourceUri: String, val autoplayMode: String = "NEXT")
+
+@Entity(tableName = "player_preferences")
+data class PlayerPreferencesEntity(
+    @PrimaryKey val id: Int = 1,
+    val brightnessSwipe: Boolean = false,
+    val volumeSwipe: Boolean = false,
+    val horizontalSeek: Boolean = true,
+    val doubleTapSeek: Boolean = true
+)
+
+@Entity(tableName = "shorts_preferences")
+data class ShortsPreferencesEntity(
+    @PrimaryKey val id: Int = 1,
+    val maxDurationMs: Long = 60000L,
+    val orientation: String = "VERTICAL",
+    val excludeWatched: Boolean = true
+)
+
+@Entity(tableName = "shorts_filter_rules", primaryKeys = ["targetType", "targetId"])
+data class ShortsFilterRuleEntity(val targetType: String, val targetId: String, val included: Boolean)
+
 @Entity(tableName = "videos", indices = [Index("sourceUri")])
 data class VideoEntity(
     @PrimaryKey val uri: String,
@@ -103,6 +132,66 @@ interface FolderRuleDao {
 }
 
 @Dao
+interface PlaybackPositionDao {
+    @Query("SELECT * FROM playback_positions")
+    fun observeAll(): Flow<List<PlaybackPositionEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(position: PlaybackPositionEntity)
+
+    @Query("DELETE FROM playback_positions WHERE videoUri = :videoUri")
+    suspend fun delete(videoUri: String)
+}
+
+@Dao
+interface ShortsDao {
+    @Query("SELECT * FROM shorts_watched")
+    fun observeWatched(): Flow<List<ShortsWatchedEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun markWatched(item: ShortsWatchedEntity)
+
+    @Query("DELETE FROM shorts_watched")
+    suspend fun resetWatched()
+
+    @Query("SELECT * FROM shorts_preferences WHERE id = 1")
+    fun observePreferences(): Flow<ShortsPreferencesEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun savePreferences(preferences: ShortsPreferencesEntity)
+
+    @Query("SELECT * FROM shorts_filter_rules")
+    fun observeRules(): Flow<List<ShortsFilterRuleEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveRule(rule: ShortsFilterRuleEntity)
+
+    @Query("DELETE FROM shorts_filter_rules WHERE targetType = :type AND targetId = :id")
+    suspend fun clearRule(type: String, id: String)
+}
+
+@Dao
+interface PlayerPreferencesDao {
+    @Query("SELECT * FROM player_preferences WHERE id = 1")
+    fun observe(): Flow<PlayerPreferencesEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun save(preferences: PlayerPreferencesEntity)
+}
+
+@Dao
+interface FolderPlaybackSettingsDao {
+    @Query("SELECT * FROM folder_playback_settings")
+    fun observeAll(): Flow<List<FolderPlaybackSettingsEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun save(settings: FolderPlaybackSettingsEntity)
+
+    @Query("DELETE FROM folder_playback_settings WHERE sourceUri = :sourceUri")
+    suspend fun delete(sourceUri: String)
+}
+
+@Dao
 interface VideoDao {
     @Query("SELECT * FROM videos")
     suspend fun getAll(): List<VideoEntity>
@@ -164,13 +253,19 @@ interface TagDao {
 }
 
 @Database(
-    entities = [FolderSourceEntity::class, FolderRuleEntity::class, VideoEntity::class, TagEntity::class, VideoTagCrossRef::class],
-    version = 3,
+    entities = [FolderSourceEntity::class, FolderRuleEntity::class, VideoEntity::class, TagEntity::class, VideoTagCrossRef::class,
+        PlaybackPositionEntity::class, ShortsWatchedEntity::class, FolderPlaybackSettingsEntity::class,
+        PlayerPreferencesEntity::class, ShortsPreferencesEntity::class, ShortsFilterRuleEntity::class],
+    version = 4,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
     abstract fun folderSourceDao(): FolderSourceDao
     abstract fun folderRuleDao(): FolderRuleDao
+    abstract fun playbackPositionDao(): PlaybackPositionDao
+    abstract fun shortsDao(): ShortsDao
+    abstract fun playerPreferencesDao(): PlayerPreferencesDao
+    abstract fun folderPlaybackSettingsDao(): FolderPlaybackSettingsDao
     abstract fun videoDao(): VideoDao
     abstract fun tagDao(): TagDao
 
@@ -193,6 +288,17 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS playback_positions (videoUri TEXT NOT NULL, positionMs INTEGER NOT NULL, PRIMARY KEY(videoUri))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS shorts_watched (videoUri TEXT NOT NULL, watchedAt INTEGER NOT NULL, PRIMARY KEY(videoUri))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS folder_playback_settings (sourceUri TEXT NOT NULL, autoplayMode TEXT NOT NULL, PRIMARY KEY(sourceUri))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS player_preferences (id INTEGER NOT NULL, brightnessSwipe INTEGER NOT NULL, volumeSwipe INTEGER NOT NULL, horizontalSeek INTEGER NOT NULL, doubleTapSeek INTEGER NOT NULL, PRIMARY KEY(id))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS shorts_preferences (id INTEGER NOT NULL, maxDurationMs INTEGER NOT NULL, orientation TEXT NOT NULL, excludeWatched INTEGER NOT NULL, PRIMARY KEY(id))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS shorts_filter_rules (targetType TEXT NOT NULL, targetId TEXT NOT NULL, included INTEGER NOT NULL, PRIMARY KEY(targetType, targetId))")
+            }
+        }
+
         @Volatile private var instance: GalleryDatabase? = null
 
         fun get(context: Context): GalleryDatabase = instance ?: synchronized(this) {
@@ -200,7 +306,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                 context.applicationContext,
                 GalleryDatabase::class.java,
                 "gallery-library.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { instance = it }
         }
     }
 }

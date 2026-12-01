@@ -20,9 +20,13 @@ Gallery is an offline Android video library for browsing and playing videos in f
 - Assign tags directly from each video card, with a separate batch selection workflow.
 - Show cached duration, resolution, orientation, and audio metadata; filter and sort by those details.
 - Store aspect ratios and show automatic technical tags separately from manual tags.
+- Browse a vertical Shorts feed with configurable duration, orientation, folder, and tag filters.
+- Persist Shorts-only watched state and prompt to reset or stop when unseen videos run out.
+- Save playback positions, choose playback speed, repeat a video, lock controls, and configure gestures.
+- Set per-folder autoplay behavior: play next, repeat current, or stop.
 - Generate a video frame preview when the selected folder provider cannot supply a thumbnail.
 
-Shorts, file operations, and advanced player preferences remain planned work.
+File operations, subtitle selection, and remaining navigation/settings polish remain planned work.
 
 ## Build
 

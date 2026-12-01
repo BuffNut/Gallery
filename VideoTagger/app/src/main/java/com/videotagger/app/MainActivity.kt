@@ -1,6 +1,7 @@
 package com.videotagger.app
 
 import android.content.Intent
+import android.media.AudioManager
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -16,6 +17,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -30,12 +33,16 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -62,7 +69,13 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.videotagger.app.data.FolderSourceEntity
+import com.videotagger.app.data.FolderPlaybackSettingsEntity
 import com.videotagger.app.data.GalleryDatabase
+import com.videotagger.app.data.PlaybackPositionEntity
+import com.videotagger.app.data.PlayerPreferencesEntity
+import com.videotagger.app.data.ShortsFilterRuleEntity
+import com.videotagger.app.data.ShortsPreferencesEntity
+import com.videotagger.app.data.ShortsWatchedEntity
 import com.videotagger.app.data.TagEntity
 import com.videotagger.app.data.VideoEntity
 import kotlinx.coroutines.Dispatchers
@@ -129,6 +142,13 @@ class MainActivity : ComponentActivity() {
     private var sources by mutableStateOf<List<FolderSource>>(emptyList())
     private var videoItems by mutableStateOf<List<VideoEntry>>(emptyList())
     private var tags by mutableStateOf<List<TagEntity>>(emptyList())
+    private var playbackPositions by mutableStateOf<Map<String, Long>>(emptyMap())
+    private var shortsPreferences by mutableStateOf(ShortsPreferencesEntity())
+    private var shortsFilterRules by mutableStateOf<List<ShortsFilterRuleEntity>>(emptyList())
+    private var watchedShorts by mutableStateOf<Set<String>>(emptySet())
+    private var playerPreferences by mutableStateOf(PlayerPreferencesEntity())
+    private var folderPlaybackSettings by mutableStateOf<List<FolderPlaybackSettingsEntity>>(emptyList())
+    private var showingShorts by mutableStateOf(false)
     private var isScanning by mutableStateOf(false)
     private var scannedCount by mutableIntStateOf(0)
     private var scanError by mutableStateOf<String?>(null)
@@ -164,7 +184,29 @@ class MainActivity : ComponentActivity() {
                         InAppVideoPlayer(
                             videos = playingQueue,
                             startIndex = playingIndex,
+                            playbackPositions = playbackPositions,
+                            folderAutoplayModes = folderPlaybackSettings.associate { it.sourceUri to it.autoplayMode },
+                            preferences = playerPreferences,
+                            onSavePosition = ::savePlaybackPosition,
+                            onSavePlayerPreferences = ::savePlayerPreferences,
                             onClose = { playingIndex = -1; playingQueue = emptyList() }
+                        )
+                    } else if (showingShorts) {
+                        ShortsFeed(
+                            sources = sources,
+                            videos = videoItems,
+                            tags = tags,
+                            preferences = shortsPreferences,
+                            filterRules = shortsFilterRules,
+                            watchedUris = watchedShorts,
+                            playbackPositions = playbackPositions,
+                            onSavePosition = ::savePlaybackPosition,
+                            onMarkWatched = ::markShortWatched,
+                            onResetWatched = ::resetShortsWatched,
+                            onSavePreferences = ::saveShortsPreferences,
+                            onSaveRule = ::saveShortsRule,
+                            onClearRule = ::clearShortsRule,
+                            onClose = { showingShorts = false }
                         )
                     } else {
                         LibraryScreen(
@@ -178,11 +220,14 @@ class MainActivity : ComponentActivity() {
                             onRemoveFolder = ::removeSource,
                             onLoadSubfolders = ::loadSubfolders,
                             onSetSubfolderIncluded = ::setSubfolderIncluded,
+                            folderPlaybackSettings = folderPlaybackSettings.associate { it.sourceUri to it.autoplayMode },
+                            onSetFolderAutoplay = ::setFolderAutoplay,
                             onRescan = ::scanVideos,
                             onCreateTag = ::createTag,
                             onRenameTag = ::renameTag,
                             onDeleteTag = ::deleteTag,
                             onEditTags = ::editTags,
+                            onOpenShorts = { showingShorts = true },
                             onPlay = { queue, index -> playingQueue = queue; playingIndex = index }
                         )
                     }
@@ -211,6 +256,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             database.folderSourceDao().delete(source.uri.toString())
             database.folderRuleDao().deleteForSource(source.uri.toString())
+            database.folderPlaybackSettingsDao().delete(source.uri.toString())
             database.videoDao().markSourceUnavailable(source.uri.toString())
             sources = sources.filterNot { it.uri == source.uri }
             scanVideos()
@@ -239,6 +285,38 @@ class MainActivity : ComponentActivity() {
                         row.hasAudio, row.aspectRatio, row.automaticTags.split('|').filter { it.isNotBlank() }.toSet())
                 }
             }.collect { videoItems = it }
+        }
+        lifecycleScope.launch {
+            database.playbackPositionDao().observeAll().collect { rows ->
+                playbackPositions = rows.associate { it.videoUri to it.positionMs }
+            }
+        }
+        lifecycleScope.launch {
+            database.shortsDao().observeWatched().collect { rows -> watchedShorts = rows.map { it.videoUri }.toSet() }
+        }
+        lifecycleScope.launch {
+            database.shortsDao().observePreferences().collect { row ->
+                if (row == null) {
+                    val defaults = ShortsPreferencesEntity()
+                    database.shortsDao().savePreferences(defaults)
+                    shortsPreferences = defaults
+                } else shortsPreferences = row
+            }
+        }
+        lifecycleScope.launch {
+            database.shortsDao().observeRules().collect { shortsFilterRules = it }
+        }
+        lifecycleScope.launch {
+            database.playerPreferencesDao().observe().collect { row ->
+                if (row == null) {
+                    val defaults = PlayerPreferencesEntity()
+                    database.playerPreferencesDao().save(defaults)
+                    playerPreferences = defaults
+                } else playerPreferences = row
+            }
+        }
+        lifecycleScope.launch {
+            database.folderPlaybackSettingsDao().observeAll().collect { folderPlaybackSettings = it }
         }
     }
 
@@ -303,6 +381,48 @@ class MainActivity : ComponentActivity() {
             ))
             scanVideos()
             loadSubfolders(source, callback)
+        }
+    }
+
+    private fun savePlaybackPosition(videoUri: String, positionMs: Long) {
+        lifecycleScope.launch {
+            if (positionMs > 0) database.playbackPositionDao().upsert(PlaybackPositionEntity(videoUri, positionMs))
+            else database.playbackPositionDao().delete(videoUri)
+        }
+    }
+
+    private fun savePlayerPreferences(preferences: PlayerPreferencesEntity) {
+        playerPreferences = preferences
+        lifecycleScope.launch { database.playerPreferencesDao().save(preferences) }
+    }
+
+    private fun saveShortsPreferences(preferences: ShortsPreferencesEntity) {
+        shortsPreferences = preferences
+        lifecycleScope.launch { database.shortsDao().savePreferences(preferences) }
+    }
+
+    private fun saveShortsRule(rule: ShortsFilterRuleEntity) {
+        lifecycleScope.launch { database.shortsDao().saveRule(rule) }
+    }
+
+    private fun clearShortsRule(type: String, id: String) {
+        lifecycleScope.launch { database.shortsDao().clearRule(type, id) }
+    }
+
+    private fun markShortWatched(video: VideoEntry) {
+        lifecycleScope.launch { database.shortsDao().markWatched(ShortsWatchedEntity(video.uri.toString(), System.currentTimeMillis())) }
+    }
+
+    private fun resetShortsWatched(onComplete: () -> Unit) {
+        lifecycleScope.launch {
+            database.shortsDao().resetWatched()
+            onComplete()
+        }
+    }
+
+    private fun setFolderAutoplay(source: FolderSource, mode: String) {
+        lifecycleScope.launch {
+            database.folderPlaybackSettingsDao().save(FolderPlaybackSettingsEntity(source.uri.toString(), mode))
         }
     }
 
@@ -504,11 +624,14 @@ private fun LibraryScreen(
     onRemoveFolder: (FolderSource) -> Unit,
     onLoadSubfolders: (FolderSource, (List<SubfolderOption>) -> Unit) -> Unit,
     onSetSubfolderIncluded: (FolderSource, Uri, Boolean, (List<SubfolderOption>) -> Unit) -> Unit,
+    folderPlaybackSettings: Map<String, String>,
+    onSetFolderAutoplay: (FolderSource, String) -> Unit,
     onRescan: () -> Unit,
     onCreateTag: (String) -> Unit,
     onRenameTag: (Long, String) -> Unit,
     onDeleteTag: (Long) -> Unit,
     onEditTags: (Set<String>, Set<Long>, Boolean) -> Unit,
+    onOpenShorts: () -> Unit,
     onPlay: (List<VideoEntry>, Int) -> Unit
 ) {
     var selectedSource by remember { mutableStateOf<Uri?>(null) }
@@ -516,6 +639,7 @@ private fun LibraryScreen(
     var sort by remember { mutableStateOf(LibrarySort.NAME_ASC) }
     var layout by remember { mutableStateOf(LibraryLayout.GRID) }
     var showManageSources by remember { mutableStateOf(false) }
+    var autoplayMenuSource by remember { mutableStateOf<FolderSource?>(null) }
     var subfolderSource by remember { mutableStateOf<FolderSource?>(null) }
     var subfolderOptions by remember { mutableStateOf<List<SubfolderOption>>(emptyList()) }
     var subfoldersLoading by remember { mutableStateOf(false) }
@@ -593,6 +717,9 @@ private fun LibraryScreen(
             }
             IconButton(onClick = onRescan, enabled = sources.isNotEmpty() && !isScanning) {
                 Icon(Icons.Default.Refresh, contentDescription = "Rescan folders")
+            }
+            IconButton(onClick = onOpenShorts, enabled = videos.isNotEmpty()) {
+                Icon(Icons.Default.PlayArrow, contentDescription = "Open Shorts")
             }
             TextButton(onClick = { showManageSources = true }) { Text("Sources") }
             if (selectionMode) {
@@ -833,6 +960,22 @@ private fun LibraryScreen(
                                 subfoldersLoading = true
                                 onLoadSubfolders(source) { subfolderOptions = it; subfoldersLoading = false }
                             }) { Text("Folders") }
+                            Box {
+                                TextButton(onClick = { autoplayMenuSource = source }) {
+                                    Text(when (folderPlaybackSettings[source.uri.toString()] ?: "NEXT") {
+                                        "REPEAT" -> "Repeat"; "STOP" -> "Stop"; else -> "Next"
+                                    })
+                                }
+                                DropdownMenu(expanded = autoplayMenuSource == source,
+                                    onDismissRequest = { autoplayMenuSource = null }) {
+                                    listOf("NEXT" to "Play next", "REPEAT" to "Repeat current", "STOP" to "Stop at end").forEach { (mode, label) ->
+                                        DropdownMenuItem(text = { Text(label) }, onClick = {
+                                            onSetFolderAutoplay(source, mode)
+                                            autoplayMenuSource = null
+                                        })
+                                    }
+                                }
+                            }
                             IconButton(onClick = { onRemoveFolder(source); if (selectedSource == source.uri) selectedSource = null }) {
                                 Icon(Icons.Default.DeleteOutline, contentDescription = "Remove ${source.name}")
                             }
@@ -1081,10 +1224,16 @@ private fun formatBytes(bytes: Long): String = when {
 private fun InAppVideoPlayer(
     videos: List<VideoEntry>,
     startIndex: Int,
+    playbackPositions: Map<String, Long>,
+    folderAutoplayModes: Map<String, String>,
+    preferences: PlayerPreferencesEntity,
+    onSavePosition: (String, Long) -> Unit,
+    onSavePlayerPreferences: (PlayerPreferencesEntity) -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
     val activity = context as? ComponentActivity
+    val originalScreenBrightness = remember { activity?.window?.attributes?.screenBrightness ?: -1f }
     var currentIndex by remember { mutableIntStateOf(startIndex) }
     var controlsVisible by remember { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(true) }
@@ -1092,22 +1241,34 @@ private fun InAppVideoPlayer(
     var duration by remember { mutableLongStateOf(0L) }
     var seekValue by remember { mutableFloatStateOf(0f) }
     var isSeeking by remember { mutableStateOf(false) }
-    val savedPositions = remember { mutableStateMapOf<String, Long>() }
+    var controlsLocked by remember { mutableStateOf(false) }
+    var playbackSpeed by remember { mutableFloatStateOf(1f) }
+    var repeatCurrent by remember { mutableStateOf(false) }
+    var showSpeedMenu by remember { mutableStateOf(false) }
+    var showPlayerSettings by remember { mutableStateOf(false) }
+    val savedPositions = remember { mutableStateMapOf<String, Long>().apply { putAll(playbackPositions) } }
+    LaunchedEffect(playbackPositions) { playbackPositions.forEach { (uri, pos) -> savedPositions[uri] = pos } }
 
     val player = remember { ExoPlayer.Builder(context).build().apply { playWhenReady = true } }
 
     fun loadVideo(index: Int) {
         if (index !in videos.indices) return
         if (player.currentMediaItem != null && currentIndex in videos.indices && player.playbackState != Player.STATE_ENDED) {
-            savedPositions[videos[currentIndex].uri.toString()] = player.currentPosition.coerceAtLeast(0L)
+            val currentUri = videos[currentIndex].uri.toString()
+            val currentPosition = player.currentPosition.coerceAtLeast(0L)
+            savedPositions[currentUri] = currentPosition
+            onSavePosition(currentUri, currentPosition)
         }
         currentIndex = index
         val video = videos[index]
         player.setMediaItem(MediaItem.fromUri(video.uri))
         player.prepare()
+        player.repeatMode = if (repeatCurrent || folderAutoplayModes[video.sourceUri.toString()] == "REPEAT")
+            Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        player.setPlaybackSpeed(playbackSpeed)
         player.seekTo(savedPositions[video.uri.toString()] ?: 0L)
         player.playWhenReady = true
-        controlsVisible = true
+        controlsVisible = false
     }
 
     DisposableEffect(player) {
@@ -1115,24 +1276,36 @@ private fun InAppVideoPlayer(
             override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
-                    if (currentIndex < videos.lastIndex) {
-                        savedPositions[videos[currentIndex].uri.toString()] = 0L
-                        loadVideo(currentIndex + 1)
-                    } else controlsVisible = true
+                    val video = videos.getOrNull(currentIndex) ?: return
+                    val mode = if (repeatCurrent) "REPEAT" else folderAutoplayModes[video.sourceUri.toString()] ?: "NEXT"
+                    when (mode) {
+                        "REPEAT" -> player.seekTo(0)
+                        "STOP" -> { player.pause(); controlsVisible = true }
+                        else -> if (currentIndex < videos.lastIndex) {
+                            savedPositions[video.uri.toString()] = 0L
+                            onSavePosition(video.uri.toString(), 0L)
+                            loadVideo(currentIndex + 1)
+                        } else controlsVisible = true
+                    }
                 }
             }
         }
         player.addListener(listener)
         loadVideo(startIndex)
         onDispose {
-            if (currentIndex in videos.indices) savedPositions[videos[currentIndex].uri.toString()] = player.currentPosition
+            if (currentIndex in videos.indices) {
+                val uri = videos[currentIndex].uri.toString()
+                val pos = player.currentPosition.coerceAtLeast(0L)
+                savedPositions[uri] = pos
+                onSavePosition(uri, pos)
+            }
             player.removeListener(listener)
             player.release()
         }
     }
 
-    LaunchedEffect(controlsVisible, isPlaying) {
-        if (controlsVisible && isPlaying) { delay(3500); controlsVisible = false }
+    LaunchedEffect(controlsVisible, isPlaying, controlsLocked) {
+        if (controlsVisible && isPlaying && !controlsLocked) { delay(3500); controlsVisible = false }
     }
     LaunchedEffect(player) {
         while (true) {
@@ -1142,6 +1315,17 @@ private fun InAppVideoPlayer(
                 seekValue = if (duration > 0) position.toFloat() / duration else 0f
             }
             delay(250)
+        }
+    }
+    LaunchedEffect(player, currentIndex, isPlaying) {
+        while (true) {
+            if (isPlaying && currentIndex in videos.indices && player.currentPosition > 0) {
+                val uri = videos[currentIndex].uri.toString()
+                val currentPosition = player.currentPosition.coerceAtLeast(0L)
+                savedPositions[uri] = currentPosition
+                onSavePosition(uri, currentPosition)
+            }
+            delay(2000)
         }
     }
 
@@ -1159,6 +1343,9 @@ private fun InAppVideoPlayer(
     DisposableEffect(Unit) {
         onDispose {
             activity?.window?.let { window ->
+                val attributes = window.attributes
+                attributes.screenBrightness = originalScreenBrightness
+                window.attributes = attributes
                 WindowInsetsControllerCompat(window, window.decorView).show(
                     WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars()
                 )
@@ -1178,7 +1365,65 @@ private fun InAppVideoPlayer(
             } },
             update = { it.player = player }
         )
-        Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { controlsVisible = !controlsVisible }) })
+        Box(Modifier.fillMaxSize()
+            .pointerInput(currentIndex, preferences, controlsLocked) {
+                detectTapGestures(onTap = {
+                    if (controlsLocked) { controlsLocked = false; controlsVisible = true }
+                    else controlsVisible = !controlsVisible
+                }, onDoubleTap = { point ->
+                    if (!controlsLocked && preferences.doubleTapSeek) {
+                        val delta = if (point.x < size.width / 2f) -10_000L else 10_000L
+                        player.seekTo((player.currentPosition + delta).coerceIn(0L, max(player.duration, 0L)))
+                        controlsVisible = true
+                    }
+                })
+            }
+            .pointerInput(currentIndex, preferences, controlsLocked) {
+                var totalHorizontal = 0f
+                var horizontalStartPosition = 0L
+                var volumeRemainder = 0f
+                detectDragGestures(onDragStart = {
+                    totalHorizontal = 0f
+                    horizontalStartPosition = player.currentPosition
+                    volumeRemainder = 0f
+                }) { change, amount ->
+                    if (!controlsLocked) {
+                        if (preferences.horizontalSeek && kotlin.math.abs(amount.x) > kotlin.math.abs(amount.y) && duration > 0) {
+                            totalHorizontal += amount.x
+                            val delta = (totalHorizontal / size.width * duration).toLong()
+                            player.seekTo((horizontalStartPosition + delta).coerceIn(0L, duration))
+                            controlsVisible = true
+                        } else if (kotlin.math.abs(amount.y) > kotlin.math.abs(amount.x)) {
+                            if (change.position.x < size.width / 2f && preferences.brightnessSwipe) {
+                                activity?.window?.let { window ->
+                                    val attributes = window.attributes
+                                    val brightness = if (attributes.screenBrightness < 0f) 0.5f else attributes.screenBrightness
+                                    attributes.screenBrightness = (brightness - amount.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    window.attributes = attributes
+                                }
+                            } else if (change.position.x >= size.width / 2f && preferences.volumeSwipe) {
+                                volumeRemainder -= amount.y
+                                if (kotlin.math.abs(volumeRemainder) >= 36f) {
+                                    val audio = context.getSystemService(AudioManager::class.java)
+                                    val delta = if (volumeRemainder > 0) 1 else -1
+                                    val target = (audio.getStreamVolume(AudioManager.STREAM_MUSIC) + delta)
+                                        .coerceIn(0, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+                                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                                    volumeRemainder = 0f
+                                }
+                            }
+                        }
+                    }
+                    change.consume()
+                }
+            })
+        if (controlsLocked) {
+            FilledTonalButton(onClick = { controlsLocked = false; controlsVisible = true },
+                modifier = Modifier.align(Alignment.TopEnd).padding(16.dp)) {
+                Icon(Icons.Default.LockOpen, contentDescription = null)
+                Text("Unlock controls", Modifier.padding(start = 6.dp))
+            }
+        }
         if (controlsVisible) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.38f)))
             Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(horizontal = 8.dp, vertical = 10.dp),
@@ -1186,6 +1431,12 @@ private fun InAppVideoPlayer(
                 IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White) }
                 Text(videos.getOrNull(currentIndex)?.name.orEmpty(), color = Color.White, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                IconButton(onClick = { controlsLocked = true; controlsVisible = false }) {
+                    Icon(Icons.Default.Lock, contentDescription = "Lock player controls", tint = Color.White)
+                }
+                IconButton(onClick = { showPlayerSettings = true }) {
+                    Icon(Icons.Default.Tune, contentDescription = "Player gesture settings", tint = Color.White)
+                }
             }
             Row(Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 30.dp),
                 horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
@@ -1205,6 +1456,32 @@ private fun InAppVideoPlayer(
                 }
             }
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp, vertical = 12.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center) {
+                    Box {
+                        TextButton(onClick = { showSpeedMenu = true }) {
+                            Icon(Icons.Default.Speed, contentDescription = null, tint = Color.White)
+                            Text("${"%.2f".format(playbackSpeed)}×", color = Color.White, modifier = Modifier.padding(start = 4.dp))
+                        }
+                        DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }) {
+                            listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { speed ->
+                                DropdownMenuItem(text = { Text("${speed}×") }, onClick = {
+                                    playbackSpeed = speed
+                                    player.setPlaybackSpeed(speed)
+                                    showSpeedMenu = false
+                                })
+                            }
+                        }
+                    }
+                    IconButton(onClick = {
+                        repeatCurrent = !repeatCurrent
+                        player.repeatMode = if (repeatCurrent || folderAutoplayModes[videos[currentIndex].sourceUri.toString()] == "REPEAT")
+                            Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                    }) {
+                        Icon(Icons.Default.Repeat, contentDescription = if (repeatCurrent) "Repeat on" else "Repeat off",
+                            tint = if (repeatCurrent) MaterialTheme.colorScheme.primary else Color.White)
+                    }
+                }
                 Slider(value = seekValue.coerceIn(0f, 1f), onValueChange = { seekValue = it; isSeeking = true },
                     onValueChangeFinished = { if (duration > 0) player.seekTo((seekValue * duration).toLong()); isSeeking = false },
                     colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White,
@@ -1216,8 +1493,315 @@ private fun InAppVideoPlayer(
                 }
             }
         }
+        if (showPlayerSettings) AlertDialog(
+            onDismissRequest = { showPlayerSettings = false },
+            title = { Text("Player gestures") },
+            text = {
+                Column {
+                    PreferenceSwitch("Brightness swipe · left side", preferences.brightnessSwipe) {
+                        onSavePlayerPreferences(preferences.copy(brightnessSwipe = it))
+                    }
+                    PreferenceSwitch("Volume swipe · right side", preferences.volumeSwipe) {
+                        onSavePlayerPreferences(preferences.copy(volumeSwipe = it))
+                    }
+                    PreferenceSwitch("Horizontal swipe seeks", preferences.horizontalSeek) {
+                        onSavePlayerPreferences(preferences.copy(horizontalSeek = it))
+                    }
+                    PreferenceSwitch("Double tap seeks 10 seconds", preferences.doubleTapSeek) {
+                        onSavePlayerPreferences(preferences.copy(doubleTapSeek = it))
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showPlayerSettings = false }) { Text("Done") } }
+        )
     }
 }
+
+@Composable
+private fun PreferenceSwitch(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun ShortsFeed(
+    sources: List<FolderSource>,
+    videos: List<VideoEntry>,
+    tags: List<TagEntity>,
+    preferences: ShortsPreferencesEntity,
+    filterRules: List<ShortsFilterRuleEntity>,
+    watchedUris: Set<String>,
+    playbackPositions: Map<String, Long>,
+    onSavePosition: (String, Long) -> Unit,
+    onMarkWatched: (VideoEntry) -> Unit,
+    onResetWatched: (() -> Unit) -> Unit,
+    onSavePreferences: (ShortsPreferencesEntity) -> Unit,
+    onSaveRule: (ShortsFilterRuleEntity) -> Unit,
+    onClearRule: (String, String) -> Unit,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val player = remember { ExoPlayer.Builder(context).build() }
+    var activeIndex by remember { mutableIntStateOf(0) }
+    var controlsVisible by remember { mutableStateOf(true) }
+    var showSettings by remember { mutableStateOf(false) }
+    var showExhausted by remember { mutableStateOf(false) }
+    var isPlaying by remember { mutableStateOf(true) }
+    var queueGeneration by remember { mutableIntStateOf(0) }
+    var includeWatchedForSession by remember { mutableStateOf(false) }
+    var sessionWatched by remember { mutableStateOf(watchedUris) }
+    var settingsDraft by remember(preferences, showSettings) { mutableStateOf(preferences) }
+    var ruleDraft by remember(filterRules, showSettings) { mutableStateOf(filterRules) }
+    val eligibleVideos = remember(videos, tags, preferences, filterRules) {
+        val folderRules = filterRules.filter { it.targetType == "FOLDER" }
+        val tagRules = filterRules.filter { it.targetType == "TAG" }
+        val includedFolders = folderRules.filter { it.included }.map { it.targetId }.toSet()
+        val excludedFolders = folderRules.filterNot { it.included }.map { it.targetId }.toSet()
+        val includedTags = tagRules.filter { it.included }.mapNotNull { it.targetId.toLongOrNull() }.toSet()
+        val excludedTags = tagRules.filterNot { it.included }.mapNotNull { it.targetId.toLongOrNull() }.toSet()
+        videos.asSequence()
+            .filter { video -> includedFolders.isEmpty() || video.sourceUri.toString() in includedFolders }
+            .filter { video -> video.sourceUri.toString() !in excludedFolders }
+            .filter { video -> includedTags.isEmpty() || video.tagIds.any(includedTags::contains) }
+            .filter { video -> video.tagIds.none(excludedTags::contains) }
+            .filter { video ->
+                val duration = video.durationMs
+                if (preferences.maxDurationMs == Long.MAX_VALUE) duration == null || duration > 0
+                else duration != null && duration > 0 && duration <= preferences.maxDurationMs
+            }
+            .filter { video -> when (preferences.orientation) {
+                "HORIZONTAL" -> video.width != null && video.height != null && video.width >= video.height
+                "BOTH" -> true
+                else -> video.width != null && video.height != null && video.height > video.width
+            } }
+            .toList()
+    }
+    val shortsQueue = remember(eligibleVideos, preferences.excludeWatched, queueGeneration, includeWatchedForSession) {
+        eligibleVideos.filter { !preferences.excludeWatched || includeWatchedForSession || it.uri.toString() !in sessionWatched }
+    }
+    val latestQueue = rememberUpdatedState(shortsQueue)
+    val latestIndex = rememberUpdatedState(activeIndex)
+
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+                if (playing) latestQueue.value.getOrNull(latestIndex.value)?.let(onMarkWatched)
+            }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) {
+                    if (latestIndex.value < latestQueue.value.lastIndex) activeIndex = latestIndex.value + 1
+                    else showExhausted = true
+                }
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            latestQueue.value.getOrNull(latestIndex.value)?.let { video ->
+                onSavePosition(video.uri.toString(), player.currentPosition.coerceAtLeast(0L))
+            }
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+    LaunchedEffect(shortsQueue, activeIndex) {
+        if (shortsQueue.isNotEmpty()) {
+            activeIndex = activeIndex.coerceIn(0, shortsQueue.lastIndex)
+            val video = shortsQueue[activeIndex]
+            player.setMediaItem(MediaItem.fromUri(video.uri))
+            player.prepare()
+            player.seekTo(playbackPositions[video.uri.toString()] ?: 0L)
+            player.playWhenReady = true
+            isPlaying = true
+            controlsVisible = true
+        }
+    }
+    LaunchedEffect(shortsQueue, eligibleVideos) {
+        if (shortsQueue.isEmpty() && eligibleVideos.isNotEmpty() && preferences.excludeWatched) showExhausted = true
+    }
+    LaunchedEffect(player, activeIndex) {
+        while (true) {
+            shortsQueue.getOrNull(activeIndex)?.let { video ->
+                val pos = player.currentPosition.coerceAtLeast(0L)
+                if (pos > 0) onSavePosition(video.uri.toString(), pos)
+            }
+            delay(2000)
+        }
+    }
+    BackHandler { onClose() }
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        if (shortsQueue.isNotEmpty()) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { viewContext -> PlayerView(viewContext).apply {
+                    useController = false
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    setPlayer(player)
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                } },
+                update = { it.player = player }
+            )
+            Box(Modifier.fillMaxSize()
+                .pointerInput(shortsQueue, activeIndex) { detectTapGestures(onTap = { controlsVisible = !controlsVisible }) }
+                .pointerInput(shortsQueue, activeIndex) {
+                    var dragTotal = 0f
+                    detectVerticalDragGestures(onDragStart = { dragTotal = 0f }, onDragEnd = { }) { change, dragAmount ->
+                        dragTotal += dragAmount
+                        if (kotlin.math.abs(dragTotal) > 64f) {
+                            val next = if (dragTotal < 0) activeIndex + 1 else activeIndex - 1
+                            if (next in shortsQueue.indices) activeIndex = next
+                            else if (next >= shortsQueue.size) showExhausted = true
+                            dragTotal = 0f
+                            change.consume()
+                        }
+                    }
+                })
+            if (controlsVisible) {
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.22f)))
+                Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White) }
+                    Text("Shorts", Modifier.weight(1f), color = Color.White, style = MaterialTheme.typography.titleLarge)
+                    Text("${activeIndex + 1}/${shortsQueue.size}", color = Color.White)
+                    IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Tune, contentDescription = "Shorts settings", tint = Color.White) }
+                }
+                val current = shortsQueue.getOrNull(activeIndex) ?: shortsQueue.first()
+                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(20.dp)) {
+                    Text(current.name, color = Color.White, style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("${formatTime(current.durationMs ?: 0L)} · ${current.automaticTags.sorted().joinToString(" · ")}",
+                        color = Color.White.copy(alpha = 0.82f), style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { if (activeIndex > 0) activeIndex-- }, enabled = activeIndex > 0) {
+                            Icon(Icons.Default.SkipPrevious, contentDescription = "Previous short", tint = Color.White)
+                        }
+                        FilledIconButton(onClick = { if (player.isPlaying) player.pause() else player.play() }) {
+                            Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = if (isPlaying) "Pause" else "Play")
+                        }
+                        IconButton(onClick = { if (activeIndex < shortsQueue.lastIndex) activeIndex++ else showExhausted = true }) {
+                            Icon(Icons.Default.SkipNext, contentDescription = "Next short", tint = Color.White)
+                        }
+                    }
+                }
+            }
+        } else {
+            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(if (eligibleVideos.isEmpty()) "No videos match the Shorts filters." else "No unseen Shorts remain.", color = Color.White)
+                TextButton(onClick = { showSettings = true }) { Text("Adjust filters") }
+            }
+        }
+    }
+
+    if (showSettings) AlertDialog(
+        onDismissRequest = { showSettings = false },
+        title = { Text("Shorts settings") },
+        text = {
+            Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+                Text("Maximum duration", style = MaterialTheme.typography.titleSmall)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(15000L to "15 sec", 30000L to "30 sec", 60000L to "1 min", Long.MAX_VALUE to "Any").forEach { (limit, label) ->
+                        FilterChip(selected = settingsDraft.maxDurationMs == limit,
+                            onClick = { settingsDraft = settingsDraft.copy(maxDurationMs = limit) }, label = { Text(label) })
+                    }
+                }
+                Text("Orientation", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf("VERTICAL" to "Vertical", "HORIZONTAL" to "Horizontal", "BOTH" to "Both").forEach { (value, label) ->
+                        FilterChip(selected = settingsDraft.orientation == value,
+                            onClick = { settingsDraft = settingsDraft.copy(orientation = value) }, label = { Text(label) })
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Exclude watched on new sessions", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = settingsDraft.excludeWatched,
+                        onCheckedChange = { settingsDraft = settingsDraft.copy(excludeWatched = it) })
+                }
+                Text("Folder filters", style = MaterialTheme.typography.titleSmall)
+                Text("Include narrows results; exclude removes matching videos.", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                sources.map { it.uri.toString() to it.name }.forEach { (id, name) ->
+                    ShortsRuleToggle(name, "FOLDER", id, ruleDraft, onRuleDraftChange = { next ->
+                        ruleDraft = replaceShortsRule(ruleDraft, next, "FOLDER", id)
+                        if (next == null) onClearRule("FOLDER", id) else onSaveRule(next)
+                    })
+                }
+                Text("Tag filters", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+                tags.forEach { tag ->
+                    val id = tag.id.toString()
+                    ShortsRuleToggle(tag.name, "TAG", id, ruleDraft, onRuleDraftChange = { next ->
+                        ruleDraft = replaceShortsRule(ruleDraft, next, "TAG", id)
+                        if (next == null) onClearRule("TAG", id) else onSaveRule(next)
+                    })
+                }
+                TextButton(onClick = {
+                    onResetWatched {
+                        sessionWatched = emptySet()
+                        includeWatchedForSession = true
+                        queueGeneration++
+                        activeIndex = 0
+                        showExhausted = false
+                    }
+                }) { Text("Reset watched videos to unseen") }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSavePreferences(settingsDraft); showSettings = false }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Cancel") } }
+    )
+
+    if (showExhausted) AlertDialog(
+        onDismissRequest = { showExhausted = false },
+        title = { Text("No unseen Shorts remain") },
+        text = { Text("Reset watched videos to unseen and start again, or stop browsing Shorts.") },
+        confirmButton = {
+            TextButton(onClick = {
+                onResetWatched {
+                    sessionWatched = emptySet()
+                    includeWatchedForSession = true
+                    queueGeneration++
+                    activeIndex = 0
+                    showExhausted = false
+                }
+            }) { Text("Reset and continue") }
+        },
+        dismissButton = { TextButton(onClick = { showExhausted = false; onClose() }) { Text("Stop") } }
+    )
+}
+
+@Composable
+private fun ShortsRuleToggle(
+    label: String,
+    type: String,
+    id: String,
+    rules: List<ShortsFilterRuleEntity>,
+    onRuleDraftChange: (ShortsFilterRuleEntity?) -> Unit
+) {
+    val rule = rules.firstOrNull { it.targetType == type && it.targetId == id }
+    val labelMode = when { rule == null -> "All"; rule.included -> "Include"; else -> "Exclude" }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        TextButton(onClick = {
+            val next = when {
+                rule == null -> ShortsFilterRuleEntity(type, id, true)
+                rule.included -> ShortsFilterRuleEntity(type, id, false)
+                else -> null
+            }
+            onRuleDraftChange(next)
+        }) { Text(labelMode) }
+    }
+}
+
+private fun replaceShortsRule(
+    rules: List<ShortsFilterRuleEntity>,
+    next: ShortsFilterRuleEntity?,
+    type: String,
+    id: String
+): List<ShortsFilterRuleEntity> = rules.filterNot { it.targetType == type && it.targetId == id } + listOfNotNull(next)
 
 private fun formatTime(milliseconds: Long): String {
     val totalSeconds = (milliseconds / 1000).coerceAtLeast(0)

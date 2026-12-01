@@ -21,8 +21,12 @@ This Android app is an offline video library built with Kotlin, Jetpack Compose,
 - Cache duration, dimensions, and audio presence, with orientation/audio/resolution filters and metadata sorting.
 - Store aspect ratio and display generated technical tags separately from custom manual tags.
 - Fall back to an extracted video frame when the folder provider has no thumbnail.
+- Browse a vertical Shorts feed with saved duration, orientation, folder, and tag filters.
+- Persist Shorts watched state, with a reset action and a prompt when unseen videos run out.
+- Save playback positions, set playback speed and repeat, lock controls, and configure seek/brightness/volume gestures.
+- Configure each source to play the next video, repeat the current video, or stop at the end.
 
-Shorts, file operations, and advanced playback settings are not implemented yet.
+File operations, subtitle selection, and remaining navigation/settings polish are not implemented yet.
 
 ## Build
 
