@@ -3833,6 +3833,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier) {
     var showDownloads by remember { mutableStateOf(false) }
     var javaScriptEnabled by remember { mutableStateOf(preferences.getBoolean("javascript", true)) }
     var webView by remember { mutableStateOf<WebView?>(null) }
+    var detectedVideoCount by remember { mutableIntStateOf(0) }
     fun navigate(value: String) {
         val target = value.trim().let { input ->
             if (input.startsWith("https://") || input.startsWith("http://")) input
@@ -3865,6 +3866,9 @@ private fun BrowserScreen(modifier: Modifier = Modifier) {
             }
         }
         if (progress in 1..99) LinearProgressIndicator(progress = { progress / 100f }, Modifier.fillMaxWidth())
+        if (detectedVideoCount > 0) Text("$detectedVideoCount video element${if (detectedVideoCount == 1) "" else "s"} detected · streams are not verified yet",
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         AndroidView(Modifier.weight(1f).fillMaxWidth(), factory = { viewContext ->
             WebView(viewContext).apply {
                 settings.javaScriptEnabled = javaScriptEnabled
@@ -3880,6 +3884,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier) {
                     override fun onPageFinished(view: WebView, url: String?) {
                         url?.let { address = it; addressDraft = it; preferences.edit().putString("last_url", it).apply() }
                         canGoBack = view.canGoBack(); canGoForward = view.canGoForward()
+                        view.evaluateJavascript(VIDEO_DETECTION_SCRIPT, null)
                     }
                 }
                 webChromeClient = object : WebChromeClient() {
@@ -3892,6 +3897,14 @@ private fun BrowserScreen(modifier: Modifier = Modifier) {
             webView = view
             if (view.settings.javaScriptEnabled != javaScriptEnabled) view.settings.javaScriptEnabled = javaScriptEnabled
         }, onRelease = { it.stopLoading(); webView = null })
+        LaunchedEffect(webView, address, javaScriptEnabled) {
+            while (webView != null && javaScriptEnabled) {
+                webView?.evaluateJavascript(VIDEO_DETECTION_SCRIPT) { result ->
+                    detectedVideoCount = runCatching { JSONArray(result).length() }.getOrDefault(0)
+                }
+                kotlinx.coroutines.delay(1200)
+            }
+        }
     }
     if (showBrowserSettings) AlertDialog(onDismissRequest = { showBrowserSettings = false },
         title = { Text("Browser settings") },
@@ -3905,6 +3918,16 @@ private fun BrowserScreen(modifier: Modifier = Modifier) {
         text = { Text("Browser downloads will appear here when downloading is available.") },
         confirmButton = { TextButton(onClick = { showDownloads = false }) { Text("Done") } })
 }
+
+private val VIDEO_DETECTION_SCRIPT = """(function(){
+  if(!window.__galleryVideoObserver){
+    window.__galleryVideoObserver=new MutationObserver(function(){window.__galleryVideosDirty=true;});
+    window.__galleryVideoObserver.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});
+  }
+  return Array.from(document.querySelectorAll('video')).filter(function(v){
+    return !!(v.currentSrc||v.src||v.querySelector('source[src]'));
+  }).map(function(v){return {src:v.currentSrc||v.src||v.querySelector('source[src]').src,width:v.videoWidth,height:v.videoHeight,paused:v.paused};});
+})()"""
 
 @Composable
 private fun PlayerRailAction(
