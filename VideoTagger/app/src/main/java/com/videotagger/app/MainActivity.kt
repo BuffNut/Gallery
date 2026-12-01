@@ -39,6 +39,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -2875,6 +2876,7 @@ private fun InAppVideoPlayer(
     var transitioningVideo by remember { mutableStateOf(false) }
     val originalScreenBrightness = remember { activity?.window?.attributes?.screenBrightness ?: -1f }
     var currentIndex by remember { mutableIntStateOf(startIndex) }
+    var videoZoom by remember(currentIndex) { mutableFloatStateOf(1f) }
     var controlsVisible by remember { mutableStateOf(true) }
     var controlsExpanded by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(true) }
@@ -3049,7 +3051,7 @@ private fun InAppVideoPlayer(
 
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = videoZoom; scaleY = videoZoom },
             factory = { viewContext -> PlayerView(viewContext).apply {
                 useController = false
                 resizeMode = if (fillMode) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -3064,6 +3066,9 @@ private fun InAppVideoPlayer(
         if (videoFade.value < 0.999f) Box(Modifier.fillMaxSize()
             .background(Color.Black.copy(alpha = (1f - videoFade.value).coerceIn(0f, 0.9f))))
         Box(Modifier.fillMaxSize()
+            .pointerInput(currentIndex) {
+                detectTransformGestures { _, _, zoomChange, _ -> videoZoom = (videoZoom * zoomChange).coerceIn(1f, 5f) }
+            }
             .pointerInput(currentIndex, preferences, controlsLocked, transitioningVideo) {
                 detectTapGestures(onTap = {
                     if (!controlsLocked) controlsVisible = !controlsVisible
@@ -3144,10 +3149,9 @@ private fun InAppVideoPlayer(
                 IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White) }
                 Text("Video ${currentIndex + 1} of ${queueState.value.size}", color = Color.White.copy(alpha = 0.88f),
                     style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-                PlayerControlAction(PlayerCustomControl.QUEUE, "ALWAYS", preferences, "Queue",
-                    Icons.Default.QueueMusic, onClick = { showPlaybackQueue = true })
             }
             Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().navigationBarsPadding()
+                .padding(end = 64.dp)
                 .background(Color.Black.copy(alpha = 0.72f)).padding(horizontal = 16.dp, vertical = 10.dp)) {
                 val currentVideo = queueState.value.getOrNull(currentIndex)
                 if (preferences.showPlayerFileName) Text(currentVideo?.name.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -3173,63 +3177,82 @@ private fun InAppVideoPlayer(
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    PlayerControlAction(PlayerCustomControl.REPEAT, "ALWAYS", preferences,
-                        if (repeatCurrent) "Repeat" else "Play Next",
-                        if (repeatCurrent) Icons.Default.Repeat else Icons.Default.SkipNext, selected = repeatCurrent) {
-                        repeatCurrent = !repeatCurrent
-                        player.repeatMode = if (repeatCurrent) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                if (preferences.showPlayerProgress) {
+                    Slider(value = seekValue.coerceIn(0f, 1f), onValueChange = { seekValue = it; isSeeking = true },
+                        onValueChangeFinished = { if (duration > 0) player.seekTo((seekValue * duration).toLong()); isSeeking = false },
+                        colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary,
+                            activeTrackColor = MaterialTheme.colorScheme.primary, inactiveTrackColor = Color.White.copy(alpha = 0.32f)))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(formatTime(if (isSeeking) (seekValue * duration).toLong() else position), color = Color.White,
+                            style = MaterialTheme.typography.labelMedium)
+                        Text(formatTime(duration), color = Color.White, style = MaterialTheme.typography.labelMedium)
                     }
-                    PlayerControlAction(PlayerCustomControl.ORIENTATION, "ALWAYS", preferences,
-                        if (portraitOrientation) "Portrait" else "Landscape", Icons.Default.ScreenRotation) {
-                        activity?.requestedOrientation = if (portraitOrientation)
-                            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                        else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
+            }
+            Column(
+                Modifier.align(Alignment.CenterEnd)
+                    .heightIn(max = (configuration.screenHeightDp - 24).coerceAtLeast(1).dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(end = 8.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                PlayerRailAction("More", onClick = { showPlayerSettings = true }) { Icon(Icons.Default.MoreVert, null) }
+                PlayerControlAction(PlayerCustomControl.QUEUE, "ALWAYS", preferences, "Queue", Icons.Default.QueueMusic) {
+                    showPlaybackQueue = true
+                }
+                PlayerControlAction(PlayerCustomControl.REPEAT, "ALWAYS", preferences,
+                    if (repeatCurrent) "Repeat" else "Play Next",
+                    if (repeatCurrent) Icons.Default.Repeat else Icons.Default.SkipNext, selected = repeatCurrent) {
+                    repeatCurrent = !repeatCurrent
+                    player.repeatMode = if (repeatCurrent) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                }
+                PlayerControlAction(PlayerCustomControl.ORIENTATION, "ALWAYS", preferences,
+                    if (portraitOrientation) "Portrait" else "Landscape", Icons.Default.ScreenRotation) {
+                    activity?.requestedOrientation = if (portraitOrientation)
+                        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                    else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
+                PlayerControlAction(PlayerCustomControl.TAGS, "ALWAYS", preferences, "Tags", Icons.Default.Label) {
+                    showPlayerTagPicker = true
+                }
+                PlayerRailAction(if (controlsExpanded) "Collapse" else "Expand", onClick = { controlsExpanded = !controlsExpanded }) {
+                    Icon(if (controlsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
+                }
+                PlayerControlAction(PlayerCustomControl.PREVIOUS, "ALWAYS", preferences, "Previous", Icons.Default.SkipPrevious) {
+                    if (currentIndex > 0) loadVideo(currentIndex - 1)
+                }
+                PlayerRailAction(if (isPlaying) "Pause" else "Play", onClick = {
+                    if (player.isPlaying) player.pause() else player.play()
+                }) { Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, null) }
+                PlayerControlAction(PlayerCustomControl.NEXT, "ALWAYS", preferences, "Next", Icons.Default.SkipNext) {
+                    if (currentIndex < queueState.value.lastIndex) loadVideo(currentIndex + 1)
+                }
+                PlayerControlAction(PlayerCustomControl.FIT, "ALWAYS", preferences,
+                    if (fillMode) "Fill" else "Fit", Icons.Default.GridView) { fillMode = !fillMode }
+                PlayerControlAction(PlayerCustomControl.LOCK, "ALWAYS", preferences, "Lock", Icons.Default.Lock) {
+                    controlsLocked = true
+                    controlsVisible = false
+                }
+                PlayerControlAction(PlayerCustomControl.SETTINGS, "ALWAYS", preferences, "Settings", Icons.Default.Settings) {
+                    showPlayerSettings = true
+                }
+                Box {
+                    PlayerControlAction(PlayerCustomControl.SPEED, "ALWAYS", preferences, "${"%.2f".format(playbackSpeed)}×", Icons.Default.Speed) {
+                        showSpeedMenu = true
                     }
-                    PlayerControlAction(PlayerCustomControl.TAGS, "ALWAYS", preferences, "Tags", Icons.Default.Label) {
-                        showPlayerTagPicker = true
-                    }
-                    PlayerRailAction(if (controlsExpanded) "Collapse" else "Expand", onClick = { controlsExpanded = !controlsExpanded }) {
-                        Icon(if (controlsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
-                    }
-                    PlayerControlAction(PlayerCustomControl.PREVIOUS, "ALWAYS", preferences, "Previous", Icons.Default.SkipPrevious) {
-                        if (currentIndex > 0) loadVideo(currentIndex - 1)
-                    }
-                    PlayerRailAction(if (isPlaying) "Pause" else "Play", onClick = {
-                        if (player.isPlaying) player.pause() else player.play()
-                    }) { Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, null) }
-                    PlayerControlAction(PlayerCustomControl.NEXT, "ALWAYS", preferences, "Next", Icons.Default.SkipNext) {
-                        if (currentIndex < queueState.value.lastIndex) loadVideo(currentIndex + 1)
-                    }
-                    PlayerControlAction(PlayerCustomControl.FIT, "ALWAYS", preferences,
-                        if (fillMode) "Fill" else "Fit", Icons.Default.GridView) { fillMode = !fillMode }
-                    PlayerControlAction(PlayerCustomControl.LOCK, "ALWAYS", preferences,
-                        "Lock", Icons.Default.Lock) {
-                        controlsLocked = true
-                        controlsVisible = false
-                    }
-                    PlayerControlAction(PlayerCustomControl.SETTINGS, "ALWAYS", preferences, "Settings", Icons.Default.Settings) {
-                        showPlayerSettings = true
-                    }
-                    Box {
-                        PlayerControlAction(PlayerCustomControl.SPEED, "ALWAYS", preferences, "${"%.2f".format(playbackSpeed)}×", Icons.Default.Speed) {
-                            showSpeedMenu = true
-                        }
-                        DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }) {
-                            listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { speed ->
-                                DropdownMenuItem(text = { Text("${speed}×") }, onClick = {
-                                    playbackSpeed = speed
-                                    player.setPlaybackSpeed(speed)
-                                    showSpeedMenu = false
-                                })
-                            }
+                    DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }) {
+                        listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { speed ->
+                            DropdownMenuItem(text = { Text("${speed}×") }, onClick = {
+                                playbackSpeed = speed
+                                player.setPlaybackSpeed(speed)
+                                showSpeedMenu = false
+                            })
                         }
                     }
                 }
                 AnimatedVisibility(visible = controlsExpanded, enter = fadeIn(tween(130)), exit = fadeOut(tween(100))) {
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         PlayerControlAction(PlayerCustomControl.PREVIOUS, "EXPANDED", preferences, "Previous", Icons.Default.SkipPrevious) {
                             if (currentIndex > 0) loadVideo(currentIndex - 1)
                         }
@@ -3241,8 +3264,7 @@ private fun InAppVideoPlayer(
                         }
                         PlayerControlAction(PlayerCustomControl.FIT, "EXPANDED", preferences,
                             if (fillMode) "Fill" else "Fit", Icons.Default.GridView) { fillMode = !fillMode }
-                        PlayerControlAction(PlayerCustomControl.LOCK, "EXPANDED", preferences,
-                            "Lock", Icons.Default.Lock) {
+                        PlayerControlAction(PlayerCustomControl.LOCK, "EXPANDED", preferences, "Lock", Icons.Default.Lock) {
                             controlsLocked = true
                             controlsVisible = false
                         }
@@ -3264,20 +3286,6 @@ private fun InAppVideoPlayer(
                         }
                     }
                 }
-                if (preferences.showPlayerProgress) {
-                    Slider(value = seekValue.coerceIn(0f, 1f), onValueChange = { seekValue = it; isSeeking = true },
-                        onValueChangeFinished = { if (duration > 0) player.seekTo((seekValue * duration).toLong()); isSeeking = false },
-                        colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary,
-                            activeTrackColor = MaterialTheme.colorScheme.primary, inactiveTrackColor = Color.White.copy(alpha = 0.32f)))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(formatTime(if (isSeeking) (seekValue * duration).toLong() else position), color = Color.White,
-                            style = MaterialTheme.typography.labelMedium)
-                        Text(formatTime(duration), color = Color.White, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-            }
-            Box(Modifier.align(Alignment.CenterEnd).padding(end = 8.dp)) {
-                PlayerRailAction("More", onClick = { showPlayerSettings = true }) { Icon(Icons.Default.MoreVert, null) }
             }
           }
         }
@@ -4036,6 +4044,7 @@ private fun ShortsFeed(
     val shortsVideoFade = remember { Animatable(1f) }
     var transitioningShort by remember { mutableStateOf(false) }
     var activeIndex by remember { mutableIntStateOf(0) }
+    var shortsZoom by remember(activeIndex) { mutableFloatStateOf(1f) }
     var controlsVisible by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showExhausted by remember { mutableStateOf(false) }
@@ -4168,7 +4177,7 @@ private fun ShortsFeed(
     Box(modifier.fillMaxSize().background(Color.Black)) {
         if (shortsQueue.isNotEmpty()) {
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = shortsZoom; scaleY = shortsZoom },
                 factory = { viewContext -> PlayerView(viewContext).apply {
                     useController = false
                     resizeMode = if (preferences.scaling == "STRETCH") AspectRatioFrameLayout.RESIZE_MODE_FILL
@@ -4185,6 +4194,9 @@ private fun ShortsFeed(
             if (shortsVideoFade.value < 0.999f) Box(Modifier.fillMaxSize()
                 .background(Color.Black.copy(alpha = (1f - shortsVideoFade.value).coerceIn(0f, 0.9f))))
             Box(Modifier.fillMaxSize()
+                .pointerInput(shortsQueue, activeIndex) {
+                    detectTransformGestures { _, _, zoomChange, _ -> shortsZoom = (shortsZoom * zoomChange).coerceIn(1f, 5f) }
+                }
                 .pointerInput(shortsQueue, activeIndex) { detectTapGestures(onTap = { controlsVisible = !controlsVisible }) }
                 .pointerInput(shortsQueue, activeIndex, transitioningShort) {
                     var dragTotal = 0f
