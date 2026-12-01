@@ -25,9 +25,11 @@ This Android app is an offline video library built with Kotlin, Jetpack Compose,
 - Browse a vertical Shorts feed with saved duration, orientation, folder, and tag filters.
 - Persist Shorts watched state, with a reset action and a prompt when unseen videos run out.
 - Save playback positions, set playback speed and repeat, lock controls, and configure seek/brightness/volume gestures.
+- Choose which file details, tags, folder, and progress appear in the player info panel.
+- Keep Shorts immersive with hidden navigation and tap-to-reveal video information and controls.
 - Configure each source to play the next video, repeat the current video, or stop at the end.
 - Rename, move, or delete selected files through the folder provider, with confirmation before deletion.
-- Find exact duplicates by cached SHA-256 fingerprints and review matching groups without automatic deletion.
+- Find exact duplicates from the Folders screen; compare same-size files by SHA-256, then review groups manually.
 - Navigate Folders, Shorts, and Tags from the bottom bar; open videos inside Folders and return with Back; open Settings from the toolbar.
 - Browse folders first, then switch to a compact three-column thumbnail grid or list with a consistent dark Material 3 theme.
 

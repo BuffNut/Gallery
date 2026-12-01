@@ -40,6 +40,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
@@ -63,7 +64,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
@@ -671,6 +671,7 @@ class MainActivity : ComponentActivity() {
         if (isFindingDuplicates) return
         lifecycleScope.launch {
             isFindingDuplicates = true
+            duplicateGroups = emptyList()
             operationNotice = null
             try {
                 val candidates = videoItems.groupBy { it.size }.values.filter { it.size > 1 }.flatten()
@@ -1181,6 +1182,25 @@ private fun LibraryScreen(
                     }
                 }
             }
+            Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                        Text("Duplicate cleanup", style = MaterialTheme.typography.titleSmall)
+                        Text("Match size, then verify file contents. Nothing is deleted automatically.",
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    TextButton(onClick = {
+                        showDuplicateResults = true
+                        onFindDuplicates()
+                    }, enabled = !isFindingDuplicates && videos.size > 1) {
+                        Text(if (isFindingDuplicates) "Scanning" else "Scan")
+                    }
+                }
+            }
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 item {
@@ -1218,6 +1238,7 @@ private fun LibraryScreen(
             ShortsFeed(
                 sources = sources, videos = videos, tags = tags,
                 preferences = shortsPreferences, filterRules = shortsFilterRules,
+                playerPreferences = playerPreferences,
                 watchedUris = watchedShorts, playbackPositions = playbackPositions,
                 onSavePosition = onSavePosition, onMarkWatched = onMarkShortWatched,
                 onResetWatched = onResetShortsWatched,
@@ -1389,7 +1410,7 @@ private fun LibraryScreen(
             }
         }
 
-        NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
+        if (currentTab != LibraryTab.SHORTS) NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
             NavigationBarItem(selected = currentTab == LibraryTab.FOLDERS,
                 onClick = { currentTab = LibraryTab.FOLDERS; folderContentsOpen = false; selectionMode = false; selectedVideoUris = emptySet() },
                 icon = { Icon(Icons.Default.Folder, contentDescription = null) },
@@ -1617,13 +1638,20 @@ private fun LibraryScreen(
         title = { Text("Duplicate review") },
         text = {
             when {
-                isFindingDuplicates -> Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
+                isFindingDuplicates -> Column(Modifier.fillMaxWidth().padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Files with the same size are being compared by SHA-256 content hash.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     CircularProgressIndicator()
                 }
-                duplicateGroups.isEmpty() -> Text(operationNotice ?: "No exact file duplicates were found.")
+                duplicateGroups.isEmpty() -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Gallery compares files with matching sizes, then uses SHA-256 to confirm identical contents. File names do not need to match.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(operationNotice ?: "No exact file duplicates were found.")
+                }
                 else -> Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    Text("Files are grouped by SHA-256 content hash and size. Nothing is deleted automatically.",
+                    Text("Gallery compares files with matching sizes, then groups identical SHA-256 contents. Review copies here; nothing is deleted automatically.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     duplicateGroups.forEachIndexed { index, group ->
                         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -1655,7 +1683,7 @@ private fun LibraryScreen(
             onDismissRequest = { showAppSettings = false },
         title = { Text("Settings") },
         text = {
-            Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
+            Column(Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState())) {
                 Text("Gallery works locally with the folders you choose. Folder access can be managed at any time.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedButton(onClick = { showAppSettings = false; showManageSources = true },
@@ -1666,6 +1694,22 @@ private fun LibraryScreen(
                     onFindDuplicates()
                 }, enabled = !isFindingDuplicates, modifier = Modifier.fillMaxWidth()) {
                     Text(if (isFindingDuplicates) "Checking duplicates…" else "Review exact duplicates")
+                }
+                Text("Player info panel", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+                PreferenceSwitch("File name", playerPreferences.showPlayerFileName) {
+                    onSavePlayerPreferences(playerPreferences.copy(showPlayerFileName = it))
+                }
+                PreferenceSwitch("Source folder", playerPreferences.showPlayerSourceFolder) {
+                    onSavePlayerPreferences(playerPreferences.copy(showPlayerSourceFolder = it))
+                }
+                PreferenceSwitch("Assigned tags", playerPreferences.showPlayerTags) {
+                    onSavePlayerPreferences(playerPreferences.copy(showPlayerTags = it))
+                }
+                PreferenceSwitch("Video details · resolution, size, duration", playerPreferences.showPlayerMetadata) {
+                    onSavePlayerPreferences(playerPreferences.copy(showPlayerMetadata = it))
+                }
+                PreferenceSwitch("Playback progress and timestamps", playerPreferences.showPlayerProgress) {
+                    onSavePlayerPreferences(playerPreferences.copy(showPlayerProgress = it))
                 }
                 Text("Player gestures", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
                 PreferenceSwitch("Brightness swipe · left side", playerPreferences.brightnessSwipe) {
@@ -2015,7 +2059,7 @@ private fun InAppVideoPlayer(
     val context = LocalContext.current
     val activity = context as? ComponentActivity
     val animationScope = rememberCoroutineScope()
-    val horizontalSlide = remember { Animatable(0f) }
+    val videoFade = remember { Animatable(1f) }
     var transitioningVideo by remember { mutableStateOf(false) }
     val originalScreenBrightness = remember { activity?.window?.attributes?.screenBrightness ?: -1f }
     var currentIndex by remember { mutableIntStateOf(startIndex) }
@@ -2141,9 +2185,7 @@ private fun InAppVideoPlayer(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black).graphicsLayer {
-        translationX = horizontalSlide.value
-    }) {
+                Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { viewContext -> PlayerView(viewContext).apply {
@@ -2152,11 +2194,13 @@ private fun InAppVideoPlayer(
                 setPlayer(player)
                 setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
             } },
-            update = {
+                update = {
                 it.player = player
                 it.resizeMode = if (fillMode) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
             }
         )
+        if (videoFade.value < 0.999f) Box(Modifier.fillMaxSize()
+            .background(Color.Black.copy(alpha = (1f - videoFade.value).coerceIn(0f, 0.9f))))
         Box(Modifier.fillMaxSize()
             .pointerInput(currentIndex, preferences, controlsLocked, transitioningVideo) {
                 detectTapGestures(onTap = {
@@ -2179,15 +2223,12 @@ private fun InAppVideoPlayer(
                         if (!controlsLocked && !transitioningVideo && preferences.horizontalSeek && kotlin.math.abs(totalHorizontal) > size.width * 0.14f) {
                             val target = if (totalHorizontal < 0f) currentIndex + 1 else currentIndex - 1
                             if (target in videos.indices) {
-                                val width = size.width.toFloat()
-                                val exitOffset = if (totalHorizontal < 0f) -width else width
                                 animationScope.launch {
                                     transitioningVideo = true
-                                    horizontalSlide.animateTo(exitOffset, tween(170))
+                                    videoFade.animateTo(0.12f, tween(150))
                                     loadVideo(target)
-                                    horizontalSlide.snapTo(-exitOffset)
-                                    delay(35)
-                                    horizontalSlide.animateTo(0f, tween(220))
+                                    delay(55)
+                                    videoFade.animateTo(1f, tween(300))
                                     transitioningVideo = false
                                 }
                             }
@@ -2257,14 +2298,21 @@ private fun InAppVideoPlayer(
             Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().navigationBarsPadding()
                 .background(Color.Black.copy(alpha = 0.72f)).padding(start = 16.dp, end = 88.dp, top = 14.dp, bottom = 10.dp)) {
                 val currentVideo = videos.getOrNull(currentIndex)
-                Text(currentVideo?.name.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                if (preferences.showPlayerFileName) Text(currentVideo?.name.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleMedium, color = Color.White)
-                currentVideo?.let { VideoTagLabels(it.copy(tagIds = playerTagIds), tags) }
-                Spacer(Modifier.height(7.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    currentVideo?.let { video ->
-                        if (video.width != null && video.height != null) PlayerInfoChip("${max(video.width, video.height)}p")
-                        if (video.size > 0) PlayerInfoChip(formatBytes(video.size))
+                if (preferences.showPlayerSourceFolder) currentVideo?.let {
+                    Text(it.sourceName, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.74f))
+                }
+                if (preferences.showPlayerTags) currentVideo?.let { VideoTagLabels(it.copy(tagIds = playerTagIds), tags) }
+                if (preferences.showPlayerMetadata) {
+                    Spacer(Modifier.height(7.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        currentVideo?.let { video ->
+                            if (video.width != null && video.height != null) PlayerInfoChip("${max(video.width, video.height)}p")
+                            if (video.size > 0) PlayerInfoChip(formatBytes(video.size))
+                            video.durationMs?.let { PlayerInfoChip(formatTime(it)) }
+                        }
                     }
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -2285,14 +2333,16 @@ private fun InAppVideoPlayer(
                         }
                     }
                 }
-                Slider(value = seekValue.coerceIn(0f, 1f), onValueChange = { seekValue = it; isSeeking = true },
-                    onValueChangeFinished = { if (duration > 0) player.seekTo((seekValue * duration).toLong()); isSeeking = false },
-                    colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary,
-                        activeTrackColor = MaterialTheme.colorScheme.primary, inactiveTrackColor = Color.White.copy(alpha = 0.32f)))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(formatTime(if (isSeeking) (seekValue * duration).toLong() else position), color = Color.White,
-                        style = MaterialTheme.typography.labelMedium)
-                    Text(formatTime(duration), color = Color.White, style = MaterialTheme.typography.labelMedium)
+                if (preferences.showPlayerProgress) {
+                    Slider(value = seekValue.coerceIn(0f, 1f), onValueChange = { seekValue = it; isSeeking = true },
+                        onValueChangeFinished = { if (duration > 0) player.seekTo((seekValue * duration).toLong()); isSeeking = false },
+                        colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary,
+                            activeTrackColor = MaterialTheme.colorScheme.primary, inactiveTrackColor = Color.White.copy(alpha = 0.32f)))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(formatTime(if (isSeeking) (seekValue * duration).toLong() else position), color = Color.White,
+                            style = MaterialTheme.typography.labelMedium)
+                        Text(formatTime(duration), color = Color.White, style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
             Column(Modifier.align(Alignment.CenterEnd).padding(end = 8.dp),
@@ -2321,7 +2371,25 @@ private fun InAppVideoPlayer(
             onDismissRequest = { showPlayerSettings = false },
             title = { Text("Player gestures") },
             text = {
-                Column {
+                Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                    Text("Info panel", style = MaterialTheme.typography.titleSmall)
+                    PreferenceSwitch("File name", preferences.showPlayerFileName) {
+                        onSavePlayerPreferences(preferences.copy(showPlayerFileName = it))
+                    }
+                    PreferenceSwitch("Source folder", preferences.showPlayerSourceFolder) {
+                        onSavePlayerPreferences(preferences.copy(showPlayerSourceFolder = it))
+                    }
+                    PreferenceSwitch("Assigned tags", preferences.showPlayerTags) {
+                        onSavePlayerPreferences(preferences.copy(showPlayerTags = it))
+                    }
+                    PreferenceSwitch("Video details · resolution, size, duration", preferences.showPlayerMetadata) {
+                        onSavePlayerPreferences(preferences.copy(showPlayerMetadata = it))
+                    }
+                    PreferenceSwitch("Playback progress and timestamps", preferences.showPlayerProgress) {
+                        onSavePlayerPreferences(preferences.copy(showPlayerProgress = it))
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    Text("Gestures", style = MaterialTheme.typography.titleSmall)
                     PreferenceSwitch("Brightness swipe · left side", preferences.brightnessSwipe) {
                         onSavePlayerPreferences(preferences.copy(brightnessSwipe = it))
                     }
@@ -2408,6 +2476,7 @@ private fun ShortsFeed(
     videos: List<VideoEntry>,
     tags: List<TagEntity>,
     preferences: ShortsPreferencesEntity,
+    playerPreferences: PlayerPreferencesEntity,
     filterRules: List<ShortsFilterRuleEntity>,
     watchedUris: Set<String>,
     playbackPositions: Map<String, Long>,
@@ -2423,10 +2492,10 @@ private fun ShortsFeed(
     val context = LocalContext.current
     val player = remember { ExoPlayer.Builder(context).build() }
     val animationScope = rememberCoroutineScope()
-    val verticalSlide = remember { Animatable(0f) }
+    val shortsVideoFade = remember { Animatable(1f) }
     var transitioningShort by remember { mutableStateOf(false) }
     var activeIndex by remember { mutableIntStateOf(0) }
-    var controlsVisible by remember { mutableStateOf(true) }
+    var controlsVisible by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showExhausted by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(true) }
@@ -2499,7 +2568,6 @@ private fun ShortsFeed(
             player.seekTo(playbackPositions[video.uri.toString()] ?: 0L)
             player.playWhenReady = true
             isPlaying = true
-            controlsVisible = true
         }
     }
     LaunchedEffect(shortsQueue, eligibleVideos) {
@@ -2519,14 +2587,18 @@ private fun ShortsFeed(
             delay(250)
         }
     }
+    LaunchedEffect(controlsVisible, isPlaying) {
+        if (controlsVisible && isPlaying) {
+            delay(3500)
+            controlsVisible = false
+        }
+    }
     BackHandler { onClose() }
 
-    Box(modifier.fillMaxSize().background(Color.Black).graphicsLayer {
-        translationY = verticalSlide.value
-    }) {
+    Box(modifier.fillMaxSize().background(Color.Black)) {
         if (shortsQueue.isNotEmpty()) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
                 factory = { viewContext -> PlayerView(viewContext).apply {
                     useController = false
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -2535,6 +2607,8 @@ private fun ShortsFeed(
                 } },
                 update = { it.player = player }
             )
+            if (shortsVideoFade.value < 0.999f) Box(Modifier.fillMaxSize()
+                .background(Color.Black.copy(alpha = (1f - shortsVideoFade.value).coerceIn(0f, 0.9f))))
             Box(Modifier.fillMaxSize()
                 .pointerInput(shortsQueue, activeIndex) { detectTapGestures(onTap = { controlsVisible = !controlsVisible }) }
                 .pointerInput(shortsQueue, activeIndex, transitioningShort) {
@@ -2543,14 +2617,12 @@ private fun ShortsFeed(
                         if (!transitioningShort && kotlin.math.abs(dragTotal) > 64f) {
                             val next = if (dragTotal < 0) activeIndex + 1 else activeIndex - 1
                             if (next in shortsQueue.indices) {
-                                val exitOffset = if (dragTotal < 0) -size.height.toFloat() else size.height.toFloat()
                                 animationScope.launch {
                                     transitioningShort = true
-                                    verticalSlide.animateTo(exitOffset, tween(170))
+                                    shortsVideoFade.animateTo(0.12f, tween(150))
                                     activeIndex = next
-                                    verticalSlide.snapTo(-exitOffset)
-                                    delay(35)
-                                    verticalSlide.animateTo(0f, tween(220))
+                                    delay(55)
+                                    shortsVideoFade.animateTo(1f, tween(300))
                                     transitioningShort = false
                                 }
                             } else if (next >= shortsQueue.size) showExhausted = true
@@ -2577,26 +2649,37 @@ private fun ShortsFeed(
                 Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp),
                     shape = RoundedCornerShape(18.dp), color = Color.Black.copy(alpha = 0.48f)) {
                     Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                        Text(current.name, color = Color.White, style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(current.sourceName, color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val currentTags = current.tagIds.mapNotNull { id -> tags.firstOrNull { it.id == id }?.name } + current.automaticTags.sorted()
-                        if (currentTags.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 7.dp),
+                        if (playerPreferences.showPlayerFileName) Text(current.name, color = Color.White,
+                            style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (playerPreferences.showPlayerSourceFolder) Text(current.sourceName,
+                            color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (playerPreferences.showPlayerMetadata) Row(
+                            Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (current.width != null && current.height != null) PlayerInfoChip("${max(current.width, current.height)}p")
+                            if (current.size > 0) PlayerInfoChip(formatBytes(current.size))
+                            current.durationMs?.let { PlayerInfoChip(formatTime(it)) }
+                        }
+                        if (playerPreferences.showPlayerTags && currentTags.isNotEmpty()) Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 7.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             currentTags.forEach { tag -> PlayerInfoChip("#$tag") }
                         }
-                        Slider(value = shortsProgress, onValueChange = { shortsProgress = it; isShortSeeking = true },
-                            onValueChangeFinished = {
-                                val total = player.duration.takeIf { it > 0 } ?: current.durationMs ?: 0L
-                                if (total > 0) player.seekTo((shortsProgress * total).toLong())
-                                isShortSeeking = false
-                            },
-                            colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary,
-                                activeTrackColor = MaterialTheme.colorScheme.primary, inactiveTrackColor = Color.White.copy(alpha = 0.34f)))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(formatTime(shortsPosition), color = Color.White.copy(alpha = 0.80f), style = MaterialTheme.typography.labelSmall)
-                            Text(formatTime(current.durationMs ?: 0L), color = Color.White.copy(alpha = 0.80f), style = MaterialTheme.typography.labelSmall)
+                        if (playerPreferences.showPlayerProgress) {
+                            Slider(value = shortsProgress, onValueChange = { shortsProgress = it; isShortSeeking = true },
+                                onValueChangeFinished = {
+                                    val total = player.duration.takeIf { it > 0 } ?: current.durationMs ?: 0L
+                                    if (total > 0) player.seekTo((shortsProgress * total).toLong())
+                                    isShortSeeking = false
+                                },
+                                colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary,
+                                    activeTrackColor = MaterialTheme.colorScheme.primary, inactiveTrackColor = Color.White.copy(alpha = 0.34f)))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(formatTime(shortsPosition), color = Color.White.copy(alpha = 0.80f), style = MaterialTheme.typography.labelSmall)
+                                Text(formatTime(current.durationMs ?: 0L), color = Color.White.copy(alpha = 0.80f), style = MaterialTheme.typography.labelSmall)
+                            }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = { if (activeIndex > 0) activeIndex-- }, enabled = activeIndex > 0) {
@@ -2619,6 +2702,7 @@ private fun ShortsFeed(
             Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(if (eligibleVideos.isEmpty()) "No videos match the Shorts filters." else "No unseen Shorts remain.", color = Color.White)
                 TextButton(onClick = { showSettings = true }) { Text("Adjust filters") }
+                TextButton(onClick = onClose) { Text("Back to folders") }
             }
         }
     }

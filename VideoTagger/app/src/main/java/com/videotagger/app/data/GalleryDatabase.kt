@@ -47,7 +47,12 @@ data class PlayerPreferencesEntity(
     val brightnessSwipe: Boolean = false,
     val volumeSwipe: Boolean = false,
     val horizontalSeek: Boolean = true,
-    val doubleTapSeek: Boolean = true
+    val doubleTapSeek: Boolean = true,
+    @ColumnInfo(defaultValue = "1") val showPlayerFileName: Boolean = true,
+    @ColumnInfo(defaultValue = "0") val showPlayerSourceFolder: Boolean = false,
+    @ColumnInfo(defaultValue = "1") val showPlayerTags: Boolean = true,
+    @ColumnInfo(defaultValue = "1") val showPlayerMetadata: Boolean = true,
+    @ColumnInfo(defaultValue = "1") val showPlayerProgress: Boolean = true
 )
 
 @Entity(tableName = "shorts_preferences")
@@ -282,7 +287,7 @@ interface TagDao {
     entities = [FolderSourceEntity::class, FolderRuleEntity::class, VideoEntity::class, TagEntity::class, VideoTagCrossRef::class,
         PlaybackPositionEntity::class, ShortsWatchedEntity::class, FolderPlaybackSettingsEntity::class,
         PlayerPreferencesEntity::class, ShortsPreferencesEntity::class, ShortsFilterRuleEntity::class],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -332,6 +337,16 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN showPlayerFileName INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN showPlayerSourceFolder INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN showPlayerTags INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN showPlayerMetadata INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN showPlayerProgress INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
         @Volatile private var instance: GalleryDatabase? = null
 
         fun get(context: Context): GalleryDatabase = instance ?: synchronized(this) {
@@ -339,7 +354,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                 context.applicationContext,
                 GalleryDatabase::class.java,
                 "gallery-library.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { instance = it }
         }
     }
 }
