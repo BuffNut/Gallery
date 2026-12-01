@@ -3891,7 +3891,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier) {
                     override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
                         val action = request.url
                         if (action.scheme != "galleryapp") return false
-                        if (!request.hasGesture || action.host != "download") return true
+                        if (!request.hasGesture() || action.host != "download") return true
                         val media = Uri.parse(action.getQueryParameter("url") ?: return true)
                         if (media.scheme !in setOf("http", "https") || media.path?.substringAfterLast('.')?.lowercase() !in setOf("mp4", "webm")) {
                             Toast.makeText(context, "Only direct MP4 and WebM files can be downloaded currently.", Toast.LENGTH_LONG).show()
