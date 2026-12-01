@@ -44,6 +44,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -73,8 +74,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -118,6 +122,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
 import kotlin.coroutines.coroutineContext
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 private data class FolderSource(val uri: Uri, val name: String)
 private data class SubfolderOption(val uri: Uri, val name: String, val depth: Int, val included: Boolean)
@@ -158,6 +163,21 @@ private enum class LibraryTab { FOLDERS, SHORTS, TAGS }
 private enum class OrientationFilter { ANY, PORTRAIT, LANDSCAPE, SQUARE }
 private enum class AudioFilter { ANY, WITH_AUDIO, WITHOUT_AUDIO }
 private enum class ResolutionFilter(val minHeight: Int) { ANY(0), HD(720), FULL_HD(1080), UHD(2160) }
+private fun videoMatchesResolution(video: VideoEntry, filters: Set<ResolutionFilter>): Boolean {
+    if (filters.isEmpty() || video.width == null || video.height == null) return true
+    val shortSide = minOf(video.width, video.height)
+    val longSide = max(video.width, video.height)
+    return filters.any { filter -> when (filter) {
+        ResolutionFilter.ANY -> true
+        ResolutionFilter.UHD -> longSide >= 3840 || shortSide >= filter.minHeight
+        else -> shortSide >= filter.minHeight
+    } }
+}
+private fun videoResolutionLabel(video: VideoEntry): String? = video.width?.let { width ->
+    video.height?.let { height -> "${max(width, height)}p" }
+}
+private fun resolutionFilterSet(serialized: String): Set<ResolutionFilter> = serialized.split('|')
+    .mapNotNull { value -> ResolutionFilter.entries.firstOrNull { it.name == value } }
 private enum class AspectFilter { ANY, WIDE, STANDARD, TALL }
 
 private enum class LibrarySort(val label: String) {
@@ -1234,7 +1254,7 @@ private fun formatAspectRatio(value: Float): String {
 }
 
 @Composable
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 private fun LibraryScreen(
     sources: List<FolderSource>,
     videos: List<VideoEntry>,
@@ -1298,11 +1318,12 @@ private fun LibraryScreen(
     var duplicateActionVideo by remember { mutableStateOf<VideoEntry?>(null) }
     var duplicateActionType by remember { mutableStateOf("") }
     var showAppSettings by remember { mutableStateOf(false) }
+    var showQuickSettings by remember { mutableStateOf(false) }
+    var tagsSection by remember { mutableStateOf("MANUAL") }
     var showHiddenVideos by remember { mutableStateOf(false) }
     var currentTab by remember { mutableStateOf(LibraryTab.FOLDERS) }
     var folderContentsOpen by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
-    var showFilters by remember { mutableStateOf(false) }
     var showTagFilter by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<VideoEntry?>(null) }
     var renameDraft by remember { mutableStateOf("") }
@@ -1368,10 +1389,7 @@ private fun LibraryScreen(
                 AudioFilter.WITHOUT_AUDIO -> video.hasAudio != true
             } }
             .filter { video ->
-                if (resolutionFilter == ResolutionFilter.ANY || video.width == null || video.height == null) true
-                else if (resolutionFilter == ResolutionFilter.UHD) max(video.width, video.height) >= 3840 ||
-                    minOf(video.width, video.height) >= resolutionFilter.minHeight
-                else minOf(video.width, video.height) >= resolutionFilter.minHeight
+                videoMatchesResolution(video, setOf(resolutionFilter))
             }
             .filter { video ->
                 val ratio = video.aspectRatio
@@ -1404,7 +1422,8 @@ private fun LibraryScreen(
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
       Column(Modifier.fillMaxSize()) {
         if (currentTab != LibraryTab.SHORTS) Row(
-            Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
+            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)
+                .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (currentTab == LibraryTab.FOLDERS && folderContentsOpen) {
@@ -1470,75 +1489,86 @@ private fun LibraryScreen(
         }
 
         if (currentTab == LibraryTab.FOLDERS && !folderContentsOpen) {
-            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text("Folders", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                TextButton(onClick = { showManageSources = true }) { Text("Manage") }
-                TextButton(onClick = onAddFolder) { Text("+ Add") }
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                (!hasAllFilesAccess || sources.none { it.uri.scheme == "file" })) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+            Column(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                .background(MaterialTheme.colorScheme.surface)) {
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        if (hasAllFilesAccess) "Scan shared internal storage directly" else "For whole-device scanning, open Settings → Apps → Special app access → All files access → Gallery. Selected folders still work without it.",
-                        Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    TextButton(onClick = onAddInternalStorage) {
-                        Text(if (hasAllFilesAccess) "Add device" else "Grant")
+                    Text("Folders", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    TextButton(onClick = { showManageSources = true }) { Text("Manage") }
+                    TextButton(onClick = onAddFolder) { Text("+ Add") }
+                }
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    item {
+                        FolderBrowseRow(
+                            name = "All videos", detail = "${visibleVideos.size} videos · All folders", thumbnail = visibleVideos.firstOrNull(),
+                            onClick = { selectedSource = null; folderContentsOpen = true }
+                        )
                     }
-                }
-            }
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                item {
-                    FolderBrowseRow(
-                        name = "All videos", detail = "${visibleVideos.size} videos · All folders", thumbnail = visibleVideos.firstOrNull(),
-                        onClick = { selectedSource = null; folderContentsOpen = true }
-                    )
-                }
-                items(sources, key = { it.uri.toString() }) { source ->
-                    val folderVideos = visibleVideos.filter { it.sourceUri == source.uri }
-                    FolderBrowseRow(
-                        name = source.name,
-                        detail = "${folderVideos.size} ${if (folderVideos.size == 1) "video" else "videos"} · Local folder",
-                        thumbnail = folderVideos.firstOrNull(),
-                        onClick = { selectedSource = source.uri; folderContentsOpen = true }
-                    )
+                    items(sources, key = { it.uri.toString() }) { source ->
+                        val folderVideos = visibleVideos.filter { it.sourceUri == source.uri }
+                        FolderBrowseRow(
+                            name = source.name,
+                            detail = "${folderVideos.size} ${if (folderVideos.size == 1) "video" else "videos"} · Local folder",
+                            thumbnail = folderVideos.firstOrNull(),
+                            onClick = { selectedSource = source.uri; folderContentsOpen = true }
+                        )
+                    }
                 }
             }
         } else if (currentTab == LibraryTab.TAGS) {
-            Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.Top) {
-                Text("Manual tags", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp, bottom = 6.dp))
-                if (tags.isEmpty()) Text("Create tags to organize your videos.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                    tags.forEach { tag ->
-                        val count = visibleVideos.count { tag.id in it.tagIds }
-                        Surface(Modifier.fillMaxWidth().padding(vertical = 3.dp).clickable {
-                            selectedTagIds = selectedTagIds + tag.id
-                            selectedSource = null
-                            folderContentsOpen = true
-                            currentTab = LibraryTab.FOLDERS
-                        }, color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.medium) {
-                            Row(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Label, null, tint = MaterialTheme.colorScheme.primary)
-                                Text(tag.name, Modifier.weight(1f).padding(start = 10.dp))
-                                Text("$count", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
+            Column(Modifier.weight(1f).fillMaxWidth().background(MaterialTheme.colorScheme.surface)
+                .padding(horizontal = 16.dp, vertical = 10.dp)) {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf("MANUAL" to "Manual", "AUTOMATIC" to "Automatic").forEachIndexed { index, (key, label) ->
+                        SegmentedButton(selected = tagsSection == key, onClick = { tagsSection = key },
+                            shape = SegmentedButtonDefaults.itemShape(index, 2)) { Text(label) }
                     }
                 }
-                OutlinedButton(onClick = { showManageTags = true }, modifier = Modifier.padding(top = 8.dp)) { Text("Manage tags") }
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
-                Text("Automatic tags", style = MaterialTheme.typography.titleMedium)
-                Text("Generated from video properties. Change which groups appear in Settings → Tags · Automatic.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
-                val automaticTags = videos.flatMap { automaticTagLabels(it, galleryPreferences) }.toSortedSet()
-                Text(if (automaticTags.isEmpty()) "No automatic tags available." else automaticTags.joinToString(" · "),
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.tertiary)
+                Spacer(Modifier.height(12.dp))
+                androidx.compose.animation.Crossfade(targetState = tagsSection, label = "tagSection") { section ->
+                    if (section == "MANUAL") Column(Modifier.fillMaxWidth()) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Manual tags", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                            TextButton(onClick = { showManageTags = true }) { Text("Manage") }
+                        }
+                        if (tags.isEmpty()) Text("Create tags to organize your videos.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                            tags.forEach { tag ->
+                                val count = visibleVideos.count { tag.id in it.tagIds }
+                                Surface(Modifier.fillMaxWidth().padding(vertical = 3.dp).clickable {
+                                    selectedTagIds = selectedTagIds + tag.id
+                                    selectedSource = null
+                                    folderContentsOpen = true
+                                    currentTab = LibraryTab.FOLDERS
+                                }, color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.medium) {
+                                    Row(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.Label, null, tint = MaterialTheme.colorScheme.primary)
+                                        Text(tag.name, Modifier.weight(1f).padding(start = 10.dp))
+                                        Text("$count", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+                    } else Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                        Text("Automatic tags", style = MaterialTheme.typography.titleMedium)
+                        Text("Choose which video details Gallery turns into tags.", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp, bottom = 8.dp))
+                        SettingsSwitchCard("Automatic tags", "Generate tags from video properties.", Icons.Default.Label,
+                            galleryPreferences.automaticTagsEnabled) { onSaveGalleryPreferences(galleryPreferences.copy(automaticTagsEnabled = it)) }
+                        SettingsSwitchCard("Resolution", "Tag videos by their image dimensions.", Icons.Default.Tune,
+                            galleryPreferences.automaticResolutionTags) { onSaveGalleryPreferences(galleryPreferences.copy(automaticResolutionTags = it)) }
+                        SettingsSwitchCard("Orientation", "Tag videos as portrait, landscape, or square.", Icons.Default.GridView,
+                            galleryPreferences.automaticOrientationTags) { onSaveGalleryPreferences(galleryPreferences.copy(automaticOrientationTags = it)) }
+                        SettingsSwitchCard("Audio presence", "Tag whether a video contains audio.", Icons.Default.PlayArrow,
+                            galleryPreferences.automaticAudioTags) { onSaveGalleryPreferences(galleryPreferences.copy(automaticAudioTags = it)) }
+                        HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                        val automaticTags = videos.flatMap { automaticTagLabels(it, galleryPreferences) }.toSortedSet()
+                        Text("Available tags", style = MaterialTheme.typography.titleSmall)
+                        Text(if (automaticTags.isEmpty()) "No automatic tags available." else automaticTags.joinToString(" · "),
+                            Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.tertiary)
+                    }
+                }
             }
         } else if (currentTab == LibraryTab.SHORTS) {
             ShortsFeed(
@@ -1556,7 +1586,8 @@ private fun LibraryScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth()
             )
         } else {
-            Column(Modifier.weight(1f).fillMaxWidth()) {
+            Column(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                .background(MaterialTheme.colorScheme.surface)) {
                 if (tags.isNotEmpty()) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically) {
@@ -1574,36 +1605,12 @@ private fun LibraryScreen(
 
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Box {
-                        FilterChip(selected = true, onClick = { showSortMenu = true },
-                            label = { Text("↓ ${sort.label.substringBefore(" · ")}", maxLines = 1) })
-                        DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
-                            LibrarySort.entries.forEach { option ->
-                                DropdownMenuItem(text = { Text(option.label) }, onClick = { sort = option; showSortMenu = false })
-                            }
-                        }
-                    }
-                    FilterChip(selected = orientationFilter != OrientationFilter.ANY || audioFilter != AudioFilter.ANY ||
-                        resolutionFilter != ResolutionFilter.ANY || aspectFilter != AspectFilter.ANY,
-                        onClick = { showFilters = true }, label = { Text(if (selectedFilterCount == 0) "Filters" else "Filters · $selectedFilterCount") },
-                        leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) })
                     Spacer(Modifier.weight(1f))
                     Text("${displayedVideos.size}", style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    IconButton(onClick = { layout = if (layout == LibraryLayout.GRID) LibraryLayout.LIST else LibraryLayout.GRID }) {
-                        Icon(if (layout == LibraryLayout.GRID) Icons.Default.List else Icons.Default.GridView,
-                            contentDescription = if (layout == LibraryLayout.GRID) "Switch to list view" else "Switch to grid view")
-                    }
-                    if (layout == LibraryLayout.GRID) Box {
-                        IconButton(onClick = { showTileMenu = true }) { Icon(Icons.Default.Tune, contentDescription = "Grid size") }
-                        DropdownMenu(expanded = showTileMenu, onDismissRequest = { showTileMenu = false }) {
-                            listOf(92 to "Compact", 108 to "Comfortable", 136 to "Large").forEach { (size, label) ->
-                                DropdownMenuItem(text = { Text(label) }, onClick = {
-                                    tileSizeDp = size
-                                    onSaveGalleryPreferences(galleryPreferences.copy(thumbnailSizeDp = size))
-                                    showTileMenu = false
-                                })
-                            }
+                    IconButton(onClick = { showQuickSettings = true }) {
+                        BadgedBox(badge = { if (selectedFilterCount > 0) Badge { Text("$selectedFilterCount") } }) {
+                            Icon(Icons.Default.Tune, contentDescription = "Quick settings")
                         }
                     }
                 }
@@ -1670,6 +1677,13 @@ private fun LibraryScreen(
                                                     style = MaterialTheme.typography.labelSmall, color = Color.White)
                                             }
                                         }
+                                        if (galleryPreferences.showPreviewResolutionBadge) videoResolutionLabel(video)?.let { resolution ->
+                                            Surface(Modifier.align(Alignment.BottomStart).padding(6.dp), color = Color.Black.copy(alpha = 0.78f),
+                                                shape = RoundedCornerShape(6.dp)) {
+                                                Text(resolution, Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                                    style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                            }
+                                        }
                                         val imageTag = if (galleryPreferences.showGridInformation) tags.firstOrNull { it.id in video.tagIds }?.name
                                             ?: automaticTagLabels(video, galleryPreferences).firstOrNull() else null
                                         imageTag?.let { tag -> Surface(Modifier.align(Alignment.TopStart).padding(6.dp),
@@ -1705,9 +1719,13 @@ private fun LibraryScreen(
                             }
                         }
                     }
-                    FastScrollRail(displayedVideos.size,
-                        if (displayedVideos.isEmpty()) 0f else gridScrollState.firstVisibleItemIndex.toFloat() / displayedVideos.size,
-                        onSeek = { index -> scrollScope.launch { gridScrollState.scrollToItem(index) } }, modifier = Modifier.align(Alignment.CenterEnd))
+                    val gridMaxFirst = (displayedVideos.size - gridScrollState.layoutInfo.visibleItemsInfo.size).coerceAtLeast(0)
+                    FastScrollRail(displayedVideos.size, gridScrollState.layoutInfo.visibleItemsInfo.size, gridMaxFirst,
+                        if (gridMaxFirst == 0) 0f else gridScrollState.firstVisibleItemIndex.toFloat() / gridMaxFirst,
+                        galleryPreferences.fastScrollHideDelayMs, galleryPreferences.fastScrollAlwaysVisible,
+                        gridScrollState.isScrollInProgress,
+                        onSeek = { index -> scrollScope.launch { gridScrollState.scrollToItem(index.coerceIn(0, gridMaxFirst)) } },
+                        modifier = Modifier.align(Alignment.CenterEnd))
                     }
                 } else {
                     Box(Modifier.weight(1f)) {
@@ -1726,7 +1744,17 @@ private fun LibraryScreen(
                             ), colors = CardDefaults.cardColors(containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
                                 else MaterialTheme.colorScheme.surfaceVariant), elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)) {
                                 Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    VideoThumbnail(video, Modifier.size(width = 76.dp, height = 58.dp).clip(RoundedCornerShape(10.dp)))
+                                    Box(Modifier.size(width = (tileSizeDp * 0.72f).dp, height = (tileSizeDp * 0.54f).dp)
+                                        .clip(RoundedCornerShape(galleryPreferences.thumbnailRadiusDp.dp))) {
+                                        VideoThumbnail(video, Modifier.fillMaxSize())
+                                        if (galleryPreferences.showPreviewResolutionBadge) videoResolutionLabel(video)?.let { resolution ->
+                                            Surface(Modifier.align(Alignment.BottomStart).padding(4.dp), color = Color.Black.copy(alpha = 0.78f),
+                                                shape = RoundedCornerShape(5.dp)) {
+                                                Text(resolution, Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                                    style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                            }
+                                        }
+                                    }
                                     Column(Modifier.weight(1f).padding(start = 10.dp)) {
                                         if (galleryPreferences.showGridInformation && galleryPreferences.showGridFilename) Text(video.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
                                         if (galleryPreferences.showGridInformation) Text(buildList {
@@ -1751,9 +1779,13 @@ private fun LibraryScreen(
                             }
                         }
                     }
-                    FastScrollRail(displayedVideos.size,
-                        if (displayedVideos.isEmpty()) 0f else listScrollState.firstVisibleItemIndex.toFloat() / displayedVideos.size,
-                        onSeek = { index -> scrollScope.launch { listScrollState.scrollToItem(index) } }, modifier = Modifier.align(Alignment.CenterEnd))
+                    val listMaxFirst = (displayedVideos.size - listScrollState.layoutInfo.visibleItemsInfo.size).coerceAtLeast(0)
+                    FastScrollRail(displayedVideos.size, listScrollState.layoutInfo.visibleItemsInfo.size, listMaxFirst,
+                        if (listMaxFirst == 0) 0f else listScrollState.firstVisibleItemIndex.toFloat() / listMaxFirst,
+                        galleryPreferences.fastScrollHideDelayMs, galleryPreferences.fastScrollAlwaysVisible,
+                        listScrollState.isScrollInProgress,
+                        onSeek = { index -> scrollScope.launch { listScrollState.scrollToItem(index.coerceIn(0, listMaxFirst)) } },
+                        modifier = Modifier.align(Alignment.CenterEnd))
                     }
                 }
             }
@@ -1783,6 +1815,94 @@ private fun LibraryScreen(
               Icon(Icons.Default.Shuffle, contentDescription = "Shuffle videos")
           }
       }
+    }
+
+    if (showQuickSettings) {
+        var draftLayout by remember { mutableStateOf(layout) }
+        var draftSort by remember { mutableStateOf(sort) }
+        var draftSize by remember { mutableIntStateOf(galleryPreferences.thumbnailSizeDp) }
+        var draftOrientation by remember { mutableStateOf(orientationFilter) }
+        var draftAudio by remember { mutableStateOf(audioFilter) }
+        var draftResolution by remember { mutableStateOf(resolutionFilter) }
+        var draftAspect by remember { mutableStateOf(aspectFilter) }
+        ModalBottomSheet(onDismissRequest = { showQuickSettings = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
+            Column(Modifier.fillMaxWidth().heightIn(max = 680.dp).verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 16.dp)) {
+                Text("Quick Settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Text("Choose how this folder is displayed.", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp, bottom = 14.dp))
+                Text("Layout", style = MaterialTheme.typography.titleSmall)
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                    listOf(LibraryLayout.GRID to "Grid", LibraryLayout.LIST to "List").forEachIndexed { index, (option, label) ->
+                        SegmentedButton(selected = draftLayout == option, onClick = { draftLayout = option },
+                            shape = SegmentedButtonDefaults.itemShape(index, 2)) { Text(label) }
+                    }
+                }
+                if (draftLayout == LibraryLayout.GRID) {
+                    Text("Preview size", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 14.dp))
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(92 to "Compact", 108 to "Comfortable", 136 to "Large").forEach { (size, label) ->
+                            FilterChip(selected = draftSize == size || (label == "Comfortable" && draftSize !in setOf(92, 136)),
+                                onClick = { draftSize = size }, label = { Text(label) })
+                        }
+                    }
+                }
+                Text("Sort by", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 14.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 4.dp)) {
+                    LibrarySort.entries.chunked(3).forEach { group ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            group.forEach { option ->
+                                FilterChip(selected = draftSort == option, onClick = { draftSort = option },
+                                    label = { Text(option.label.substringBefore(" · "), maxLines = 1) })
+                            }
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Filters", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    TextButton(onClick = {
+                        draftOrientation = OrientationFilter.ANY; draftAudio = AudioFilter.ANY
+                        draftResolution = ResolutionFilter.ANY; draftAspect = AspectFilter.ANY
+                    }) { Text("Clear all") }
+                }
+                QuickFilterRow("Orientation", OrientationFilter.entries.map { it to when (it) {
+                    OrientationFilter.ANY -> "Any"; OrientationFilter.PORTRAIT -> "Portrait"
+                    OrientationFilter.LANDSCAPE -> "Landscape"; OrientationFilter.SQUARE -> "Square"
+                } }, draftOrientation) { draftOrientation = it }
+                QuickFilterRow("Resolution", ResolutionFilter.entries.map { it to when (it) {
+                    ResolutionFilter.ANY -> "Any"; ResolutionFilter.HD -> "HD 720p+"
+                    ResolutionFilter.FULL_HD -> "1080p+"; ResolutionFilter.UHD -> "UHD 2160p+"
+                } }, draftResolution) { draftResolution = it }
+                QuickFilterRow("Audio", AudioFilter.entries.map { it to when (it) {
+                    AudioFilter.ANY -> "Any"; AudioFilter.WITH_AUDIO -> "With audio"; AudioFilter.WITHOUT_AUDIO -> "No audio"
+                } }, draftAudio) { draftAudio = it }
+                QuickFilterRow("Aspect ratio", AspectFilter.entries.map { it to when (it) {
+                    AspectFilter.ANY -> "Any"; AspectFilter.WIDE -> "Wide"; AspectFilter.STANDARD -> "Standard"; AspectFilter.TALL -> "Tall"
+                } }, draftAspect) { draftAspect = it }
+                if (tags.isNotEmpty()) OutlinedButton(onClick = { showQuickSettings = false; showTagFilter = true },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    Icon(Icons.Default.Label, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
+                    Text(if (activeTagFilter.isEmpty()) "Choose tags" else "Tags · ${activeTagFilter.size} selected")
+                }
+                Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { showQuickSettings = false }) { Text("Cancel") }
+                    Spacer(Modifier.width(8.dp))
+                    Button(onClick = {
+                        layout = draftLayout; sort = draftSort
+                        if (galleryPreferences.thumbnailSizeDp != draftSize)
+                            onSaveGalleryPreferences(galleryPreferences.copy(thumbnailSizeDp = draftSize))
+                        tileSizeDp = draftSize
+                        orientationFilter = draftOrientation; audioFilter = draftAudio
+                        resolutionFilter = draftResolution; aspectFilter = draftAspect
+                        showQuickSettings = false
+                    }) { Text("Done") }
+                }
+            }
+        }
     }
 
     if (showTagFilter) {
@@ -1828,69 +1948,6 @@ private fun LibraryScreen(
             dismissButton = { TextButton(onClick = { showTagFilter = false }) { Text("Cancel") } }
         )
     }
-
-    if (showFilters) AlertDialog(
-        onDismissRequest = { showFilters = false },
-        title = { Text("Filter videos", style = MaterialTheme.typography.titleLarge) },
-        text = {
-            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Orientation", style = MaterialTheme.typography.labelLarge)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(OrientationFilter.ANY, OrientationFilter.PORTRAIT, OrientationFilter.LANDSCAPE, OrientationFilter.SQUARE).forEach { option ->
-                        FilterChip(selected = orientationFilter == option, onClick = { orientationFilter = option },
-                            label = { Text(option.name.lowercase().replaceFirstChar { it.uppercase() }) })
-                    }
-                }
-                Text("Aspect ratio", style = MaterialTheme.typography.labelLarge)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AspectFilter.entries.forEach { option ->
-                        FilterChip(selected = aspectFilter == option, onClick = { aspectFilter = option }, label = {
-                            Text(when (option) {
-                                AspectFilter.ANY -> "Any"
-                                AspectFilter.WIDE -> "Wide"
-                                AspectFilter.STANDARD -> "Standard"
-                                AspectFilter.TALL -> "Tall"
-                            })
-                        })
-                    }
-                }
-                Text("Audio", style = MaterialTheme.typography.labelLarge)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AudioFilter.entries.forEach { option ->
-                        FilterChip(selected = audioFilter == option, onClick = { audioFilter = option }, label = {
-                            Text(when (option) {
-                                AudioFilter.ANY -> "Any"
-                                AudioFilter.WITH_AUDIO -> "With audio"
-                                AudioFilter.WITHOUT_AUDIO -> "Silent"
-                            })
-                        })
-                    }
-                }
-                Text("Resolution", style = MaterialTheme.typography.labelLarge)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ResolutionFilter.entries.forEach { option ->
-                        FilterChip(selected = resolutionFilter == option, onClick = { resolutionFilter = option }, label = {
-                            Text(when (option) {
-                                ResolutionFilter.ANY -> "Any"
-                                ResolutionFilter.HD -> "720p+"
-                                ResolutionFilter.FULL_HD -> "1080p+"
-                                ResolutionFilter.UHD -> "4K+"
-                            })
-                        })
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = { showFilters = false }) { Text("Done") } },
-        dismissButton = { TextButton(onClick = {
-            orientationFilter = OrientationFilter.ANY
-            aspectFilter = AspectFilter.ANY
-            audioFilter = AudioFilter.ANY
-            resolutionFilter = ResolutionFilter.ANY
-            showFilters = false
-        }) { Text("Clear") } }
-    )
 
     if (showFileActions) AlertDialog(
         onDismissRequest = { showFileActions = false },
@@ -2057,152 +2114,21 @@ private fun LibraryScreen(
         dismissButton = { TextButton(onClick = { duplicateActionVideo = null; duplicateActionType = "" }) { Text("Cancel") } }
     )
 
-    if (showAppSettings) AlertDialog(
-            onDismissRequest = { showAppSettings = false },
-        title = { Text("Settings") },
-        text = {
-            Column(Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState())) {
-                Text("Gallery works locally with the folders you choose. Folder access can be managed at any time.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedButton(onClick = { showAppSettings = false; showManageSources = true },
-                    modifier = Modifier.fillMaxWidth()) { Text("Manage folders and autoplay") }
-                Text("Library · Folder appearance", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 12.dp))
-                Text("Choose what appears in video folders and tune the grid.", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(0 to "Adaptive", 2 to "2 columns", 3 to "3 columns", 4 to "4 columns").forEach { (count, label) ->
-                        FilterChip(selected = galleryPreferences.gridColumns == count,
-                            onClick = { onSaveGalleryPreferences(galleryPreferences.copy(gridColumns = count)) }, label = { Text(label) })
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(2 to "Tight", 6 to "Normal", 10 to "Wide").forEach { (space, label) ->
-                        FilterChip(selected = galleryPreferences.gridSpacingDp == space,
-                            onClick = { onSaveGalleryPreferences(galleryPreferences.copy(gridSpacingDp = space)) }, label = { Text(label) })
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(6 to "Soft", 12 to "Rounded", 18 to "Round").forEach { (radius, label) ->
-                        FilterChip(selected = galleryPreferences.thumbnailRadiusDp == radius,
-                            onClick = { onSaveGalleryPreferences(galleryPreferences.copy(thumbnailRadiusDp = radius)) }, label = { Text(label) })
-                    }
-                }
-                PreferenceSwitch("Show filenames", galleryPreferences.showGridFilename) {
-                    onSaveGalleryPreferences(galleryPreferences.copy(showGridFilename = it))
-                }
-                PreferenceSwitch("Show thumbnail information", galleryPreferences.showGridInformation) {
-                    onSaveGalleryPreferences(galleryPreferences.copy(showGridInformation = it))
-                }
-                PreferenceSwitch("Show duration badges", galleryPreferences.showGridDuration) {
-                    onSaveGalleryPreferences(galleryPreferences.copy(showGridDuration = it))
-                }
-                PreferenceSwitch("Show resolution", galleryPreferences.showGridResolution) {
-                    onSaveGalleryPreferences(galleryPreferences.copy(showGridResolution = it))
-                }
-                PreferenceSwitch("Show file size", galleryPreferences.showGridSize) {
-                    onSaveGalleryPreferences(galleryPreferences.copy(showGridSize = it))
-                }
-                PreferenceSwitch("Show modified date", galleryPreferences.showGridModifiedDate) {
-                    onSaveGalleryPreferences(galleryPreferences.copy(showGridModifiedDate = it))
-                }
-                Text("Tags · Automatic", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 12.dp))
-                PreferenceSwitch("Generate automatic tags", galleryPreferences.automaticTagsEnabled) {
-                    onSaveGalleryPreferences(galleryPreferences.copy(automaticTagsEnabled = it))
-                }
-                PreferenceSwitch("Resolution tags", galleryPreferences.automaticResolutionTags) {
-                    onSaveGalleryPreferences(galleryPreferences.copy(automaticResolutionTags = it))
-                }
-                PreferenceSwitch("Orientation tags", galleryPreferences.automaticOrientationTags) {
-                    onSaveGalleryPreferences(galleryPreferences.copy(automaticOrientationTags = it))
-                }
-                PreferenceSwitch("Audio tags", galleryPreferences.automaticAudioTags) {
-                    onSaveGalleryPreferences(galleryPreferences.copy(automaticAudioTags = it))
-                }
-                Text("Appearance", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 12.dp))
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("Lavender", "Blue", "Green", "Rose", "Amber").forEach { name ->
-                        FilterChip(selected = galleryPreferences.accentName == name,
-                            onClick = { onSaveGalleryPreferences(galleryPreferences.copy(accentName = name)) }, label = { Text(name) })
-                    }
-                }
-                PreferenceSwitch("Pure black background · AMOLED", galleryPreferences.amoledBlack) {
-                    onSaveGalleryPreferences(galleryPreferences.copy(amoledBlack = it))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("COMPACT" to "Compact", "COMFORTABLE" to "Comfortable", "SPACIOUS" to "Spacious").forEach { (value, label) ->
-                        FilterChip(selected = galleryPreferences.density == value,
-                            onClick = { onSaveGalleryPreferences(galleryPreferences.copy(density = value)) }, label = { Text(label) })
-                    }
-                }
-                OutlinedButton(onClick = {
-                    showAppSettings = false
-                    showDuplicateResults = true
-                    onFindDuplicates()
-                }, enabled = !isFindingDuplicates, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (isFindingDuplicates) "Checking duplicates…" else "Review exact duplicates")
-                }
-                OutlinedButton(onClick = { showHiddenVideos = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Manage hidden videos · ${videos.count { it.hidden }}")
-                }
-                Text("Tags · Backup and restore", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 12.dp))
-                Text("Available tagged videos get a full SHA-256 fingerprint so restored tags can follow moved files. Unavailable files stay unmatched until they can be fingerprinted.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedButton(onClick = onRequestTagBackupExport, modifier = Modifier.fillMaxWidth()) { Text("Export tag backup") }
-                OutlinedButton(onClick = onRequestTagBackupImport, modifier = Modifier.fillMaxWidth()) { Text("Restore tag backup") }
-                Text("Player info panel", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
-                PreferenceSwitch("File name", playerPreferences.showPlayerFileName) {
-                    onSavePlayerPreferences(playerPreferences.copy(showPlayerFileName = it))
-                }
-                PreferenceSwitch("Source folder", playerPreferences.showPlayerSourceFolder) {
-                    onSavePlayerPreferences(playerPreferences.copy(showPlayerSourceFolder = it))
-                }
-                PreferenceSwitch("Assigned tags", playerPreferences.showPlayerTags) {
-                    onSavePlayerPreferences(playerPreferences.copy(showPlayerTags = it))
-                }
-                PreferenceSwitch("Video details · resolution, size, duration", playerPreferences.showPlayerMetadata) {
-                    onSavePlayerPreferences(playerPreferences.copy(showPlayerMetadata = it))
-                }
-                PreferenceSwitch("Playback progress and timestamps", playerPreferences.showPlayerProgress) {
-                    onSavePlayerPreferences(playerPreferences.copy(showPlayerProgress = it))
-                }
-                Text("Player gestures", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
-                PreferenceSwitch("Brightness swipe · left side", playerPreferences.brightnessSwipe) {
-                    onSavePlayerPreferences(playerPreferences.copy(brightnessSwipe = it))
-                }
-                PreferenceSwitch("Volume swipe · right side", playerPreferences.volumeSwipe) {
-                    onSavePlayerPreferences(playerPreferences.copy(volumeSwipe = it))
-                }
-                PreferenceSwitch("Swipe left/right changes videos", playerPreferences.horizontalSeek) {
-                    onSavePlayerPreferences(playerPreferences.copy(horizontalSeek = it))
-                }
-                PreferenceSwitch("Enable double-tap seeking", playerPreferences.doubleTapSeek) {
-                    onSavePlayerPreferences(playerPreferences.copy(doubleTapSeek = it))
-                }
-                Text("Double-tap seek length", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(5, 10, 20).forEach { seconds ->
-                        FilterChip(selected = playerPreferences.doubleTapSeconds == seconds,
-                            onClick = { onSavePlayerPreferences(playerPreferences.copy(doubleTapSeconds = seconds)) },
-                            label = { Text("${seconds}s") })
-                    }
-                }
-                OutlinedTextField(value = playerPreferences.doubleTapSeconds.toString(),
-                    onValueChange = { value -> value.toIntOrNull()?.coerceIn(1, 120)?.let { onSavePlayerPreferences(playerPreferences.copy(doubleTapSeconds = it)) } },
-                    label = { Text("Custom seconds") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                Text("Volume warning · Shorts and video player", style = MaterialTheme.typography.titleSmall)
-                PreferenceSwitch("Warn before playback above threshold", playerPreferences.volumeWarning) {
-                    onSavePlayerPreferences(playerPreferences.copy(volumeWarning = it))
-                }
-                Text("Warn above ${playerPreferences.volumeWarningThreshold}% of media volume", style = MaterialTheme.typography.bodySmall)
-                Slider(value = playerPreferences.volumeWarningThreshold.toFloat(), onValueChange = {
-                    onSavePlayerPreferences(playerPreferences.copy(volumeWarningThreshold = it.toInt().coerceIn(50, 100)))
-                }, valueRange = 50f..100f, steps = 9)
-            }
-        },
-        confirmButton = { TextButton(onClick = { showAppSettings = false }) { Text("Done") } }
+    if (showAppSettings) GallerySettingsDialog(
+        onDismiss = { showAppSettings = false },
+        galleryPreferences = galleryPreferences, onSaveGalleryPreferences = onSaveGalleryPreferences,
+        playerPreferences = playerPreferences, onSavePlayerPreferences = onSavePlayerPreferences,
+        shortsPreferences = shortsPreferences, onSaveShortsPreferences = onSaveShortsPreferences,
+        sourceCount = sources.size, videoCount = videos.size,
+        onManageSources = { showAppSettings = false; showManageSources = true },
+        onManageTags = { showAppSettings = false; showManageTags = true },
+        onFindDuplicates = { showAppSettings = false; showDuplicateResults = true; onFindDuplicates() },
+        isFindingDuplicates = isFindingDuplicates,
+        onManageHiddenVideos = { showAppSettings = false; showHiddenVideos = true },
+        hiddenVideoCount = videos.count { it.hidden },
+        onExportTags = onRequestTagBackupExport, onImportTags = onRequestTagBackupImport,
+        onOpenShorts = { showAppSettings = false; currentTab = LibraryTab.SHORTS }
     )
-
     if (showHiddenVideos) AlertDialog(
         onDismissRequest = { showHiddenVideos = false },
         title = { Text("Hidden videos") },
@@ -2266,6 +2192,13 @@ private fun LibraryScreen(
                     }
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(onClick = onAddFolder, modifier = Modifier.fillMaxWidth()) { Text("Add folder") }
+                    Spacer(Modifier.height(4.dp))
+                    Text(if (hasAllFilesAccess) "Scan shared internal storage directly." else
+                        "For whole-device scanning, grant All files access in Android settings. Selected folders work without it.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedButton(onClick = onAddInternalStorage, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (hasAllFilesAccess) "Add shared storage" else "Grant shared storage access")
+                    }
                 }
             },
             confirmButton = { TextButton(onClick = { showManageSources = false }) { Text("Done") } }
@@ -2619,7 +2552,8 @@ private fun InAppVideoPlayer(
             Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         player.setPlaybackSpeed(playbackSpeed)
         player.seekTo(savedPositions[video.uri.toString()] ?: 0L)
-        val warn = volumeWarningEnabled && !volumeWarningShown && mediaVolumePercent(context) > volumeWarningThreshold
+        val currentVolume = mediaVolumePercent(context)
+        val warn = volumeWarningEnabled && !volumeWarningShown && currentVolume > 0 && currentVolume >= volumeWarningThreshold
         if (warn) {
             volumeWarningShown = true
             showVolumeWarning = true
@@ -2969,7 +2903,7 @@ private fun InAppVideoPlayer(
         if (showVolumeWarning) AlertDialog(
             onDismissRequest = { showVolumeWarning = false },
             title = { Text("Media volume is high") },
-            text = { Text("Your media volume is ${mediaVolumePercent(context)}%, above your ${volumeWarningThreshold}% warning level. Playback is paused until you choose to continue.") },
+            text = { Text("Your media volume is ${mediaVolumePercent(context)}%, at or above your ${volumeWarningThreshold}% warning level. Playback is paused until you choose to continue.") },
             confirmButton = { TextButton(onClick = { showVolumeWarning = false; player.play() }) { Text("Play anyway") } },
             dismissButton = { TextButton(onClick = { showVolumeWarning = false; controlsVisible = true }) { Text("Keep paused") } }
         )
@@ -2977,22 +2911,346 @@ private fun InAppVideoPlayer(
 }
 
 @Composable
-private fun FastScrollRail(itemCount: Int, progress: Float, onSeek: (Int) -> Unit, modifier: Modifier = Modifier) {
-    if (itemCount <= 0) return
-    BoxWithConstraints(modifier.fillMaxHeight().width(30.dp).pointerInput(itemCount) {
-        detectDragGestures(onDragStart = { position ->
-            onSeek((position.y / size.height.coerceAtLeast(1) * itemCount).toInt().coerceIn(0, itemCount - 1))
-        }, onDrag = { change, _ ->
-            change.consume()
-            onSeek((change.position.y / size.height.coerceAtLeast(1) * itemCount).toInt().coerceIn(0, itemCount - 1))
-        })
-    }) {
-        Box(Modifier.align(Alignment.Center).width(3.dp).fillMaxHeight(0.82f)
-            .clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)))
-        Box(Modifier.align(Alignment.TopCenter).offset(y = maxHeight * progress.coerceIn(0f, 0.94f))
-            .size(width = 5.dp, height = 42.dp).clip(RoundedCornerShape(50))
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)))
+private fun FastScrollRail(
+    itemCount: Int,
+    visibleItemCount: Int,
+    maxFirstIndex: Int,
+    progress: Float,
+    hideDelayMs: Int,
+    alwaysVisible: Boolean,
+    isScrolling: Boolean,
+    onSeek: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var dragging by remember { mutableStateOf(false) }
+    var visible by remember(alwaysVisible) { mutableStateOf(alwaysVisible) }
+    LaunchedEffect(isScrolling, dragging, alwaysVisible, hideDelayMs, itemCount) {
+        if (alwaysVisible || isScrolling || dragging) visible = true
+        else {
+            delay(hideDelayMs.coerceAtLeast(0).toLong())
+            if (!dragging && !isScrolling) visible = false
+        }
     }
+    val alpha by animateFloatAsState(if (visible || dragging || alwaysVisible) 1f else 0f, label = "fastScrollAlpha")
+    val thumbFraction = if (itemCount <= 0) 1f else (visibleItemCount.toFloat() / itemCount).coerceIn(0.08f, 1f)
+    val thumbHeightDp = (max(42f, 250f * thumbFraction)).dp
+    BoxWithConstraints(modifier.fillMaxHeight().width(30.dp).pointerInput(itemCount, maxFirstIndex, thumbFraction) {
+        val insetPx = 8.dp.toPx()
+        val available = (size.height - insetPx * 2f).coerceAtLeast(1f)
+        val thumbPx = thumbHeightDp.toPx().coerceAtMost(available)
+        val travel = (available - thumbPx).coerceAtLeast(1f)
+        fun seekAt(y: Float) {
+            if (maxFirstIndex <= 0) return
+            val fraction = ((y - insetPx - thumbPx / 2f) / travel).coerceIn(0f, 1f)
+            onSeek((fraction * maxFirstIndex).roundToInt().coerceIn(0, maxFirstIndex))
+        }
+        detectDragGestures(onDragStart = { position -> dragging = true; visible = true; seekAt(position.y) },
+            onDragEnd = { dragging = false }, onDragCancel = { dragging = false }, onDrag = { change, _ ->
+                change.consume()
+                seekAt(change.position.y)
+            })
+    }) {
+        if (itemCount <= 0 || maxFirstIndex <= 0) return@BoxWithConstraints
+        Box(Modifier.align(Alignment.Center).width(3.dp).fillMaxHeight(0.82f).alpha(alpha)
+            .clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)))
+        val railThumbHeight = thumbHeightDp.coerceAtMost((maxHeight - 16.dp).coerceAtLeast(1.dp))
+        val travelDp = (maxHeight - 16.dp - railThumbHeight).coerceAtLeast(0.dp)
+        val thumbY = 8.dp + travelDp * progress.coerceIn(0f, 1f)
+        Box(Modifier.align(Alignment.TopCenter).offset(y = thumbY).size(width = 5.dp, height = railThumbHeight)
+            .alpha(alpha).clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.82f)))
+    }
+}
+
+@Composable
+private fun <T> QuickFilterRow(label: String, options: List<Pair<T, String>>, selected: T, onSelected: (T) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            options.forEach { (value, title) ->
+                FilterChip(selected = selected == value, onClick = { onSelected(value) }, label = { Text(title) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCategoryCard(title: String, description: String, icon: ImageVector, onClick: () -> Unit) {
+    Surface(onClick = onClick, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                Icon(icon, null, Modifier.padding(9.dp).size(20.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+            }
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(Icons.Default.ArrowBack, null, Modifier.size(18.dp).graphicsLayer { rotationZ = 180f },
+                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun SettingsSwitchCard(title: String, description: String, icon: ImageVector, checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit, enabled: Boolean = true) {
+    Surface(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp), shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (enabled) 1f else 0.58f)) {
+        Row(Modifier.padding(start = 13.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, Modifier.size(21.dp), tint = MaterialTheme.colorScheme.primary)
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+        }
+    }
+}
+
+@Composable
+private fun SettingsSectionTitle(title: String, description: String? = null) {
+    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(top = 13.dp, bottom = if (description == null) 5.dp else 2.dp))
+    if (description != null) Text(description, style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 6.dp))
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+private fun GallerySettingsDialog(
+    onDismiss: () -> Unit,
+    galleryPreferences: GalleryPreferencesEntity,
+    onSaveGalleryPreferences: (GalleryPreferencesEntity) -> Unit,
+    playerPreferences: PlayerPreferencesEntity,
+    onSavePlayerPreferences: (PlayerPreferencesEntity) -> Unit,
+    shortsPreferences: ShortsPreferencesEntity,
+    onSaveShortsPreferences: (ShortsPreferencesEntity) -> Unit,
+    sourceCount: Int,
+    videoCount: Int,
+    onManageSources: () -> Unit,
+    onManageTags: () -> Unit,
+    onFindDuplicates: () -> Unit,
+    isFindingDuplicates: Boolean,
+    onManageHiddenVideos: () -> Unit,
+    hiddenVideoCount: Int,
+    onExportTags: () -> Unit,
+    onImportTags: () -> Unit,
+    onOpenShorts: () -> Unit
+) {
+    var page by remember { mutableStateOf<String?>(null) }
+    val pageTitles = mapOf("library" to "Library & Folder Appearance", "appearance" to "Appearance", "player" to "Player",
+        "shorts" to "Shorts", "manage" to "Manage", "tags" to "Tags & Backup", "duplicates" to "Duplicates")
+    AlertDialog(onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (page != null) IconButton(onClick = { page = null }, modifier = Modifier.size(38.dp)) {
+                    Icon(Icons.Default.ArrowBack, "Back to settings")
+                }
+                Text(page?.let { pageTitles[it] } ?: "Settings", modifier = Modifier.padding(start = if (page == null) 0.dp else 6.dp),
+                    style = MaterialTheme.typography.titleLarge)
+            }
+        },
+        text = {
+            if (page == null) Column(Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState())) {
+                Text("Choose a category", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 8.dp))
+                SettingsCategoryCard("Library & folders", "Grid, list, previews, and fast scroll", Icons.Default.Folder) { page = "library" }
+                SettingsCategoryCard("Appearance", "Accent, contrast, and interface density", Icons.Default.Settings) { page = "appearance" }
+                SettingsCategoryCard("Player", "Video details, gestures, and volume warning", Icons.Default.PlayArrow) { page = "player" }
+                SettingsCategoryCard("Shorts", "Feed duration, orientation, and resolution", Icons.Default.Shuffle) { page = "shorts" }
+                SettingsCategoryCard("Manage", "$sourceCount folders · $videoCount videos", Icons.Default.Tune) { page = "manage" }
+                SettingsCategoryCard("Tags & backup", "Manage tags and protect assignments", Icons.Default.Label) { page = "tags" }
+                SettingsCategoryCard("Duplicates", "Review duplicate and hidden videos", Icons.Default.ContentCopy) { page = "duplicates" }
+            } else Column(Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState())) {
+                when (page) {
+                    "library" -> {
+                        SettingsSectionTitle("Grid", "The preview size is shared with the folder quick control.")
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf(0 to "Adaptive", 2 to "2 columns", 3 to "3 columns", 4 to "4 columns").forEach { (value, label) ->
+                                FilterChip(selected = galleryPreferences.gridColumns == value,
+                                    onClick = { onSaveGalleryPreferences(galleryPreferences.copy(gridColumns = value)) }, label = { Text(label) })
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.padding(top = 4.dp)) {
+                            listOf(92 to "Compact", 108 to "Comfortable", 136 to "Large").forEach { (size, label) ->
+                                FilterChip(selected = galleryPreferences.thumbnailSizeDp == size || (label == "Comfortable" && galleryPreferences.thumbnailSizeDp !in setOf(92, 136)),
+                                    onClick = { onSaveGalleryPreferences(galleryPreferences.copy(thumbnailSizeDp = size)) }, label = { Text(label) })
+                            }
+                        }
+                        SettingsSectionTitle("Spacing and shape")
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf(2 to "Tight", 6 to "Normal", 10 to "Wide").forEach { (value, label) ->
+                                FilterChip(selected = galleryPreferences.gridSpacingDp == value,
+                                    onClick = { onSaveGalleryPreferences(galleryPreferences.copy(gridSpacingDp = value)) }, label = { Text(label) })
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.padding(top = 4.dp)) {
+                            listOf(6 to "Soft", 12 to "Rounded", 18 to "Round").forEach { (value, label) ->
+                                FilterChip(selected = galleryPreferences.thumbnailRadiusDp == value,
+                                    onClick = { onSaveGalleryPreferences(galleryPreferences.copy(thumbnailRadiusDp = value)) }, label = { Text(label) })
+                            }
+                        }
+                        SettingsSectionTitle("Preview information")
+                        SettingsSwitchCard("Show filenames", "Display video names under previews.", Icons.Default.Label,
+                            galleryPreferences.showGridFilename) { onSaveGalleryPreferences(galleryPreferences.copy(showGridFilename = it)) }
+                        SettingsSwitchCard("Show preview information", "Show details and tags alongside previews.", Icons.Default.Tune,
+                            galleryPreferences.showGridInformation) { onSaveGalleryPreferences(galleryPreferences.copy(showGridInformation = it)) }
+                        SettingsSwitchCard("Duration badge", "Overlay video length on the thumbnail.", Icons.Default.PlayArrow,
+                            galleryPreferences.showGridDuration) { onSaveGalleryPreferences(galleryPreferences.copy(showGridDuration = it)) }
+                        SettingsSwitchCard("Resolution badge", "Overlay resolution on Grid and List thumbnails.", Icons.Default.GridView,
+                            galleryPreferences.showPreviewResolutionBadge) { onSaveGalleryPreferences(galleryPreferences.copy(showPreviewResolutionBadge = it)) }
+                        SettingsSwitchCard("Resolution details", "Show dimensions in the preview information.", Icons.Default.Tune,
+                            galleryPreferences.showGridResolution) { onSaveGalleryPreferences(galleryPreferences.copy(showGridResolution = it)) }
+                        SettingsSwitchCard("File size", "Show each video's file size.", Icons.Default.MoreVert,
+                            galleryPreferences.showGridSize) { onSaveGalleryPreferences(galleryPreferences.copy(showGridSize = it)) }
+                        SettingsSwitchCard("Modified date", "Show when a video was last changed.", Icons.Default.Refresh,
+                            galleryPreferences.showGridModifiedDate) { onSaveGalleryPreferences(galleryPreferences.copy(showGridModifiedDate = it)) }
+                        SettingsSectionTitle("Fast scroll", "The thumb follows the first visible item in Grid and List.")
+                        SettingsSwitchCard("Keep scrollbar visible", "Disable the automatic hide timer.", Icons.Default.Tune,
+                            galleryPreferences.fastScrollAlwaysVisible,
+                            { onSaveGalleryPreferences(galleryPreferences.copy(fastScrollAlwaysVisible = it)) })
+                        Text("Hide after ${(galleryPreferences.fastScrollHideDelayMs / 1000f).let { String.format(java.util.Locale.getDefault(), "%.1f", it) }} seconds",
+                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+                        Slider(value = galleryPreferences.fastScrollHideDelayMs.toFloat(), onValueChange = {
+                            onSaveGalleryPreferences(galleryPreferences.copy(fastScrollHideDelayMs = it.roundToInt().coerceIn(500, 5000)))
+                        }, valueRange = 500f..5000f, steps = 8, enabled = !galleryPreferences.fastScrollAlwaysVisible)
+                    }
+                    "appearance" -> {
+                        SettingsSectionTitle("Color")
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("Lavender", "Blue", "Green", "Rose", "Amber").forEach { name ->
+                                FilterChip(selected = galleryPreferences.accentName == name,
+                                    onClick = { onSaveGalleryPreferences(galleryPreferences.copy(accentName = name)) }, label = { Text(name) })
+                            }
+                        }
+                        SettingsSectionTitle("Contrast")
+                        SettingsSwitchCard("AMOLED black", "Use a true black background on dark screens.", Icons.Default.Settings,
+                            galleryPreferences.amoledBlack) { onSaveGalleryPreferences(galleryPreferences.copy(amoledBlack = it)) }
+                        SettingsSectionTitle("Interface density")
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("COMPACT" to "Compact", "COMFORTABLE" to "Comfortable", "SPACIOUS" to "Spacious").forEach { (value, label) ->
+                                FilterChip(selected = galleryPreferences.density == value,
+                                    onClick = { onSaveGalleryPreferences(galleryPreferences.copy(density = value)) }, label = { Text(label) })
+                            }
+                        }
+                    }
+                    "player" -> {
+                        SettingsSectionTitle("Player info panel", "Choose which details appear over a video.")
+                        SettingsSwitchCard("File name", "Show the current video name.", Icons.Default.Label, playerPreferences.showPlayerFileName) {
+                            onSavePlayerPreferences(playerPreferences.copy(showPlayerFileName = it)) }
+                        SettingsSwitchCard("Source folder", "Show where the video is stored.", Icons.Default.Folder, playerPreferences.showPlayerSourceFolder) {
+                            onSavePlayerPreferences(playerPreferences.copy(showPlayerSourceFolder = it)) }
+                        SettingsSwitchCard("Assigned tags", "Show tags and allow editing from the player.", Icons.Default.Label, playerPreferences.showPlayerTags) {
+                            onSavePlayerPreferences(playerPreferences.copy(showPlayerTags = it)) }
+                        SettingsSwitchCard("Video details", "Show resolution, size, and duration.", Icons.Default.Tune, playerPreferences.showPlayerMetadata) {
+                            onSavePlayerPreferences(playerPreferences.copy(showPlayerMetadata = it)) }
+                        SettingsSwitchCard("Playback progress", "Show the timeline and timestamps.", Icons.Default.PlayArrow, playerPreferences.showPlayerProgress) {
+                            onSavePlayerPreferences(playerPreferences.copy(showPlayerProgress = it)) }
+                        SettingsSectionTitle("Player gestures")
+                        SettingsSwitchCard("Brightness swipe", "Adjust brightness on the left side.", Icons.Default.Tune, playerPreferences.brightnessSwipe) {
+                            onSavePlayerPreferences(playerPreferences.copy(brightnessSwipe = it)) }
+                        SettingsSwitchCard("Volume swipe", "Adjust volume on the right side.", Icons.Default.Tune, playerPreferences.volumeSwipe) {
+                            onSavePlayerPreferences(playerPreferences.copy(volumeSwipe = it)) }
+                        SettingsSwitchCard("Horizontal video swipe", "Switch to the previous or next video.", Icons.Default.PlayArrow, playerPreferences.horizontalSeek) {
+                            onSavePlayerPreferences(playerPreferences.copy(horizontalSeek = it)) }
+                        SettingsSwitchCard("Double-tap seeking", "Seek forward or backward by double-tapping.", Icons.Default.PlayArrow, playerPreferences.doubleTapSeek) {
+                            onSavePlayerPreferences(playerPreferences.copy(doubleTapSeek = it)) }
+                        Text("Seek interval", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 7.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf(5, 10, 20).forEach { seconds ->
+                                FilterChip(selected = playerPreferences.doubleTapSeconds == seconds,
+                                    onClick = { onSavePlayerPreferences(playerPreferences.copy(doubleTapSeconds = seconds)) }, label = { Text("${seconds}s") })
+                            }
+                        }
+                        OutlinedTextField(value = playerPreferences.doubleTapSeconds.toString(), onValueChange = { value ->
+                            value.toIntOrNull()?.coerceIn(1, 120)?.let { onSavePlayerPreferences(playerPreferences.copy(doubleTapSeconds = it)) }
+                        }, label = { Text("Custom seconds") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+                        SettingsSectionTitle("Volume warning", "Applies to regular playback and Shorts. Muted audio is ignored.")
+                        SettingsSwitchCard("Warn before playback", "Pause when audible media volume reaches the threshold.", Icons.Default.Speed,
+                            playerPreferences.volumeWarning) { onSavePlayerPreferences(playerPreferences.copy(volumeWarning = it)) }
+                        Text("Threshold · ${playerPreferences.volumeWarningThreshold}%", style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(top = 7.dp))
+                        Slider(value = playerPreferences.volumeWarningThreshold.toFloat(), onValueChange = {
+                            onSavePlayerPreferences(playerPreferences.copy(volumeWarningThreshold = it.roundToInt().coerceIn(1, 99)))
+                        }, valueRange = 1f..99f, steps = 97)
+                    }
+                    "shorts" -> {
+                        SettingsSectionTitle("Feed")
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf(15000L to "15 sec", 30000L to "30 sec", 60000L to "1 min", Long.MAX_VALUE to "Any").forEach { (duration, title) ->
+                                FilterChip(selected = shortsPreferences.maxDurationMs == duration,
+                                    onClick = { onSaveShortsPreferences(shortsPreferences.copy(maxDurationMs = duration)) }, label = { Text(title) })
+                            }
+                        }
+                        SettingsSectionTitle("Orientation")
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("VERTICAL" to "Vertical", "HORIZONTAL" to "Horizontal", "BOTH" to "Both").forEach { (value, title) ->
+                                FilterChip(selected = shortsPreferences.orientation == value,
+                                    onClick = { onSaveShortsPreferences(shortsPreferences.copy(orientation = value)) }, label = { Text(title) })
+                            }
+                        }
+                        SettingsSectionTitle("Resolution", "Selecting multiple levels includes videos meeting any selected level.")
+                        val active = resolutionFilterSet(shortsPreferences.resolutionFilters)
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf(ResolutionFilter.HD to "HD", ResolutionFilter.FULL_HD to "Full HD", ResolutionFilter.UHD to "UHD").forEach { (level, title) ->
+                                FilterChip(selected = level in active, onClick = {
+                                    val next = if (level in active) active - level else active + level
+                                    onSaveShortsPreferences(shortsPreferences.copy(resolutionFilters = next.joinToString("|") { it.name }))
+                                }, label = { Text(title) })
+                            }
+                        }
+                        if (active.isNotEmpty()) TextButton(onClick = { onSaveShortsPreferences(shortsPreferences.copy(resolutionFilters = "")) }) { Text("Clear resolution filters") }
+                        SettingsSectionTitle("Playback")
+                        SettingsSwitchCard("Exclude watched", "Hide watched videos in a new session.", Icons.Default.PlayArrow, shortsPreferences.excludeWatched) {
+                            onSaveShortsPreferences(shortsPreferences.copy(excludeWatched = it)) }
+                        SettingsSwitchCard("Shuffle", "Randomize the Shorts queue.", Icons.Default.Shuffle, shortsPreferences.shuffle) {
+                            onSaveShortsPreferences(shortsPreferences.copy(shuffle = it)) }
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("FIT" to "Fit", "STRETCH" to "Stretch").forEach { (value, title) ->
+                                FilterChip(selected = shortsPreferences.scaling == value,
+                                    onClick = { onSaveShortsPreferences(shortsPreferences.copy(scaling = value)) }, label = { Text(title) })
+                            }
+                        }
+                        OutlinedButton(onClick = onOpenShorts, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                            Text("Open Shorts folder and tag filters")
+                        }
+                    }
+                    "manage" -> {
+                        SettingsSectionTitle("Folder sources", "Add, remove, and configure scanned folders.")
+                        OutlinedButton(onClick = onManageSources, modifier = Modifier.fillMaxWidth()) {
+                            Text("Manage folders, shared storage, and autoplay")
+                        }
+                        SettingsSectionTitle("Organization")
+                        OutlinedButton(onClick = onManageTags, modifier = Modifier.fillMaxWidth()) { Text("Manage manual tags") }
+                        OutlinedButton(onClick = onManageHiddenVideos, modifier = Modifier.fillMaxWidth()) { Text("Hidden videos · $hiddenVideoCount") }
+                    }
+                    "tags" -> {
+                        SettingsSectionTitle("Tag management", "Manual and automatic tags are managed in the Tags tab.")
+                        OutlinedButton(onClick = onManageTags, modifier = Modifier.fillMaxWidth()) { Text("Manage manual tags") }
+                        SettingsSectionTitle("Backup and restore", "Backups include tag assignments and file fingerprints.")
+                        Text("Available videos are fingerprinted so restored tags can follow moved files.", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedButton(onClick = onExportTags, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Export tag backup") }
+                        OutlinedButton(onClick = onImportTags, modifier = Modifier.fillMaxWidth()) { Text("Restore tag backup") }
+                    }
+                    "duplicates" -> {
+                        SettingsSectionTitle("Duplicate cleanup", "Find exact matches, then review before removing files.")
+                        OutlinedButton(onClick = onFindDuplicates, enabled = !isFindingDuplicates, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (isFindingDuplicates) "Checking duplicates…" else "Review exact duplicates")
+                        }
+                        SettingsSectionTitle("Hidden videos")
+                        OutlinedButton(onClick = onManageHiddenVideos, modifier = Modifier.fillMaxWidth()) { Text("Manage hidden videos · $hiddenVideoCount") }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
+    )
 }
 
 @Composable
@@ -3093,6 +3351,7 @@ private fun ShortsFeed(
                 "BOTH" -> true
                 else -> video.width != null && video.height != null && video.height > video.width
             } }
+            .filter { video -> videoMatchesResolution(video, resolutionFilterSet(preferences.resolutionFilters)) }
             .toList()
     }
     val shortsQueue = remember(eligibleVideos, preferences.excludeWatched, preferences.shuffle, queueGeneration, includeWatchedForSession) {
@@ -3131,8 +3390,9 @@ private fun ShortsFeed(
             player.setMediaItem(MediaItem.fromUri(video.uri))
             player.prepare()
             player.seekTo(playbackPositions[video.uri.toString()] ?: 0L)
-            val warn = playerPreferences.volumeWarning && !volumeWarningShown &&
-                mediaVolumePercent(context) > playerPreferences.volumeWarningThreshold
+            val volume = mediaVolumePercent(context)
+            val warn = playerPreferences.volumeWarning && !volumeWarningShown && volume > 0 &&
+                volume >= playerPreferences.volumeWarningThreshold
             if (warn) {
                 volumeWarningShown = true
                 showVolumeWarning = true
@@ -3297,6 +3557,27 @@ private fun ShortsFeed(
                             onClick = { settingsDraft = settingsDraft.copy(orientation = value) }, label = { Text(label) })
                     }
                 }
+                Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Resolution", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    val activeResolutionFilters = resolutionFilterSet(settingsDraft.resolutionFilters)
+                    Text(if (activeResolutionFilters.isEmpty()) "Any" else "${activeResolutionFilters.size} selected",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                    if (activeResolutionFilters.isNotEmpty()) TextButton(onClick = { settingsDraft = settingsDraft.copy(resolutionFilters = "") }) {
+                        Text("Clear")
+                    }
+                }
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(ResolutionFilter.HD to "HD 720p+", ResolutionFilter.FULL_HD to "Full HD 1080p+",
+                        ResolutionFilter.UHD to "UHD 2160p+").forEach { (filter, label) ->
+                        val active = filter in resolutionFilterSet(settingsDraft.resolutionFilters)
+                        FilterChip(selected = active, onClick = {
+                            val next = resolutionFilterSet(settingsDraft.resolutionFilters).let { current ->
+                                if (active) current - filter else current + filter
+                            }
+                            settingsDraft = settingsDraft.copy(resolutionFilters = next.joinToString("|") { it.name })
+                        }, label = { Text(label) })
+                    }
+                }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Exclude watched on new sessions", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                     Switch(checked = settingsDraft.excludeWatched,
@@ -3359,7 +3640,7 @@ private fun ShortsFeed(
     if (showVolumeWarning) AlertDialog(
         onDismissRequest = { showVolumeWarning = false },
         title = { Text("Media volume is high") },
-        text = { Text("Your media volume is ${mediaVolumePercent(context)}%, above your ${playerPreferences.volumeWarningThreshold}% warning level. Playback is paused until you choose to continue.") },
+        text = { Text("Your media volume is ${mediaVolumePercent(context)}%, at or above your ${playerPreferences.volumeWarningThreshold}% warning level. Playback is paused until you choose to continue.") },
         confirmButton = { TextButton(onClick = { showVolumeWarning = false; player.play() }) { Text("Play anyway") } },
         dismissButton = { TextButton(onClick = { showVolumeWarning = false }) { Text("Keep paused") } }
     )

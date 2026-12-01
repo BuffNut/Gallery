@@ -65,7 +65,8 @@ data class ShortsPreferencesEntity(
     val orientation: String = "VERTICAL",
     val excludeWatched: Boolean = true,
     @ColumnInfo(defaultValue = "0") val shuffle: Boolean = false,
-    @ColumnInfo(defaultValue = "'FIT'") val scaling: String = "FIT"
+    @ColumnInfo(defaultValue = "'FIT'") val scaling: String = "FIT",
+    @ColumnInfo(defaultValue = "''") val resolutionFilters: String = ""
 )
 
 @Entity(tableName = "gallery_preferences")
@@ -77,6 +78,9 @@ data class GalleryPreferencesEntity(
     val automaticAudioTags: Boolean = true,
     val showGridFilename: Boolean = true,
     val showGridDuration: Boolean = true,
+    @ColumnInfo(defaultValue = "0") val showPreviewResolutionBadge: Boolean = false,
+    @ColumnInfo(defaultValue = "1500") val fastScrollHideDelayMs: Int = 1500,
+    @ColumnInfo(defaultValue = "0") val fastScrollAlwaysVisible: Boolean = false,
     @ColumnInfo(defaultValue = "1") val showGridInformation: Boolean = true,
     @ColumnInfo(defaultValue = "0") val showGridModifiedDate: Boolean = false,
     val showGridResolution: Boolean = false,
@@ -339,7 +343,7 @@ interface TagDao {
     entities = [FolderSourceEntity::class, FolderRuleEntity::class, VideoEntity::class, TagEntity::class, VideoTagCrossRef::class,
         PlaybackPositionEntity::class, ShortsWatchedEntity::class, FolderPlaybackSettingsEntity::class,
         PlayerPreferencesEntity::class, ShortsPreferencesEntity::class, ShortsFilterRuleEntity::class, GalleryPreferencesEntity::class],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -435,6 +439,14 @@ abstract class GalleryDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE gallery_preferences ADD COLUMN showGridModifiedDate INTEGER NOT NULL DEFAULT 0")
             }
         }
+        private val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE shorts_preferences ADD COLUMN resolutionFilters TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE gallery_preferences ADD COLUMN showPreviewResolutionBadge INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE gallery_preferences ADD COLUMN fastScrollHideDelayMs INTEGER NOT NULL DEFAULT 1500")
+                db.execSQL("ALTER TABLE gallery_preferences ADD COLUMN fastScrollAlwaysVisible INTEGER NOT NULL DEFAULT 0")
+            }
+        }
 
         @Volatile private var instance: GalleryDatabase? = null
 
@@ -443,7 +455,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                 context.applicationContext,
                 GalleryDatabase::class.java,
                 "gallery-library.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12).build().also { instance = it }
         }
     }
 }
