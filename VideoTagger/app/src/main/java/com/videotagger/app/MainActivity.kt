@@ -103,6 +103,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -2788,6 +2789,7 @@ private fun InAppVideoPlayer(
     var showPlayerTagPicker by remember { mutableStateOf(false) }
     var showPlaybackQueue by remember { mutableStateOf(false) }
     var showQueueEnded by remember { mutableStateOf(false) }
+    var playbackErrorMessage by remember { mutableStateOf<String?>(null) }
     val configuration = LocalConfiguration.current
     val portraitOrientation = configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
     var seekFeedback by remember { mutableStateOf("") }
@@ -2845,6 +2847,18 @@ private fun InAppVideoPlayer(
                             if (customQueueState.value) showQueueEnded = true
                         }
                     }
+                }
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                val failedVideo = queueState.value.getOrNull(currentIndex)
+                if (currentIndex < queueState.value.lastIndex) {
+                    failedVideo?.let { playbackErrorMessage = "Skipped unavailable video: ${it.name}" }
+                    loadVideo(currentIndex + 1)
+                } else {
+                    player.pause()
+                    controlsVisible = true
+                    playbackErrorMessage = failedVideo?.let { "Couldn't play ${it.name}. It may have been moved, deleted, or become unavailable." }
+                        ?: "This video is unavailable."
                 }
             }
         }
@@ -3131,6 +3145,12 @@ private fun InAppVideoPlayer(
         if (showQueueEnded) AlertDialog(onDismissRequest = { showQueueEnded = false },
             title = { Text("Queue ended") }, text = { Text("All queued videos have finished.") },
             confirmButton = { TextButton(onClick = { showQueueEnded = false; onClose() }) { Text("Done") } })
+        playbackErrorMessage?.let { message -> AlertDialog(
+            onDismissRequest = { playbackErrorMessage = null },
+            title = { Text("Playback issue") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { playbackErrorMessage = null }) { Text("OK") } }
+        ) }
         if (showPlayerSettings) AlertDialog(
             onDismissRequest = { showPlayerSettings = false },
             title = { Text("Player gestures") },
