@@ -1,0 +1,345 @@
+package com.videotagger.app.data
+
+import android.content.Context
+import androidx.room.ColumnInfo
+import androidx.room.Database
+import androidx.room.Dao
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.Transaction
+import androidx.room.Upsert
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.coroutines.flow.Flow
+
+@Entity(tableName = "folder_sources")
+data class FolderSourceEntity(
+    @PrimaryKey val uri: String,
+    val name: String
+)
+
+@Entity(tableName = "folder_rules", primaryKeys = ["sourceUri", "folderUri"], indices = [Index("sourceUri")])
+data class FolderRuleEntity(
+    val sourceUri: String,
+    val folderUri: String,
+    val included: Boolean
+)
+
+@Entity(tableName = "playback_positions")
+data class PlaybackPositionEntity(@PrimaryKey val videoUri: String, val positionMs: Long)
+
+@Entity(tableName = "shorts_watched")
+data class ShortsWatchedEntity(@PrimaryKey val videoUri: String, val watchedAt: Long)
+
+@Entity(tableName = "folder_playback_settings")
+data class FolderPlaybackSettingsEntity(@PrimaryKey val sourceUri: String, val autoplayMode: String = "NEXT")
+
+@Entity(tableName = "player_preferences")
+data class PlayerPreferencesEntity(
+    @PrimaryKey val id: Int = 1,
+    val brightnessSwipe: Boolean = false,
+    val volumeSwipe: Boolean = false,
+    val horizontalSeek: Boolean = true,
+    val doubleTapSeek: Boolean = true
+)
+
+@Entity(tableName = "shorts_preferences")
+data class ShortsPreferencesEntity(
+    @PrimaryKey val id: Int = 1,
+    val maxDurationMs: Long = 60000L,
+    val orientation: String = "VERTICAL",
+    val excludeWatched: Boolean = true
+)
+
+@Entity(tableName = "shorts_filter_rules", primaryKeys = ["targetType", "targetId"])
+data class ShortsFilterRuleEntity(val targetType: String, val targetId: String, val included: Boolean)
+
+@Entity(tableName = "videos", indices = [Index("sourceUri")])
+data class VideoEntity(
+    @PrimaryKey val uri: String,
+    val sourceUri: String,
+    val sourceName: String,
+    val name: String,
+    val modified: Long,
+    val size: Long,
+    val durationMs: Long? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val hasAudio: Boolean? = null,
+    val aspectRatio: Float? = null,
+    @ColumnInfo(defaultValue = "''") val automaticTags: String = "",
+    val parentUri: String? = null,
+    val contentHash: String? = null,
+    val available: Boolean = true
+)
+
+@Entity(tableName = "tags", indices = [Index(value = ["name"], unique = true)])
+data class TagEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @ColumnInfo(collate = ColumnInfo.NOCASE) val name: String
+)
+
+@Entity(
+    tableName = "video_tag_cross_ref",
+    primaryKeys = ["videoUri", "tagId"],
+    foreignKeys = [
+        ForeignKey(entity = VideoEntity::class, parentColumns = ["uri"], childColumns = ["videoUri"], onDelete = ForeignKey.CASCADE),
+        ForeignKey(entity = TagEntity::class, parentColumns = ["id"], childColumns = ["tagId"], onDelete = ForeignKey.CASCADE)
+    ],
+    indices = [Index("tagId")]
+)
+data class VideoTagCrossRef(
+    val videoUri: String,
+    val tagId: Long
+)
+
+@Dao
+interface FolderSourceDao {
+    @Query("SELECT * FROM folder_sources ORDER BY name COLLATE NOCASE")
+    fun observeAll(): Flow<List<FolderSourceEntity>>
+
+    @Query("SELECT * FROM folder_sources ORDER BY name COLLATE NOCASE")
+    suspend fun getAll(): List<FolderSourceEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(source: FolderSourceEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(sources: List<FolderSourceEntity>)
+
+    @Query("DELETE FROM folder_sources WHERE uri = :uri")
+    suspend fun delete(uri: String)
+}
+
+@Dao
+interface FolderRuleDao {
+    @Query("SELECT * FROM folder_rules")
+    suspend fun getAll(): List<FolderRuleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(rule: FolderRuleEntity)
+
+    @Query("DELETE FROM folder_rules WHERE sourceUri = :sourceUri AND folderUri = :folderUri")
+    suspend fun delete(sourceUri: String, folderUri: String)
+
+    @Query("DELETE FROM folder_rules WHERE sourceUri = :sourceUri")
+    suspend fun deleteForSource(sourceUri: String)
+}
+
+@Dao
+interface PlaybackPositionDao {
+    @Query("SELECT * FROM playback_positions")
+    fun observeAll(): Flow<List<PlaybackPositionEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(position: PlaybackPositionEntity)
+
+    @Query("SELECT * FROM playback_positions WHERE videoUri = :videoUri LIMIT 1")
+    suspend fun get(videoUri: String): PlaybackPositionEntity?
+
+    @Query("DELETE FROM playback_positions WHERE videoUri = :videoUri")
+    suspend fun delete(videoUri: String)
+}
+
+@Dao
+interface ShortsDao {
+    @Query("SELECT * FROM shorts_watched")
+    fun observeWatched(): Flow<List<ShortsWatchedEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun markWatched(item: ShortsWatchedEntity)
+
+    @Query("SELECT * FROM shorts_watched WHERE videoUri = :videoUri LIMIT 1")
+    suspend fun getWatched(videoUri: String): ShortsWatchedEntity?
+
+    @Query("DELETE FROM shorts_watched")
+    suspend fun resetWatched()
+
+    @Query("DELETE FROM shorts_watched WHERE videoUri = :videoUri")
+    suspend fun deleteWatched(videoUri: String)
+
+    @Query("SELECT * FROM shorts_preferences WHERE id = 1")
+    fun observePreferences(): Flow<ShortsPreferencesEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun savePreferences(preferences: ShortsPreferencesEntity)
+
+    @Query("SELECT * FROM shorts_filter_rules")
+    fun observeRules(): Flow<List<ShortsFilterRuleEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveRule(rule: ShortsFilterRuleEntity)
+
+    @Query("DELETE FROM shorts_filter_rules WHERE targetType = :type AND targetId = :id")
+    suspend fun clearRule(type: String, id: String)
+}
+
+@Dao
+interface PlayerPreferencesDao {
+    @Query("SELECT * FROM player_preferences WHERE id = 1")
+    fun observe(): Flow<PlayerPreferencesEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun save(preferences: PlayerPreferencesEntity)
+}
+
+@Dao
+interface FolderPlaybackSettingsDao {
+    @Query("SELECT * FROM folder_playback_settings")
+    fun observeAll(): Flow<List<FolderPlaybackSettingsEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun save(settings: FolderPlaybackSettingsEntity)
+
+    @Query("DELETE FROM folder_playback_settings WHERE sourceUri = :sourceUri")
+    suspend fun delete(sourceUri: String)
+}
+
+@Dao
+interface VideoDao {
+    @Query("SELECT * FROM videos")
+    suspend fun getAll(): List<VideoEntity>
+
+    @Query("SELECT * FROM videos WHERE uri = :uri LIMIT 1")
+    suspend fun getByUri(uri: String): VideoEntity?
+
+    @Query("DELETE FROM videos WHERE uri = :uri")
+    suspend fun deleteByUri(uri: String)
+
+    @Query("UPDATE videos SET contentHash = :contentHash WHERE uri = :uri")
+    suspend fun updateContentHash(uri: String, contentHash: String?)
+
+    @Query("SELECT * FROM videos WHERE available = 1 ORDER BY name COLLATE NOCASE")
+    fun observeAvailable(): Flow<List<VideoEntity>>
+
+    @Upsert
+    suspend fun upsertAll(videos: List<VideoEntity>)
+
+    @Query("UPDATE videos SET available = 0")
+    suspend fun markAllUnavailable()
+
+    @Query("UPDATE videos SET available = 0 WHERE sourceUri = :sourceUri")
+    suspend fun markSourceUnavailable(sourceUri: String)
+
+    @Query("UPDATE videos SET available = 1 WHERE uri IN (:uris)")
+    suspend fun markAvailable(uris: List<String>)
+
+    @Transaction
+    suspend fun reconcileScan(videos: List<VideoEntity>, scannedUris: List<String>) {
+        markAllUnavailable()
+        if (videos.isNotEmpty()) upsertAll(videos.map { it.copy(available = true) })
+        scannedUris.chunked(500).forEach { batch -> if (batch.isNotEmpty()) markAvailable(batch) }
+    }
+}
+
+@Dao
+interface TagDao {
+    @Query("SELECT * FROM tags ORDER BY name COLLATE NOCASE")
+    fun observeAll(): Flow<List<TagEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(tag: TagEntity): Long
+
+    @Query("UPDATE tags SET name = :name WHERE id = :id")
+    suspend fun rename(id: Long, name: String): Int
+
+    @Query("DELETE FROM tags WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("SELECT * FROM video_tag_cross_ref")
+    fun observeAssignments(): Flow<List<VideoTagCrossRef>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAssignments(assignments: List<VideoTagCrossRef>)
+
+    @Query("DELETE FROM video_tag_cross_ref WHERE videoUri = :videoUri AND tagId IN (:tagIds)")
+    suspend fun removeAssignments(videoUri: String, tagIds: List<Long>)
+
+    @Query("SELECT tagId FROM video_tag_cross_ref WHERE videoUri = :videoUri")
+    suspend fun getAssignedTagIds(videoUri: String): List<Long>
+
+    @Query("DELETE FROM video_tag_cross_ref WHERE videoUri = :videoUri")
+    suspend fun deleteAssignmentsForVideo(videoUri: String)
+
+    @Transaction
+    suspend fun editAssignments(videoUris: List<String>, tagIds: List<Long>, add: Boolean) {
+        if (add) {
+            insertAssignments(videoUris.flatMap { videoUri -> tagIds.map { tagId -> VideoTagCrossRef(videoUri, tagId) } })
+        } else if (tagIds.isNotEmpty()) {
+            videoUris.forEach { removeAssignments(it, tagIds) }
+        }
+    }
+}
+
+@Database(
+    entities = [FolderSourceEntity::class, FolderRuleEntity::class, VideoEntity::class, TagEntity::class, VideoTagCrossRef::class,
+        PlaybackPositionEntity::class, ShortsWatchedEntity::class, FolderPlaybackSettingsEntity::class,
+        PlayerPreferencesEntity::class, ShortsPreferencesEntity::class, ShortsFilterRuleEntity::class],
+    version = 5,
+    exportSchema = false
+)
+abstract class GalleryDatabase : RoomDatabase() {
+    abstract fun folderSourceDao(): FolderSourceDao
+    abstract fun folderRuleDao(): FolderRuleDao
+    abstract fun playbackPositionDao(): PlaybackPositionDao
+    abstract fun shortsDao(): ShortsDao
+    abstract fun playerPreferencesDao(): PlayerPreferencesDao
+    abstract fun folderPlaybackSettingsDao(): FolderPlaybackSettingsDao
+    abstract fun videoDao(): VideoDao
+    abstract fun tagDao(): TagDao
+
+    companion object {
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE videos ADD COLUMN durationMs INTEGER")
+                db.execSQL("ALTER TABLE videos ADD COLUMN width INTEGER")
+                db.execSQL("ALTER TABLE videos ADD COLUMN height INTEGER")
+                db.execSQL("ALTER TABLE videos ADD COLUMN hasAudio INTEGER")
+            }
+        }
+
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE videos ADD COLUMN aspectRatio REAL")
+                db.execSQL("ALTER TABLE videos ADD COLUMN automaticTags TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE TABLE IF NOT EXISTS folder_rules (sourceUri TEXT NOT NULL, folderUri TEXT NOT NULL, included INTEGER NOT NULL, PRIMARY KEY(sourceUri, folderUri))")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_folder_rules_sourceUri ON folder_rules(sourceUri)")
+            }
+        }
+
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS playback_positions (videoUri TEXT NOT NULL, positionMs INTEGER NOT NULL, PRIMARY KEY(videoUri))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS shorts_watched (videoUri TEXT NOT NULL, watchedAt INTEGER NOT NULL, PRIMARY KEY(videoUri))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS folder_playback_settings (sourceUri TEXT NOT NULL, autoplayMode TEXT NOT NULL, PRIMARY KEY(sourceUri))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS player_preferences (id INTEGER NOT NULL, brightnessSwipe INTEGER NOT NULL, volumeSwipe INTEGER NOT NULL, horizontalSeek INTEGER NOT NULL, doubleTapSeek INTEGER NOT NULL, PRIMARY KEY(id))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS shorts_preferences (id INTEGER NOT NULL, maxDurationMs INTEGER NOT NULL, orientation TEXT NOT NULL, excludeWatched INTEGER NOT NULL, PRIMARY KEY(id))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS shorts_filter_rules (targetType TEXT NOT NULL, targetId TEXT NOT NULL, included INTEGER NOT NULL, PRIMARY KEY(targetType, targetId))")
+            }
+        }
+
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE videos ADD COLUMN parentUri TEXT")
+                db.execSQL("ALTER TABLE videos ADD COLUMN contentHash TEXT")
+            }
+        }
+
+        @Volatile private var instance: GalleryDatabase? = null
+
+        fun get(context: Context): GalleryDatabase = instance ?: synchronized(this) {
+            instance ?: Room.databaseBuilder(
+                context.applicationContext,
+                GalleryDatabase::class.java,
+                "gallery-library.db"
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { instance = it }
+        }
+    }
+}

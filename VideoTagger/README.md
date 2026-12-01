@@ -1,23 +1,37 @@
-# VideoTagger
+# Gallery Android app
 
-A small Android prototype for browsing local video folders. This is an early scaffold, not the complete feature set previously discussed. Current prototype version: 0.2.0.
+This Android app is an offline video library built with Kotlin, Jetpack Compose, DocumentFile, and Media3. Minimum Android version is API 26; the project uses Java 17 and compiles against SDK 35.
 
-## Build with GitHub Actions
+## Current functionality
 
-The included workflow at `.github/workflows/build.yml` builds a debug APK on every push and on manual workflow dispatch. After a successful run, download the `VideoTagger-debug` artifact from the Actions run page and extract `app-debug.apk`.
+- Add and persist multiple folders selected with Android's Storage Access Framework.
+- Include or exclude individual subfolders in each source, with an automatic rescan after changes.
+- Recursively scan folders away from the UI thread and show scan progress.
+- Reuse cached metadata for unchanged files and deduplicate overlapping folder sources.
+- Filter the library by source and search filenames.
+- Switch between grid and list layouts.
+- Adjust the minimum grid tile size.
+- Sort by filename, modified date, file size, duration, or resolution.
+- Load video thumbnails asynchronously and cache them in memory.
+- Play videos in the integrated full-screen Media3 player. Next and previous follow the current displayed order.
+- Persist folder sources, scanned video records, tags, and video/tag relationships in Room.
+- Create, rename, and delete manual tags; assign or remove tags from selected videos in batches.
+- Filter videos by selected tags with ANY (OR) or ALL (AND) matching.
+- Edit tags on an individual video directly from its card or row.
+- Cache duration, dimensions, and audio presence, with orientation/audio/resolution filters and metadata sorting.
+- Store aspect ratio and display generated technical tags separately from custom manual tags.
+- Fall back to an extracted video frame when the folder provider has no thumbnail.
+- Browse a vertical Shorts feed with saved duration, orientation, folder, and tag filters.
+- Persist Shorts watched state, with a reset action and a prompt when unseen videos run out.
+- Save playback positions, set playback speed and repeat, lock controls, and configure seek/brightness/volume gestures.
+- Configure each source to play the next video, repeat the current video, or stop at the end.
+- Rename, move, or delete selected files through the folder provider, with confirmation before deletion.
+- Find exact duplicates by cached SHA-256 fingerprints and review matching groups without automatic deletion.
+- Navigate Folders, Library, and Tags from the bottom bar; open Shorts and Settings from the toolbar.
+- Browse folders first, then switch to a compact three-column thumbnail grid or list with a consistent dark Material 3 theme.
 
-## Current prototype functionality
+Subtitle selection remains planned work. File operations depend on the capabilities of each Android folder provider.
 
-- Select a folder using Android's system folder picker.
-- Recursively scan that folder and its subfolders for common video formats.
-- Display detected videos in a simple list.
-- Play videos inside the app in a full-screen Media3 player.
-- Tap the video to show or hide controls.
-- Previous/next controls and automatic next-video playback follow the displayed alphabetical library order.
-- Seek bar, elapsed/total time, and in-session playback-position memory.
+## Build
 
-## Not yet implemented
-
-Manual tag assignment, metadata filters, Shorts feed and watched-state database, grid/list modes, sorting controls, per-folder playback behavior, advanced player settings (speed, loop, configurable gestures and persistent playback position), file operations, duplicate detection, and the complete settings interface remain future work.
-
-Minimum Android version: Android 8.0 (API 26). Compile SDK: 35. JDK: 17. Gradle: 8.9.
+Run `gradle assembleDebug` from this directory. The repository workflow runs the same command and uploads `app/build/outputs/apk/debug/app-debug.apk` as the `VideoTagger-debug` artifact.
