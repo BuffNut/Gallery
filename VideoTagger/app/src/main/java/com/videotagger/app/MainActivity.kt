@@ -1,6 +1,10 @@
 package com.videotagger.app
 
 import android.content.Intent
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -70,6 +74,9 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Sort
@@ -177,7 +184,7 @@ private data class VideoMetadata(
 )
 private data class TrackMetadata(val videoCodec: String?, val audioCodec: String?, val frameRate: Float?, val audioBitrate: Int?)
 private data class DuplicateGroup(val size: Long, val videos: List<VideoEntry>)
-private enum class LibraryTab { FOLDERS, SHORTS, TAGS, QUEUE }
+private enum class LibraryTab { FOLDERS, SHORTS, TAGS, QUEUE, BROWSER }
 private enum class OrientationFilter { ANY, PORTRAIT, LANDSCAPE, SQUARE }
 private enum class AudioFilter { ANY, WITH_AUDIO, WITHOUT_AUDIO }
 private enum class ResolutionFilter(val minHeight: Int) { ANY(0), HD(720), FULL_HD(1080), UHD(2160) }
@@ -1722,6 +1729,7 @@ private fun LibraryScreen(
                         LibraryTab.SHORTS -> "Shorts"
                         LibraryTab.TAGS -> "Tags"
                         LibraryTab.QUEUE -> "Queue"
+                        LibraryTab.BROWSER -> "Browser"
                     },
                     style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
@@ -1731,6 +1739,7 @@ private fun LibraryScreen(
                         LibraryTab.SHORTS -> "Swipe to browse"
                         LibraryTab.TAGS -> "Organize your videos"
                         LibraryTab.QUEUE -> "${pendingQueue.size} videos · Manual order"
+                        LibraryTab.BROWSER -> "Browse the web"
                     },
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis
@@ -1862,6 +1871,8 @@ private fun LibraryScreen(
                     }
                 }
             }
+        } else if (currentTab == LibraryTab.BROWSER) {
+            BrowserScreen(Modifier.weight(1f).fillMaxWidth())
         } else if (currentTab == LibraryTab.SHORTS) {
             ShortsFeed(
                 sources = sources, videos = videos, tags = tags,
@@ -2158,6 +2169,9 @@ private fun LibraryScreen(
             NavigationBarItem(selected = currentTab == LibraryTab.QUEUE,
                 onClick = { currentTab = LibraryTab.QUEUE; selectionMode = false },
                 icon = { Icon(Icons.Default.QueueMusic, contentDescription = null) }, label = { Text("Queue") })
+            NavigationBarItem(selected = currentTab == LibraryTab.BROWSER,
+                onClick = { currentTab = LibraryTab.BROWSER; selectionMode = false },
+                icon = { Icon(Icons.Default.Public, contentDescription = null) }, label = { Text("Browser") })
         }
       }
       if (currentTab == LibraryTab.FOLDERS && folderContentsOpen && displayedVideos.isNotEmpty() && !selectionMode) {
@@ -3804,6 +3818,92 @@ private fun PlayerInfoChip(label: String) {
         Text(label, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), maxLines = 1,
             style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.92f))
     }
+}
+
+@Composable
+private fun BrowserScreen(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val preferences = remember { context.getSharedPreferences("gallery_browser", android.content.Context.MODE_PRIVATE) }
+    var address by remember { mutableStateOf(preferences.getString("last_url", "https://www.google.com") ?: "https://www.google.com") }
+    var addressDraft by remember { mutableStateOf(address) }
+    var progress by remember { mutableIntStateOf(0) }
+    var canGoBack by remember { mutableStateOf(false) }
+    var canGoForward by remember { mutableStateOf(false) }
+    var showBrowserSettings by remember { mutableStateOf(false) }
+    var showDownloads by remember { mutableStateOf(false) }
+    var javaScriptEnabled by remember { mutableStateOf(preferences.getBoolean("javascript", true)) }
+    var webView by remember { mutableStateOf<WebView?>(null) }
+    fun navigate(value: String) {
+        val target = value.trim().let { input ->
+            if (input.startsWith("https://") || input.startsWith("http://")) input
+            else if (input.contains('.') && !input.contains(' ')) "https://$input"
+            else "https://www.google.com/search?q=${Uri.encode(input)}"
+        }
+        address = target
+        addressDraft = target
+        preferences.edit().putString("last_url", target).apply()
+        webView?.loadUrl(target)
+    }
+    BackHandler(enabled = canGoBack) { webView?.goBack() }
+    Column(modifier.background(MaterialTheme.colorScheme.background)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { webView?.goBack() }, enabled = canGoBack) { Icon(Icons.Default.ChevronLeft, "Back") }
+            IconButton(onClick = { webView?.goForward() }, enabled = canGoForward) { Icon(Icons.Default.ChevronRight, "Forward") }
+            OutlinedTextField(value = addressDraft, onValueChange = { addressDraft = it }, singleLine = true,
+                modifier = Modifier.weight(1f), placeholder = { Text("Search or enter address") },
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Go),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { navigate(addressDraft) }))
+            IconButton(onClick = { if (webView?.url == null) navigate(addressDraft) else webView?.reload() }) { Icon(Icons.Default.Refresh, "Reload") }
+            Box {
+                var menu by remember { mutableStateOf(false) }
+                IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Browser menu") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Home") }, onClick = { menu = false; navigate("https://www.google.com") })
+                    DropdownMenuItem(text = { Text("Downloads") }, onClick = { menu = false; showDownloads = true })
+                    DropdownMenuItem(text = { Text("Browser settings") }, onClick = { menu = false; showBrowserSettings = true })
+                }
+            }
+        }
+        if (progress in 1..99) LinearProgressIndicator(progress = { progress / 100f }, Modifier.fillMaxWidth())
+        AndroidView(Modifier.weight(1f).fillMaxWidth(), factory = { viewContext ->
+            WebView(viewContext).apply {
+                settings.javaScriptEnabled = javaScriptEnabled
+                settings.domStorageEnabled = true
+                settings.mediaPlaybackRequiresUserGesture = false
+                CookieManager.getInstance().setAcceptCookie(true)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                webViewClient = object : WebViewClient() {
+                    override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                        url?.let { address = it; addressDraft = it }
+                        canGoBack = view.canGoBack(); canGoForward = view.canGoForward()
+                    }
+                    override fun onPageFinished(view: WebView, url: String?) {
+                        url?.let { address = it; addressDraft = it; preferences.edit().putString("last_url", it).apply() }
+                        canGoBack = view.canGoBack(); canGoForward = view.canGoForward()
+                    }
+                }
+                webChromeClient = object : WebChromeClient() {
+                    override fun onProgressChanged(view: WebView, newProgress: Int) { progress = newProgress }
+                }
+                webView = this
+                loadUrl(address)
+            }
+        }, update = { view ->
+            webView = view
+            if (view.settings.javaScriptEnabled != javaScriptEnabled) view.settings.javaScriptEnabled = javaScriptEnabled
+        }, onRelease = { it.stopLoading(); webView = null })
+    }
+    if (showBrowserSettings) AlertDialog(onDismissRequest = { showBrowserSettings = false },
+        title = { Text("Browser settings") },
+        text = { PreferenceSwitch("JavaScript", javaScriptEnabled) {
+            javaScriptEnabled = it
+            preferences.edit().putBoolean("javascript", it).apply()
+            webView?.settings?.javaScriptEnabled = it
+        } },
+        confirmButton = { TextButton(onClick = { showBrowserSettings = false }) { Text("Done") } })
+    if (showDownloads) AlertDialog(onDismissRequest = { showDownloads = false }, title = { Text("Downloads") },
+        text = { Text("Browser downloads will appear here when downloading is available.") },
+        confirmButton = { TextButton(onClick = { showDownloads = false }) { Text("Done") } })
 }
 
 @Composable
