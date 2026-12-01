@@ -5,6 +5,8 @@ import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.app.DownloadManager
+import android.widget.Toast
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -3886,6 +3888,28 @@ private fun BrowserScreen(modifier: Modifier = Modifier) {
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                 webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
+                        val action = request.url
+                        if (action.scheme != "galleryapp") return false
+                        if (!request.hasGesture || action.host != "download") return true
+                        val media = Uri.parse(action.getQueryParameter("url") ?: return true)
+                        if (media.scheme !in setOf("http", "https") || media.path?.substringAfterLast('.')?.lowercase() !in setOf("mp4", "webm")) {
+                            Toast.makeText(context, "Only direct MP4 and WebM files can be downloaded currently.", Toast.LENGTH_LONG).show()
+                            return true
+                        }
+                        val filename = (media.lastPathSegment ?: "video.mp4").replace(Regex("[^A-Za-z0-9._-]"), "_")
+                        val requestDownload = DownloadManager.Request(media).setTitle(filename)
+                            .setDescription("Gallery browser download")
+                            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                            .setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "GalleryDownloads/$filename")
+                        CookieManager.getInstance().getCookie(media.toString())?.let { requestDownload.addRequestHeader("Cookie", it) }
+                        requestDownload.addRequestHeader("User-Agent", view.settings.userAgentString)
+                        requestDownload.addRequestHeader("Referer", view.url ?: address)
+                        runCatching { (context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(requestDownload) }
+                            .onSuccess { Toast.makeText(context, "Download started: $filename", Toast.LENGTH_SHORT).show() }
+                            .onFailure { Toast.makeText(context, "Could not start download: ${it.message}", Toast.LENGTH_LONG).show() }
+                        return true
+                    }
                     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                         url?.let { address = it; addressDraft = it }
                         canGoBack = view.canGoBack(); canGoForward = view.canGoForward()
@@ -3938,7 +3962,7 @@ private val VIDEO_DETECTION_SCRIPT = """(function(){
     var root=document.createElement('span');root.style.cssText='position:absolute;right:10px;bottom:10px;z-index:2147483647;';
     var shadow=root.attachShadow({mode:'closed'});var b=document.createElement('button');
     b.textContent='↓ Download';b.style.cssText='background:#c5caff;color:#171923;border:0;border-radius:22px;padding:10px 14px;font:600 14px sans-serif;box-shadow:0 2px 8px #0008;';
-    b.onclick=function(e){e.preventDefault();e.stopPropagation();b.textContent='Not available yet';b.disabled=true;};
+    b.onclick=function(e){e.preventDefault();e.stopPropagation();b.textContent='Downloading…';location.href='galleryapp://download?url='+encodeURIComponent(src);};
     shadow.appendChild(b);host.appendChild(root);v.dataset.galleryButton='1';
   }); }
   scan();if(!window.__galleryVideoObserver){window.__galleryVideoObserver=new MutationObserver(scan);window.__galleryVideoObserver.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});}
