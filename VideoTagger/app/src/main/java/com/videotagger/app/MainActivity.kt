@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.DocumentsContract
 import android.util.LruCache
+import java.security.MessageDigest
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -68,6 +69,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import androidx.room.withTransaction
 import com.videotagger.app.data.FolderSourceEntity
 import com.videotagger.app.data.FolderPlaybackSettingsEntity
 import com.videotagger.app.data.GalleryDatabase
@@ -105,13 +107,17 @@ private data class VideoEntry(
     val height: Int? = null,
     val hasAudio: Boolean? = null,
     val aspectRatio: Float? = null,
-    val automaticTags: Set<String> = emptySet()
+    val automaticTags: Set<String> = emptySet(),
+    val parentUri: Uri? = null,
+    val contentHash: String? = null
 )
 
 private data class VideoMetadata(
     val durationMs: Long?, val width: Int?, val height: Int?, val hasAudio: Boolean?,
     val aspectRatio: Float?, val automaticTags: Set<String>
 )
+private data class DuplicateGroup(val size: Long, val videos: List<VideoEntry>)
+private enum class LibraryTab { LIBRARY, TAGS, SHORTS, SETTINGS }
 private enum class OrientationFilter { ANY, PORTRAIT, LANDSCAPE, SQUARE }
 private enum class AudioFilter { ANY, WITH_AUDIO, WITHOUT_AUDIO }
 private enum class ResolutionFilter(val minHeight: Int) { ANY(0), HD(720), FULL_HD(1080), UHD(2160) }
@@ -141,6 +147,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var database: GalleryDatabase
     private var sources by mutableStateOf<List<FolderSource>>(emptyList())
     private var videoItems by mutableStateOf<List<VideoEntry>>(emptyList())
+    private var duplicateGroups by mutableStateOf<List<DuplicateGroup>>(emptyList())
+    private var isFindingDuplicates by mutableStateOf(false)
+    private var operationNotice by mutableStateOf<String?>(null)
     private var tags by mutableStateOf<List<TagEntity>>(emptyList())
     private var playbackPositions by mutableStateOf<Map<String, Long>>(emptyMap())
     private var shortsPreferences by mutableStateOf(ShortsPreferencesEntity())
@@ -228,6 +237,16 @@ class MainActivity : ComponentActivity() {
                             onDeleteTag = ::deleteTag,
                             onEditTags = ::editTags,
                             onOpenShorts = { showingShorts = true },
+                            duplicateGroups = duplicateGroups,
+                            isFindingDuplicates = isFindingDuplicates,
+                            operationNotice = operationNotice,
+                            onClearOperationNotice = { operationNotice = null },
+                            onRenameVideo = ::renameVideo,
+                            onMoveVideos = ::moveVideos,
+                            onDeleteVideos = ::deleteVideos,
+                            onFindDuplicates = ::findDuplicates,
+                            playerPreferences = playerPreferences,
+                            onSavePlayerPreferences = ::savePlayerPreferences,
                             onPlay = { queue, index -> playingQueue = queue; playingIndex = index }
                         )
                     }
@@ -282,7 +301,8 @@ class MainActivity : ComponentActivity() {
                 videoRows.map { row ->
                     VideoEntry(row.name, Uri.parse(row.uri), Uri.parse(row.sourceUri), row.sourceName,
                         row.modified, row.size, tagMap[row.uri].orEmpty(), row.durationMs, row.width, row.height,
-                        row.hasAudio, row.aspectRatio, row.automaticTags.split('|').filter { it.isNotBlank() }.toSet())
+                        row.hasAudio, row.aspectRatio, row.automaticTags.split('|').filter { it.isNotBlank() }.toSet(),
+                        row.parentUri?.let(Uri::parse), row.contentHash)
                 }
             }.collect { videoItems = it }
         }
@@ -426,6 +446,162 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun renameVideo(video: VideoEntry, requestedName: String) {
+        lifecycleScope.launch {
+            runCatching {
+                val newUri = withContext(Dispatchers.IO) {
+                    DocumentsContract.renameDocument(contentResolver, video.uri, requestedName)
+                        ?: error("The folder provider declined the rename.")
+                }
+                val actualName = DocumentFile.fromSingleUri(this@MainActivity, newUri)?.name ?: requestedName
+                withContext(Dispatchers.IO) {
+                    updateVideoReference(video, newUri, actualName, video.parentUri, null)
+                }
+                operationNotice = "Renamed to $actualName."
+                scanVideos()
+            }.onFailure { operationNotice = "Couldn't rename this video: ${it.message ?: "provider error"}" }
+        }
+    }
+
+    private fun moveVideos(videoUris: Set<String>, destination: FolderSource) {
+        lifecycleScope.launch {
+            var moved = 0
+            var failed = 0
+            withContext(Dispatchers.IO) {
+                val targetParent = runCatching {
+                    DocumentsContract.buildDocumentUriUsingTree(
+                        destination.uri, DocumentsContract.getTreeDocumentId(destination.uri)
+                    )
+                }.getOrNull()
+                videoUris.forEach { key ->
+                    val video = videoItems.firstOrNull { it.uri.toString() == key }
+                    val sourceParent = video?.parentUri
+                    if (video == null || sourceParent == null || targetParent == null ||
+                        video.uri.authority != targetParent.authority) {
+                        failed++
+                    } else {
+                        val newUri = runCatching {
+                            DocumentsContract.moveDocument(contentResolver, video.uri, sourceParent, targetParent)
+                        }.getOrNull()
+                        if (newUri == null) failed++
+                        else {
+                            runCatching { updateVideoReference(video, newUri, video.name, targetParent, destination) }
+                                .onSuccess { moved++ }.onFailure { failed++ }
+                        }
+                    }
+                }
+            }
+            operationNotice = if (failed == 0) "Moved $moved video${if (moved == 1) "" else "s"}."
+                else "Moved $moved; $failed couldn't be moved by the selected folder provider."
+            scanVideos()
+        }
+    }
+
+    private suspend fun updateVideoReference(
+        video: VideoEntry,
+        newUri: Uri,
+        newName: String,
+        newParentUri: Uri?,
+        destination: FolderSource?
+    ) {
+        val oldUri = video.uri.toString()
+        val old = database.videoDao().getByUri(oldUri) ?: return
+        val newRow = old.copy(
+            uri = newUri.toString(),
+            sourceUri = destination?.uri?.toString() ?: old.sourceUri,
+            sourceName = destination?.name ?: old.sourceName,
+            name = newName,
+            parentUri = newParentUri?.toString(),
+            available = true
+        )
+        database.withTransaction {
+            if (oldUri != newUri.toString()) {
+                val assignedTags = database.tagDao().getAssignedTagIds(oldUri)
+                val position = database.playbackPositionDao().get(oldUri)
+                val watched = database.shortsDao().getWatched(oldUri)
+                database.videoDao().upsertAll(listOf(newRow))
+                database.tagDao().deleteAssignmentsForVideo(oldUri)
+                if (assignedTags.isNotEmpty()) database.tagDao().insertAssignments(
+                    assignedTags.map { com.videotagger.app.data.VideoTagCrossRef(newUri.toString(), it) }
+                )
+                position?.let { database.playbackPositionDao().upsert(it.copy(videoUri = newUri.toString())) }
+                watched?.let { database.shortsDao().markWatched(it.copy(videoUri = newUri.toString())) }
+                database.playbackPositionDao().delete(oldUri)
+                database.shortsDao().deleteWatched(oldUri)
+                database.videoDao().deleteByUri(oldUri)
+            } else database.videoDao().upsertAll(listOf(newRow))
+        }
+    }
+
+    private fun deleteVideos(videoUris: Set<String>) {
+        lifecycleScope.launch {
+            var deleted = 0
+            var failed = 0
+            withContext(Dispatchers.IO) {
+                videoUris.forEach { key ->
+                    val uri = Uri.parse(key)
+                    val result = runCatching {
+                        if (Build.VERSION.SDK_INT >= 37) {
+                            val trashMethod = DocumentsContract::class.java.getMethod(
+                                "trashDocument", android.content.ContentResolver::class.java, Uri::class.java
+                            )
+                            (trashMethod.invoke(null, contentResolver, uri) as? Uri) != null
+                        } else false
+                    }.getOrDefault(false)
+                    val success = result || runCatching { DocumentsContract.deleteDocument(contentResolver, uri) }.getOrDefault(false)
+                    if (success) deleted++ else failed++
+                }
+            }
+            operationNotice = if (failed == 0) "Deleted $deleted video${if (deleted == 1) "" else "s"}."
+                else "Deleted $deleted; $failed couldn't be deleted by the selected folder provider."
+            scanVideos()
+        }
+    }
+
+    private fun findDuplicates() {
+        if (isFindingDuplicates) return
+        lifecycleScope.launch {
+            isFindingDuplicates = true
+            operationNotice = null
+            try {
+                val candidates = videoItems.groupBy { it.size }.values.filter { it.size > 1 }.flatten()
+                val fingerprints = withContext(Dispatchers.IO) {
+                    candidates.mapNotNull { video ->
+                        coroutineContext.ensureActive()
+                        val hash = video.contentHash ?: hashVideo(video.uri) ?: return@mapNotNull null
+                        if (video.contentHash == null) database.videoDao().updateContentHash(video.uri.toString(), hash)
+                        hash to video
+                    }
+                }
+                duplicateGroups = fingerprints.groupBy { it.first }.values.filter { it.size > 1 }
+                    .map { matches -> DuplicateGroup(matches.first().second.size, matches.map { it.second }) }
+                    .sortedByDescending { it.size }
+                operationNotice = if (duplicateGroups.isEmpty()) "No exact file duplicates were found."
+                    else "Found ${duplicateGroups.size} duplicate group${if (duplicateGroups.size == 1) "" else "s"}. Review them before taking any action."
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                operationNotice = "Couldn't finish duplicate detection. Check folder access and try again."
+            } finally {
+                isFindingDuplicates = false
+            }
+        }
+    }
+
+    private fun hashVideo(uri: Uri): String? = try {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val input = contentResolver.openInputStream(uri) ?: return null
+        input.use {
+            val buffer = ByteArray(128 * 1024)
+            while (true) {
+                val count = it.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        digest.digest().joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
+    } catch (_: Exception) { null }
+
     private fun editTags(videoUris: Set<String>, tagIds: Set<Long>, add: Boolean) {
         if (videoUris.isNotEmpty() && tagIds.isNotEmpty()) lifecycleScope.launch {
             database.tagDao().editAssignments(videoUris.toList(), tagIds.toList(), add)
@@ -472,6 +648,7 @@ class MainActivity : ComponentActivity() {
                                         val modified = file.lastModified()
                                         val size = file.length()
                                         val previous = oldVideos[uriKey]
+                                        val unchanged = previous != null && previous.modified == modified && previous.size == size
                                         val metadata = if (previous != null && previous.modified == modified && previous.size == size) {
                                             metadataFrom(previous)
                                         } else readVideoMetadata(this@MainActivity, file.uri)
@@ -487,7 +664,9 @@ class MainActivity : ComponentActivity() {
                                             height = metadata.height,
                                             hasAudio = metadata.hasAudio,
                                             aspectRatio = metadata.aspectRatio,
-                                            automaticTags = metadata.automaticTags
+                                            automaticTags = metadata.automaticTags,
+                                            parentUri = folder.uri,
+                                            contentHash = if (unchanged) previous?.contentHash else null
                                         ))
                                         if (found.size % 25 == 0) {
                                             withContext(Dispatchers.Main) { scannedCount = found.size }
@@ -520,7 +699,9 @@ class MainActivity : ComponentActivity() {
                     height = video.height,
                     hasAudio = video.hasAudio,
                     aspectRatio = video.aspectRatio,
-                    automaticTags = video.automaticTags.sorted().joinToString("|")
+                    automaticTags = video.automaticTags.sorted().joinToString("|"),
+                    parentUri = video.parentUri?.toString(),
+                    contentHash = video.contentHash
                 ) }
                 val changedEntities = scannedEntities.filter { row ->
                     val previous = oldVideos[row.uri]
@@ -632,6 +813,16 @@ private fun LibraryScreen(
     onDeleteTag: (Long) -> Unit,
     onEditTags: (Set<String>, Set<Long>, Boolean) -> Unit,
     onOpenShorts: () -> Unit,
+    duplicateGroups: List<DuplicateGroup>,
+    isFindingDuplicates: Boolean,
+    operationNotice: String?,
+    onClearOperationNotice: () -> Unit,
+    onRenameVideo: (VideoEntry, String) -> Unit,
+    onMoveVideos: (Set<String>, FolderSource) -> Unit,
+    onDeleteVideos: (Set<String>) -> Unit,
+    onFindDuplicates: () -> Unit,
+    playerPreferences: PlayerPreferencesEntity,
+    onSavePlayerPreferences: (PlayerPreferencesEntity) -> Unit,
     onPlay: (List<VideoEntry>, Int) -> Unit
 ) {
     var selectedSource by remember { mutableStateOf<Uri?>(null) }
@@ -639,6 +830,13 @@ private fun LibraryScreen(
     var sort by remember { mutableStateOf(LibrarySort.NAME_ASC) }
     var layout by remember { mutableStateOf(LibraryLayout.GRID) }
     var showManageSources by remember { mutableStateOf(false) }
+    var showFileActions by remember { mutableStateOf(false) }
+    var showRenameVideo by remember { mutableStateOf(false) }
+    var showMoveVideos by remember { mutableStateOf(false) }
+    var showDeleteConfirmation by remember { mutableStateOf(false) }
+    var showDuplicateResults by remember { mutableStateOf(false) }
+    var showAppSettings by remember { mutableStateOf(false) }
+    var currentTab by remember { mutableStateOf(LibraryTab.LIBRARY) }
     var autoplayMenuSource by remember { mutableStateOf<FolderSource?>(null) }
     var subfolderSource by remember { mutableStateOf<FolderSource?>(null) }
     var subfolderOptions by remember { mutableStateOf<List<SubfolderOption>>(emptyList()) }
@@ -658,10 +856,13 @@ private fun LibraryScreen(
     var aspectFilter by remember { mutableStateOf(AspectFilter.ANY) }
     var newTagName by remember { mutableStateOf("") }
     var tagError by remember { mutableStateOf<String?>(null) }
-    var renameTarget by remember { mutableStateOf<TagEntity?>(null) }
-    var renameDraft by remember { mutableStateOf("") }
+    var renameTagTarget by remember { mutableStateOf<TagEntity?>(null) }
+    var renameTagDraft by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<TagEntity?>(null) }
     val activeTagFilter = selectedTagIds
+    val selectedVideos = videos.filter { it.uri.toString() in selectedVideoUris }
+    val selectedAuthority = selectedVideos.map { it.uri.authority }.distinct().singleOrNull()
+    val moveTargets = if (selectedAuthority == null) emptyList() else sources.filter { it.uri.authority == selectedAuthority }
 
     val displayedVideos = remember(videos, selectedSource, searchQuery, sort, activeTagFilter, requireAllTags,
         orientationFilter, audioFilter, resolutionFilter, aspectFilter) {
@@ -726,9 +927,10 @@ private fun LibraryScreen(
                 TextButton(onClick = { showAssignTags = true }, enabled = selectedVideoUris.isNotEmpty()) {
                     Text("Tag (${selectedVideoUris.size})")
                 }
+                TextButton(onClick = { showFileActions = true }, enabled = selectedVideoUris.isNotEmpty()) { Text("Files") }
                 TextButton(onClick = { selectionMode = false; selectedVideoUris = emptySet() }) { Text("Done") }
             } else {
-                TextButton(onClick = { showManageTags = true }) { Text("Tags") }
+                TextButton(onClick = { currentTab = LibraryTab.TAGS; showManageTags = true }) { Text("Tags") }
                 TextButton(onClick = { selectionMode = true; selectedVideoUris = emptySet() }) { Text("Select") }
             }
         }
@@ -850,6 +1052,13 @@ private fun LibraryScreen(
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 8.dp))
         }
+        operationNotice?.let { notice ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(notice, Modifier.weight(1f), color = MaterialTheme.colorScheme.secondary,
+                    style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = onClearOperationNotice) { Text("Dismiss") }
+            }
+        }
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("${displayedVideos.size} videos", style = MaterialTheme.typography.labelLarge)
@@ -940,7 +1149,170 @@ private fun LibraryScreen(
                 }
             }
         }
+        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+            NavigationBarItem(selected = currentTab == LibraryTab.LIBRARY,
+                onClick = { currentTab = LibraryTab.LIBRARY }, icon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                label = { Text("Library") })
+            NavigationBarItem(selected = currentTab == LibraryTab.TAGS,
+                onClick = { currentTab = LibraryTab.TAGS; showManageTags = true }, icon = { Icon(Icons.Default.Label, contentDescription = null) },
+                label = { Text("Tags") })
+            NavigationBarItem(selected = currentTab == LibraryTab.SHORTS,
+                onClick = { currentTab = LibraryTab.SHORTS; onOpenShorts() }, icon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
+                label = { Text("Shorts") })
+            NavigationBarItem(selected = currentTab == LibraryTab.SETTINGS,
+                onClick = { currentTab = LibraryTab.SETTINGS; showAppSettings = true }, icon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                label = { Text("Settings") })
+        }
     }
+
+    if (showFileActions) AlertDialog(
+        onDismissRequest = { showFileActions = false },
+        title = { Text("File actions") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("${selectedVideos.size} selected")
+                if (selectedVideos.size == 1) OutlinedButton(onClick = {
+                    renameTarget = selectedVideos.single()
+                    renameDraft = selectedVideos.single().name
+                    showFileActions = false
+                    showRenameVideo = true
+                }, modifier = Modifier.fillMaxWidth()) { Text("Rename") }
+                OutlinedButton(onClick = { showFileActions = false; showMoveVideos = true },
+                    enabled = selectedVideos.isNotEmpty() && selectedAuthority != null && selectedVideos.all { it.parentUri != null },
+                    modifier = Modifier.fillMaxWidth()) { Text("Move to a source folder") }
+                OutlinedButton(onClick = { showFileActions = false; showDeleteConfirmation = true },
+                    enabled = selectedVideos.isNotEmpty(), modifier = Modifier.fillMaxWidth()) { Text("Delete selected") }
+                OutlinedButton(onClick = {
+                    showFileActions = false
+                    showDuplicateResults = true
+                    onFindDuplicates()
+                }, enabled = !isFindingDuplicates, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (isFindingDuplicates) "Checking for duplicates…" else "Find exact duplicates")
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showFileActions = false }) { Text("Cancel") } }
+    )
+
+    if (showRenameVideo) AlertDialog(
+        onDismissRequest = { showRenameVideo = false },
+        title = { Text("Rename video") },
+        text = {
+            Column {
+                Text("Enter the full file name, including its extension.", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(value = renameDraft, onValueChange = { renameDraft = it }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(), label = { Text("File name") })
+            }
+        },
+        confirmButton = { TextButton(onClick = {
+            val target = renameTarget
+            val newName = renameDraft.trim()
+            if (target != null && newName.isNotEmpty()) {
+                onRenameVideo(target, newName)
+                selectionMode = false
+                selectedVideoUris = emptySet()
+                showRenameVideo = false
+            }
+        }, enabled = renameDraft.trim().isNotEmpty() && renameDraft.trim() != renameTarget?.name) { Text("Rename") } },
+        dismissButton = { TextButton(onClick = { showRenameVideo = false }) { Text("Cancel") } }
+    )
+
+    if (showMoveVideos) AlertDialog(
+        onDismissRequest = { showMoveVideos = false },
+        title = { Text("Move ${selectedVideos.size} video${if (selectedVideos.size == 1) "" else "s"}") },
+        text = {
+            if (moveTargets.isEmpty()) Text("No destination source is available through the same document provider.")
+            else Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                Text("Choose a source folder. The selected provider must support moves.", style = MaterialTheme.typography.bodySmall)
+                moveTargets.forEach { destination ->
+                    TextButton(onClick = {
+                        onMoveVideos(selectedVideos.map { it.uri.toString() }.toSet(), destination)
+                        selectionMode = false
+                        selectedVideoUris = emptySet()
+                        showMoveVideos = false
+                    }, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Default.Folder, contentDescription = null)
+                        Text(destination.name, Modifier.padding(start = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showMoveVideos = false }) { Text("Cancel") } }
+    )
+
+    if (showDeleteConfirmation) AlertDialog(
+        onDismissRequest = { showDeleteConfirmation = false },
+        title = { Text("Delete ${selectedVideos.size} video${if (selectedVideos.size == 1) "" else "s"}?") },
+        text = { Text("Gallery will ask the document provider to move files to trash when its API supports that. Otherwise this permanently deletes the selected files. This cannot be undone.") },
+        confirmButton = { TextButton(onClick = {
+            onDeleteVideos(selectedVideos.map { it.uri.toString() }.toSet())
+            selectionMode = false
+            selectedVideoUris = emptySet()
+            showDeleteConfirmation = false
+        }) { Text("Delete files") } },
+        dismissButton = { TextButton(onClick = { showDeleteConfirmation = false }) { Text("Cancel") } }
+    )
+
+    if (showDuplicateResults) AlertDialog(
+        onDismissRequest = { showDuplicateResults = false },
+        title = { Text("Duplicate review") },
+        text = {
+            when {
+                isFindingDuplicates -> Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+                duplicateGroups.isEmpty() -> Text(operationNotice ?: "No exact file duplicates were found.")
+                else -> Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
+                    Text("Files are grouped by SHA-256 content hash and size. Nothing is deleted automatically.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    duplicateGroups.forEachIndexed { index, group ->
+                        Text("Group ${index + 1} · ${formatBytes(group.size)} · ${group.videos.size} copies",
+                            style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 10.dp))
+                        group.videos.forEach { video ->
+                            Text("${video.name} · ${video.sourceName}", maxLines = 2,
+                                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showDuplicateResults = false }) { Text("Done") } }
+    )
+
+    if (showAppSettings) AlertDialog(
+            onDismissRequest = { showAppSettings = false; currentTab = LibraryTab.LIBRARY },
+        title = { Text("Settings") },
+        text = {
+            Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
+                Text("Gallery works locally with the folders you choose. Folder access can be managed at any time.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedButton(onClick = { showAppSettings = false; currentTab = LibraryTab.LIBRARY; showManageSources = true },
+                    modifier = Modifier.fillMaxWidth()) { Text("Manage folders and autoplay") }
+                OutlinedButton(onClick = {
+                    showAppSettings = false
+                    currentTab = LibraryTab.LIBRARY
+                    showDuplicateResults = true
+                    onFindDuplicates()
+                }, enabled = !isFindingDuplicates, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (isFindingDuplicates) "Checking duplicates…" else "Review exact duplicates")
+                }
+                Text("Player gestures", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+                PreferenceSwitch("Brightness swipe · left side", playerPreferences.brightnessSwipe) {
+                    onSavePlayerPreferences(playerPreferences.copy(brightnessSwipe = it))
+                }
+                PreferenceSwitch("Volume swipe · right side", playerPreferences.volumeSwipe) {
+                    onSavePlayerPreferences(playerPreferences.copy(volumeSwipe = it))
+                }
+                PreferenceSwitch("Horizontal swipe seeks", playerPreferences.horizontalSeek) {
+                    onSavePlayerPreferences(playerPreferences.copy(horizontalSeek = it))
+                }
+                PreferenceSwitch("Double tap seeks 10 seconds", playerPreferences.doubleTapSeek) {
+                    onSavePlayerPreferences(playerPreferences.copy(doubleTapSeek = it))
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showAppSettings = false; currentTab = LibraryTab.LIBRARY }) { Text("Done") } }
+    )
 
     if (showManageSources) {
         AlertDialog(
@@ -1019,7 +1391,7 @@ private fun LibraryScreen(
 
     if (showManageTags) {
         AlertDialog(
-            onDismissRequest = { showManageTags = false },
+            onDismissRequest = { showManageTags = false; currentTab = LibraryTab.LIBRARY },
             title = { Text("Manage tags") },
             text = {
                 Column(Modifier.heightIn(max = 420.dp)) {
@@ -1046,14 +1418,14 @@ private fun LibraryScreen(
                         tags.forEach { tag ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(tag.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                TextButton(onClick = { renameTarget = tag; renameDraft = tag.name }) { Text("Rename") }
+                                TextButton(onClick = { renameTagTarget = tag; renameTagDraft = tag.name }) { Text("Rename") }
                                 TextButton(onClick = { deleteTarget = tag }) { Text("Delete") }
                             }
                         }
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showManageTags = false }) { Text("Done") } }
+            confirmButton = { TextButton(onClick = { showManageTags = false; currentTab = LibraryTab.LIBRARY }) { Text("Done") } }
         )
     }
 
@@ -1117,21 +1489,21 @@ private fun LibraryScreen(
         )
     }
 
-    renameTarget?.let { tag ->
+    renameTagTarget?.let { tag ->
         AlertDialog(
-            onDismissRequest = { renameTarget = null },
+            onDismissRequest = { renameTagTarget = null },
             title = { Text("Rename tag") },
-            text = { OutlinedTextField(value = renameDraft, onValueChange = { renameDraft = it }, singleLine = true) },
+            text = { OutlinedTextField(value = renameTagDraft, onValueChange = { renameTagDraft = it }, singleLine = true) },
             confirmButton = {
                 TextButton(onClick = {
-                    val normalized = renameDraft.trim()
+                    val normalized = renameTagDraft.trim()
                     if (normalized.isNotEmpty() && tags.none { it.id != tag.id && it.name.equals(normalized, true) }) {
                         onRenameTag(tag.id, normalized)
-                        renameTarget = null
+                        renameTagTarget = null
                     } else tagError = "Enter a unique tag name."
                 }) { Text("Save") }
             },
-            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { renameTagTarget = null }) { Text("Cancel") } }
         )
     }
 

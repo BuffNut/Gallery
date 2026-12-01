@@ -75,6 +75,8 @@ data class VideoEntity(
     val hasAudio: Boolean? = null,
     val aspectRatio: Float? = null,
     @ColumnInfo(defaultValue = "''") val automaticTags: String = "",
+    val parentUri: String? = null,
+    val contentHash: String? = null,
     val available: Boolean = true
 )
 
@@ -139,6 +141,9 @@ interface PlaybackPositionDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(position: PlaybackPositionEntity)
 
+    @Query("SELECT * FROM playback_positions WHERE videoUri = :videoUri LIMIT 1")
+    suspend fun get(videoUri: String): PlaybackPositionEntity?
+
     @Query("DELETE FROM playback_positions WHERE videoUri = :videoUri")
     suspend fun delete(videoUri: String)
 }
@@ -151,8 +156,14 @@ interface ShortsDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun markWatched(item: ShortsWatchedEntity)
 
+    @Query("SELECT * FROM shorts_watched WHERE videoUri = :videoUri LIMIT 1")
+    suspend fun getWatched(videoUri: String): ShortsWatchedEntity?
+
     @Query("DELETE FROM shorts_watched")
     suspend fun resetWatched()
+
+    @Query("DELETE FROM shorts_watched WHERE videoUri = :videoUri")
+    suspend fun deleteWatched(videoUri: String)
 
     @Query("SELECT * FROM shorts_preferences WHERE id = 1")
     fun observePreferences(): Flow<ShortsPreferencesEntity?>
@@ -195,6 +206,15 @@ interface FolderPlaybackSettingsDao {
 interface VideoDao {
     @Query("SELECT * FROM videos")
     suspend fun getAll(): List<VideoEntity>
+
+    @Query("SELECT * FROM videos WHERE uri = :uri LIMIT 1")
+    suspend fun getByUri(uri: String): VideoEntity?
+
+    @Query("DELETE FROM videos WHERE uri = :uri")
+    suspend fun deleteByUri(uri: String)
+
+    @Query("UPDATE videos SET contentHash = :contentHash WHERE uri = :uri")
+    suspend fun updateContentHash(uri: String, contentHash: String?)
 
     @Query("SELECT * FROM videos WHERE available = 1 ORDER BY name COLLATE NOCASE")
     fun observeAvailable(): Flow<List<VideoEntity>>
@@ -242,6 +262,12 @@ interface TagDao {
     @Query("DELETE FROM video_tag_cross_ref WHERE videoUri = :videoUri AND tagId IN (:tagIds)")
     suspend fun removeAssignments(videoUri: String, tagIds: List<Long>)
 
+    @Query("SELECT tagId FROM video_tag_cross_ref WHERE videoUri = :videoUri")
+    suspend fun getAssignedTagIds(videoUri: String): List<Long>
+
+    @Query("DELETE FROM video_tag_cross_ref WHERE videoUri = :videoUri")
+    suspend fun deleteAssignmentsForVideo(videoUri: String)
+
     @Transaction
     suspend fun editAssignments(videoUris: List<String>, tagIds: List<Long>, add: Boolean) {
         if (add) {
@@ -256,7 +282,7 @@ interface TagDao {
     entities = [FolderSourceEntity::class, FolderRuleEntity::class, VideoEntity::class, TagEntity::class, VideoTagCrossRef::class,
         PlaybackPositionEntity::class, ShortsWatchedEntity::class, FolderPlaybackSettingsEntity::class,
         PlayerPreferencesEntity::class, ShortsPreferencesEntity::class, ShortsFilterRuleEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -299,6 +325,13 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE videos ADD COLUMN parentUri TEXT")
+                db.execSQL("ALTER TABLE videos ADD COLUMN contentHash TEXT")
+            }
+        }
+
         @Volatile private var instance: GalleryDatabase? = null
 
         fun get(context: Context): GalleryDatabase = instance ?: synchronized(this) {
@@ -306,7 +339,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                 context.applicationContext,
                 GalleryDatabase::class.java,
                 "gallery-library.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { instance = it }
         }
     }
 }
