@@ -17,6 +17,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -53,10 +54,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
@@ -117,7 +121,7 @@ private data class VideoMetadata(
     val aspectRatio: Float?, val automaticTags: Set<String>
 )
 private data class DuplicateGroup(val size: Long, val videos: List<VideoEntry>)
-private enum class LibraryTab { LIBRARY, TAGS, SHORTS, SETTINGS }
+private enum class LibraryTab { FOLDERS, LIBRARY, TAGS }
 private enum class OrientationFilter { ANY, PORTRAIT, LANDSCAPE, SQUARE }
 private enum class AudioFilter { ANY, WITH_AUDIO, WITHOUT_AUDIO }
 private enum class ResolutionFilter(val minHeight: Int) { ANY(0), HD(720), FULL_HD(1080), UHD(2160) }
@@ -184,10 +188,31 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         database = GalleryDatabase.get(this)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(
-                primary = Color(0xFF9C7BFF), secondary = Color(0xFF64B5F6),
-                background = Color(0xFF101014), surface = Color(0xFF1B1B22)
-            )) {
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = Color(0xFFAAB7FF), onPrimary = Color(0xFF171A2B),
+                    primaryContainer = Color(0xFF303957), onPrimaryContainer = Color(0xFFE2E7FF),
+                    secondary = Color(0xFFD2D7EA), onSecondary = Color(0xFF252837),
+                    secondaryContainer = Color(0xFF292D3B), onSecondaryContainer = Color(0xFFE1E4F1),
+                    tertiary = Color(0xFFE8C86F), onTertiary = Color(0xFF30280F),
+                    background = Color(0xFF101116), onBackground = Color(0xFFECEEF7),
+                    surface = Color(0xFF17181E), onSurface = Color(0xFFECEEF7),
+                    surfaceVariant = Color(0xFF23252E), onSurfaceVariant = Color(0xFFB7BBC8),
+                    outline = Color(0xFF454957), error = Color(0xFFF2A5A9),
+                    onError = Color(0xFF42191B), surfaceTint = Color(0xFFAAB7FF)
+                ),
+                shapes = MaterialTheme.shapes.copy(
+                    small = RoundedCornerShape(10.dp),
+                    medium = RoundedCornerShape(14.dp),
+                    large = RoundedCornerShape(20.dp),
+                    extraLarge = RoundedCornerShape(24.dp)
+                ),
+                typography = MaterialTheme.typography.copy(
+                    headlineMedium = MaterialTheme.typography.headlineMedium.copy(fontSize = 25.sp, fontWeight = FontWeight.SemiBold),
+                    titleLarge = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold),
+                    titleMedium = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                )
+            ) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     if (playingIndex in playingQueue.indices) {
                         InAppVideoPlayer(
@@ -836,14 +861,16 @@ private fun LibraryScreen(
     var showDeleteConfirmation by remember { mutableStateOf(false) }
     var showDuplicateResults by remember { mutableStateOf(false) }
     var showAppSettings by remember { mutableStateOf(false) }
-    var currentTab by remember { mutableStateOf(LibraryTab.LIBRARY) }
+    var currentTab by remember { mutableStateOf(LibraryTab.FOLDERS) }
+    var showSearch by remember { mutableStateOf(false) }
+    var showFilters by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<VideoEntry?>(null) }
     var renameDraft by remember { mutableStateOf("") }
     var autoplayMenuSource by remember { mutableStateOf<FolderSource?>(null) }
     var subfolderSource by remember { mutableStateOf<FolderSource?>(null) }
     var subfolderOptions by remember { mutableStateOf<List<SubfolderOption>>(emptyList()) }
     var subfoldersLoading by remember { mutableStateOf(false) }
-    var tileSizeDp by remember { mutableIntStateOf(168) }
+    var tileSizeDp by remember { mutableIntStateOf(96) }
     var showTileMenu by remember { mutableStateOf(false) }
     var showManageTags by remember { mutableStateOf(false) }
     var showAssignTags by remember { mutableStateOf(false) }
@@ -865,6 +892,12 @@ private fun LibraryScreen(
     val selectedVideos = videos.filter { it.uri.toString() in selectedVideoUris }
     val selectedAuthority = selectedVideos.map { it.uri.authority }.distinct().singleOrNull()
     val moveTargets = if (selectedAuthority == null) emptyList() else sources.filter { it.uri.authority == selectedAuthority }
+    val selectedFilterCount = listOf(
+        orientationFilter != OrientationFilter.ANY,
+        aspectFilter != AspectFilter.ANY,
+        audioFilter != AudioFilter.ANY,
+        resolutionFilter != ResolutionFilter.ANY
+    ).count { it }
 
     val displayedVideos = remember(videos, selectedSource, searchQuery, sort, activeTagFilter, requireAllTags,
         orientationFilter, audioFilter, resolutionFilter, aspectFilter) {
@@ -912,260 +945,331 @@ private fun LibraryScreen(
             } }.toList()
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Gallery", style = MaterialTheme.typography.headlineMedium)
-                Text("Your local video library", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Gallery", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    when (currentTab) {
+                        LibraryTab.FOLDERS -> "${sources.size} folders · ${videos.size} videos"
+                        LibraryTab.LIBRARY -> sources.firstOrNull { it.uri == selectedSource }?.name ?: "All videos"
+                        LibraryTab.TAGS -> "Organize your videos"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
+            if (currentTab == LibraryTab.LIBRARY && !selectionMode) IconButton(onClick = { showSearch = !showSearch }) {
+                Icon(Icons.Default.Search, contentDescription = "Search videos")
+            }
+            if (currentTab == LibraryTab.LIBRARY && !selectionMode) TextButton(onClick = { selectionMode = true }) { Text("Select") }
             IconButton(onClick = onRescan, enabled = sources.isNotEmpty() && !isScanning) {
                 Icon(Icons.Default.Refresh, contentDescription = "Rescan folders")
             }
             IconButton(onClick = onOpenShorts, enabled = videos.isNotEmpty()) {
                 Icon(Icons.Default.PlayArrow, contentDescription = "Open Shorts")
             }
-            TextButton(onClick = { showManageSources = true }) { Text("Sources") }
-            if (selectionMode) {
-                TextButton(onClick = { showAssignTags = true }, enabled = selectedVideoUris.isNotEmpty()) {
-                    Text("Tag (${selectedVideoUris.size})")
-                }
+            IconButton(onClick = { showAppSettings = true }) {
+                Icon(Icons.Default.Tune, contentDescription = "Settings")
+            }
+        }
+
+        if (selectionMode) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("${selectedVideoUris.size} selected", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                TextButton(onClick = { showAssignTags = true }, enabled = selectedVideoUris.isNotEmpty()) { Text("Tag") }
                 TextButton(onClick = { showFileActions = true }, enabled = selectedVideoUris.isNotEmpty()) { Text("Files") }
                 TextButton(onClick = { selectionMode = false; selectedVideoUris = emptySet() }) { Text("Done") }
-            } else {
-                TextButton(onClick = { currentTab = LibraryTab.TAGS; showManageTags = true }) { Text("Tags") }
-                TextButton(onClick = { selectionMode = true; selectedVideoUris = emptySet() }) { Text("Select") }
             }
+        } else if (showSearch && currentTab == LibraryTab.LIBRARY) {
+            OutlinedTextField(
+                value = searchQuery, onValueChange = { searchQuery = it },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                singleLine = true, placeholder = { Text("Search videos") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                shape = RoundedCornerShape(14.dp)
+            )
         }
 
-        Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = selectedSource == null, onClick = { selectedSource = null }, label = { Text("All folders") })
-            sources.forEach { source ->
-                FilterChip(
-                    selected = selectedSource == source.uri,
-                    onClick = { selectedSource = source.uri },
-                    label = { Text(source.name, maxLines = 1) },
-                    leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                )
+        if (currentTab == LibraryTab.FOLDERS) {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("Folders", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                TextButton(onClick = { showManageSources = true }) { Text("Manage") }
+                TextButton(onClick = onAddFolder) { Text("+ Add") }
             }
-        }
-
-        if (tags.isNotEmpty()) {
-            Spacer(Modifier.height(4.dp))
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TextButton(onClick = { requireAllTags = !requireAllTags }) {
-                    Text(if (requireAllTags) "ALL" else "ANY")
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                item {
+                    FolderBrowseRow(
+                        name = "All videos", detail = "${videos.size} videos · All folders", thumbnail = videos.firstOrNull(),
+                        onClick = { selectedSource = null; currentTab = LibraryTab.LIBRARY }
+                    )
                 }
-                tags.forEach { tag ->
-                    FilterChip(
-                        selected = tag.id in activeTagFilter,
-                        onClick = { selectedTagIds = if (tag.id in selectedTagIds) selectedTagIds - tag.id else selectedTagIds + tag.id },
-                        label = { Text(tag.name, maxLines = 1) }
+                items(sources, key = { it.uri.toString() }) { source ->
+                    val folderVideos = videos.filter { it.sourceUri == source.uri }
+                    FolderBrowseRow(
+                        name = source.name,
+                        detail = "${folderVideos.size} ${if (folderVideos.size == 1) "video" else "videos"} · Local folder",
+                        thumbnail = folderVideos.firstOrNull(),
+                        onClick = { selectedSource = source.uri; currentTab = LibraryTab.LIBRARY }
                     )
                 }
             }
-        }
-
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Icon(Icons.Default.Tune, contentDescription = "Video filters", tint = MaterialTheme.colorScheme.primary)
-            listOf(OrientationFilter.ANY, OrientationFilter.PORTRAIT, OrientationFilter.LANDSCAPE, OrientationFilter.SQUARE).forEach { option ->
-                FilterChip(selected = orientationFilter == option, onClick = { orientationFilter = option },
-                    label = { Text(option.name.lowercase().replaceFirstChar { it.uppercase() }) })
-            }
-            listOf(AspectFilter.ANY, AspectFilter.WIDE, AspectFilter.STANDARD, AspectFilter.TALL).forEach { option ->
-                FilterChip(selected = aspectFilter == option, onClick = { aspectFilter = option }, label = {
-                    Text(when (option) {
-                        AspectFilter.ANY -> "Any ratio"
-                        AspectFilter.WIDE -> "Wide ratio"
-                        AspectFilter.STANDARD -> "Standard ratio"
-                        AspectFilter.TALL -> "Tall ratio"
-                    })
-                })
-            }
-        }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(AudioFilter.ANY, AudioFilter.WITH_AUDIO, AudioFilter.WITHOUT_AUDIO).forEach { option ->
-                FilterChip(selected = audioFilter == option, onClick = { audioFilter = option }, label = {
-                    Text(when (option) { AudioFilter.ANY -> "Any audio"; AudioFilter.WITH_AUDIO -> "With audio"; AudioFilter.WITHOUT_AUDIO -> "No audio" })
-                })
-            }
-            listOf(ResolutionFilter.ANY, ResolutionFilter.HD, ResolutionFilter.FULL_HD, ResolutionFilter.UHD).forEach { option ->
-                FilterChip(selected = resolutionFilter == option, onClick = { resolutionFilter = option }, label = {
-                    Text(when(option) { ResolutionFilter.ANY -> "Any size"; ResolutionFilter.HD -> "720p+"; ResolutionFilter.FULL_HD -> "1080p+"; ResolutionFilter.UHD -> "4K+" })
-                })
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                placeholder = { Text("Search filenames") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) }
-            )
-            Box {
-                TextButton(onClick = { showSortMenu = true }) { Text("Sort") }
-                DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
-                    LibrarySort.entries.forEach { option ->
-                        DropdownMenuItem(
-                            text = { Text(option.label) },
-                            onClick = { sort = option; showSortMenu = false },
-                            leadingIcon = if (sort == option) ({ Text("✓") }) else null
-                        )
-                    }
+        } else if (currentTab == LibraryTab.TAGS) {
+            Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.Top) {
+                Text("Tags", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp, bottom = 6.dp))
+                if (tags.isEmpty()) Text("Create tags to organize your videos.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                tags.forEach { tag ->
+                    TextButton(onClick = {
+                        selectedTagIds = selectedTagIds + tag.id
+                        currentTab = LibraryTab.LIBRARY
+                    }) { Text(tag.name) }
                 }
-            }
-            Box {
-                Row {
-                    IconButton(onClick = { layout = if (layout == LibraryLayout.GRID) LibraryLayout.LIST else LibraryLayout.GRID }) {
-                        Icon(
-                            if (layout == LibraryLayout.GRID) Icons.Default.List else Icons.Default.GridView,
-                            contentDescription = if (layout == LibraryLayout.GRID) "Switch to list view" else "Switch to grid view"
-                        )
-                    }
-                    if (layout == LibraryLayout.GRID) {
-                        IconButton(onClick = { showTileMenu = true }) {
-                            Icon(Icons.Default.Tune, contentDescription = "Adjust tile size")
-                        }
-                    }
-                }
-                DropdownMenu(expanded = showTileMenu, onDismissRequest = { showTileMenu = false }) {
-                    listOf(136 to "Compact", 168 to "Comfortable", 208 to "Large").forEach { (size, label) ->
-                        DropdownMenuItem(text = { Text(label) }, onClick = { tileSizeDp = size; showTileMenu = false },
-                            leadingIcon = if (tileSizeDp == size) ({ Text("✓") }) else null)
-                    }
-                }
-            }
-        }
-
-        if (isScanning) {
-            Spacer(Modifier.height(8.dp))
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-            Text("Scanning folders… $scannedCount videos found", style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        scanError?.let {
-            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 8.dp))
-        }
-        operationNotice?.let { notice ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(notice, Modifier.weight(1f), color = MaterialTheme.colorScheme.secondary,
-                    style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = onClearOperationNotice) { Text("Dismiss") }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("${displayedVideos.size} videos", style = MaterialTheme.typography.labelLarge)
-            Text(sort.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Spacer(Modifier.height(8.dp))
-
-        if (displayedVideos.isEmpty()) {
-            Column(Modifier.fillMaxWidth().weight(1f), horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center) {
-                Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(42.dp),
-                    tint = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.height(12.dp))
-                Text(if (sources.isEmpty()) "Add a folder to start your library." else "No videos match this view.")
-                if (sources.isEmpty()) {
-                    Spacer(Modifier.height(12.dp))
-                    Button(onClick = onAddFolder) { Text("Add video folder") }
-                }
-            }
-        } else if (layout == LibraryLayout.GRID) {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = tileSizeDp.dp),
-                contentPadding = PaddingValues(bottom = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                items(displayedVideos, key = { it.uri.toString() }) { video ->
-                    Card(Modifier.fillMaxWidth().clickable {
-                        if (selectionMode) selectedVideoUris = if (video.uri.toString() in selectedVideoUris)
-                            selectedVideoUris - video.uri.toString() else selectedVideoUris + video.uri.toString()
-                        else onPlay(displayedVideos, displayedVideos.indexOf(video))
-                    }, colors = CardDefaults.cardColors(containerColor = if (video.uri.toString() in selectedVideoUris)
-                        MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)) {
-                        Column {
-                            VideoThumbnail(video, Modifier.fillMaxWidth().height((tileSizeDp * 0.62f).dp))
-                            Column(Modifier.padding(10.dp)) {
-                                Text(video.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.bodyMedium)
-                                Text(video.sourceName, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                VideoTagLabels(video, tags)
-                                VideoAutomaticTags(video)
-                                TextButton(onClick = { selectedVideoUris = setOf(video.uri.toString()); showAssignTags = true },
-                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
-                                    Icon(Icons.Default.Label, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Text(if (video.tagIds.isEmpty()) "Add tags" else "Edit tags", style = MaterialTheme.typography.labelSmall)
-                                }
-                                VideoMetadataLabel(video)
-                            }
-                        }
-                    }
-                }
+                OutlinedButton(onClick = { showManageTags = true }, modifier = Modifier.padding(top = 8.dp)) { Text("Manage tags") }
             }
         } else {
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp),
-                contentPadding = PaddingValues(bottom = 16.dp)) {
-                items(displayedVideos, key = { it.uri.toString() }) { video ->
-                    Card(Modifier.fillMaxWidth().clickable {
-                        if (selectionMode) selectedVideoUris = if (video.uri.toString() in selectedVideoUris)
-                            selectedVideoUris - video.uri.toString() else selectedVideoUris + video.uri.toString()
-                        else onPlay(displayedVideos, displayedVideos.indexOf(video))
-                    }, colors = CardDefaults.cardColors(containerColor = if (video.uri.toString() in selectedVideoUris)
-                        MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)) {
-                        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            VideoThumbnail(video, Modifier.size(width = 96.dp, height = 64.dp))
-                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                                Text(video.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(video.sourceName, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                VideoTagLabels(video, tags)
-                                VideoAutomaticTags(video)
-                                TextButton(onClick = { selectedVideoUris = setOf(video.uri.toString()); showAssignTags = true },
-                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
-                                    Icon(Icons.Default.Label, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Text("Edit tags", style = MaterialTheme.typography.labelSmall)
-                                }
-                                VideoMetadataLabel(video)
+            Column(Modifier.weight(1f).fillMaxWidth()) {
+                if (selectedSource != null) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = false, onClick = { selectedSource = null }, label = { Text("All folders") })
+                        sources.firstOrNull { it.uri == selectedSource }?.let { source ->
+                            FilterChip(selected = true, onClick = { }, label = { Text(source.name, maxLines = 1) },
+                                leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) })
+                        }
+                    }
+                }
+                if (tags.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = requireAllTags, onClick = { requireAllTags = !requireAllTags },
+                            label = { Text(if (requireAllTags) "All" else "Any") })
+                        tags.forEach { tag ->
+                            FilterChip(selected = tag.id in activeTagFilter,
+                                onClick = { selectedTagIds = if (tag.id in selectedTagIds) selectedTagIds - tag.id else selectedTagIds + tag.id },
+                                label = { Text(tag.name, maxLines = 1) })
+                        }
+                    }
+                }
+
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box {
+                        FilterChip(selected = true, onClick = { showSortMenu = true },
+                            label = { Text("↓ ${sort.label.substringBefore(" · ")}", maxLines = 1) })
+                        DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                            LibrarySort.entries.forEach { option ->
+                                DropdownMenuItem(text = { Text(option.label) }, onClick = { sort = option; showSortMenu = false })
                             }
-                            Text(formatBytes(video.size), style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    FilterChip(selected = orientationFilter != OrientationFilter.ANY || audioFilter != AudioFilter.ANY ||
+                        resolutionFilter != ResolutionFilter.ANY || aspectFilter != AspectFilter.ANY,
+                        onClick = { showFilters = true }, label = { Text(if (selectedFilterCount == 0) "Filters" else "Filters · $selectedFilterCount") },
+                        leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) })
+                    Spacer(Modifier.weight(1f))
+                    Text("${displayedVideos.size}", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    IconButton(onClick = { layout = if (layout == LibraryLayout.GRID) LibraryLayout.LIST else LibraryLayout.GRID }) {
+                        Icon(if (layout == LibraryLayout.GRID) Icons.Default.List else Icons.Default.GridView,
+                            contentDescription = if (layout == LibraryLayout.GRID) "Switch to list view" else "Switch to grid view")
+                    }
+                    if (layout == LibraryLayout.GRID) Box {
+                        IconButton(onClick = { showTileMenu = true }) { Icon(Icons.Default.Tune, contentDescription = "Grid size") }
+                        DropdownMenu(expanded = showTileMenu, onDismissRequest = { showTileMenu = false }) {
+                            listOf(92 to "Compact", 108 to "Comfortable", 136 to "Large").forEach { (size, label) ->
+                                DropdownMenuItem(text = { Text(label) }, onClick = { tileSizeDp = size; showTileMenu = false })
+                            }
+                        }
+                    }
+                }
+
+                if (isScanning) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 12.dp))
+                    Text("Scanning folders… $scannedCount found", Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                scanError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) }
+                operationNotice?.let { notice ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(notice, Modifier.weight(1f), color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = onClearOperationNotice) { Text("Dismiss") }
+                    }
+                }
+
+                if (displayedVideos.isEmpty()) {
+                    Column(Modifier.fillMaxWidth().weight(1f), horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center) {
+                        Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.height(10.dp))
+                        Text(if (sources.isEmpty()) "Add a folder to start your library." else "No videos match this view.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (sources.isEmpty()) TextButton(onClick = onAddFolder) { Text("Add video folder") }
+                    }
+                } else if (layout == LibraryLayout.GRID) {
+                    LazyVerticalGrid(columns = GridCells.Adaptive(minSize = tileSizeDp.dp),
+                        contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 5.dp, bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)) {
+                        items(displayedVideos, key = { it.uri.toString() }) { video ->
+                            val selected = video.uri.toString() in selectedVideoUris
+                            Card(Modifier.fillMaxWidth().clickable {
+                                if (selectionMode) selectedVideoUris = if (selected) selectedVideoUris - video.uri.toString()
+                                    else selectedVideoUris + video.uri.toString()
+                                else onPlay(displayedVideos, displayedVideos.indexOf(video))
+                            }, colors = CardDefaults.cardColors(containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceVariant), elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)) {
+                                Column {
+                                    Box {
+                                        VideoThumbnail(video, Modifier.fillMaxWidth().height((tileSizeDp * 1.34f).dp))
+                                        video.durationMs?.let { duration ->
+                                            Surface(Modifier.align(Alignment.BottomEnd).padding(6.dp), color = Color.Black.copy(alpha = 0.78f),
+                                                shape = RoundedCornerShape(6.dp)) {
+                                                Text(formatTime(duration), Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                                    style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                            }
+                                        }
+                                        val imageTag = tags.firstOrNull { it.id in video.tagIds }?.name
+                                            ?: video.automaticTags.firstOrNull()
+                                        imageTag?.let { tag -> Surface(Modifier.align(Alignment.TopStart).padding(6.dp),
+                                            color = Color.Black.copy(alpha = 0.72f), shape = RoundedCornerShape(6.dp)) {
+                                            Text("#$tag", Modifier.padding(horizontal = 6.dp, vertical = 3.dp), maxLines = 1,
+                                                style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                        } }
+                                        if (selected) Surface(Modifier.align(Alignment.TopEnd).padding(6.dp), color = MaterialTheme.colorScheme.primary,
+                                            shape = RoundedCornerShape(50)) { Text("✓", Modifier.padding(horizontal = 7.dp, vertical = 3.dp), color = MaterialTheme.colorScheme.onPrimary) }
+                                    }
+                                    Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(video.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.labelLarge)
+                                            IconButton(onClick = { selectedVideoUris = setOf(video.uri.toString()); showAssignTags = true },
+                                                modifier = Modifier.size(26.dp)) {
+                                                Icon(Icons.Default.Label, contentDescription = "Edit tags", modifier = Modifier.size(16.dp),
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                        }
+                                        if (selectedSource == null) Text(video.sourceName, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        VideoTagLabels(video, tags)
+                                        VideoAutomaticTags(video)
+                                        VideoMetadataLabel(video)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        items(displayedVideos, key = { it.uri.toString() }) { video ->
+                            val selected = video.uri.toString() in selectedVideoUris
+                            Card(Modifier.fillMaxWidth().clickable {
+                                if (selectionMode) selectedVideoUris = if (selected) selectedVideoUris - video.uri.toString()
+                                    else selectedVideoUris + video.uri.toString()
+                                else onPlay(displayedVideos, displayedVideos.indexOf(video))
+                            }, colors = CardDefaults.cardColors(containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceVariant), elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)) {
+                                Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    VideoThumbnail(video, Modifier.size(width = 76.dp, height = 58.dp).clip(RoundedCornerShape(10.dp)))
+                                    Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                        Text(video.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+                                        Text("${video.sourceName} · ${formatBytes(video.size)}", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        VideoTagLabels(video, tags)
+                                        VideoAutomaticTags(video)
+                                        VideoMetadataLabel(video)
+                                    }
+                                    IconButton(onClick = { selectedVideoUris = setOf(video.uri.toString()); showAssignTags = true }) {
+                                        Icon(Icons.Default.Label, contentDescription = "Edit tags", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+
+        NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
+            NavigationBarItem(selected = currentTab == LibraryTab.FOLDERS,
+                onClick = { currentTab = LibraryTab.FOLDERS }, icon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                label = { Text("Folders") })
             NavigationBarItem(selected = currentTab == LibraryTab.LIBRARY,
-                onClick = { currentTab = LibraryTab.LIBRARY }, icon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                onClick = { currentTab = LibraryTab.LIBRARY }, icon = { Icon(Icons.Default.GridView, contentDescription = null) },
                 label = { Text("Library") })
             NavigationBarItem(selected = currentTab == LibraryTab.TAGS,
                 onClick = { currentTab = LibraryTab.TAGS; showManageTags = true }, icon = { Icon(Icons.Default.Label, contentDescription = null) },
                 label = { Text("Tags") })
-            NavigationBarItem(selected = currentTab == LibraryTab.SHORTS,
-                onClick = { currentTab = LibraryTab.SHORTS; onOpenShorts() }, icon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
-                label = { Text("Shorts") })
-            NavigationBarItem(selected = currentTab == LibraryTab.SETTINGS,
-                onClick = { currentTab = LibraryTab.SETTINGS; showAppSettings = true }, icon = { Icon(Icons.Default.Tune, contentDescription = null) },
-                label = { Text("Settings") })
         }
     }
+
+    if (showFilters) AlertDialog(
+        onDismissRequest = { showFilters = false },
+        title = { Text("Filter videos", style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Orientation", style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(OrientationFilter.ANY, OrientationFilter.PORTRAIT, OrientationFilter.LANDSCAPE, OrientationFilter.SQUARE).forEach { option ->
+                        FilterChip(selected = orientationFilter == option, onClick = { orientationFilter = option },
+                            label = { Text(option.name.lowercase().replaceFirstChar { it.uppercase() }) })
+                    }
+                }
+                Text("Aspect ratio", style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AspectFilter.entries.forEach { option ->
+                        FilterChip(selected = aspectFilter == option, onClick = { aspectFilter = option }, label = {
+                            Text(when (option) {
+                                AspectFilter.ANY -> "Any"
+                                AspectFilter.WIDE -> "Wide"
+                                AspectFilter.STANDARD -> "Standard"
+                                AspectFilter.TALL -> "Tall"
+                            })
+                        })
+                    }
+                }
+                Text("Audio", style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AudioFilter.entries.forEach { option ->
+                        FilterChip(selected = audioFilter == option, onClick = { audioFilter = option }, label = {
+                            Text(when (option) {
+                                AudioFilter.ANY -> "Any"
+                                AudioFilter.WITH_AUDIO -> "With audio"
+                                AudioFilter.WITHOUT_AUDIO -> "Silent"
+                            })
+                        })
+                    }
+                }
+                Text("Resolution", style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ResolutionFilter.entries.forEach { option ->
+                        FilterChip(selected = resolutionFilter == option, onClick = { resolutionFilter = option }, label = {
+                            Text(when (option) {
+                                ResolutionFilter.ANY -> "Any"
+                                ResolutionFilter.HD -> "720p+"
+                                ResolutionFilter.FULL_HD -> "1080p+"
+                                ResolutionFilter.UHD -> "4K+"
+                            })
+                        })
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showFilters = false }) { Text("Done") } },
+        dismissButton = { TextButton(onClick = {
+            orientationFilter = OrientationFilter.ANY
+            aspectFilter = AspectFilter.ANY
+            audioFilter = AudioFilter.ANY
+            resolutionFilter = ResolutionFilter.ANY
+            showFilters = false
+        }) { Text("Clear") } }
+    )
 
     if (showFileActions) AlertDialog(
         onDismissRequest = { showFileActions = false },
@@ -1264,15 +1368,28 @@ private fun LibraryScreen(
                     CircularProgressIndicator()
                 }
                 duplicateGroups.isEmpty() -> Text(operationNotice ?: "No exact file duplicates were found.")
-                else -> Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
+                else -> Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     Text("Files are grouped by SHA-256 content hash and size. Nothing is deleted automatically.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     duplicateGroups.forEachIndexed { index, group ->
-                        Text("Group ${index + 1} · ${formatBytes(group.size)} · ${group.videos.size} copies",
-                            style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 10.dp))
-                        group.videos.forEach { video ->
-                            Text("${video.name} · ${video.sourceName}", maxLines = 2,
-                                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("${group.videos.size} copies · ${formatBytes(group.size)}",
+                                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                group.videos.forEach { video ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        VideoThumbnail(video, Modifier.size(width = 48.dp, height = 38.dp).clip(RoundedCornerShape(8.dp)))
+                                        Column(Modifier.weight(1f).padding(start = 9.dp)) {
+                                            Text(video.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.labelMedium)
+                                            Text(video.sourceName, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1282,17 +1399,16 @@ private fun LibraryScreen(
     )
 
     if (showAppSettings) AlertDialog(
-            onDismissRequest = { showAppSettings = false; currentTab = LibraryTab.LIBRARY },
+            onDismissRequest = { showAppSettings = false },
         title = { Text("Settings") },
         text = {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
                 Text("Gallery works locally with the folders you choose. Folder access can be managed at any time.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedButton(onClick = { showAppSettings = false; currentTab = LibraryTab.LIBRARY; showManageSources = true },
+                OutlinedButton(onClick = { showAppSettings = false; showManageSources = true },
                     modifier = Modifier.fillMaxWidth()) { Text("Manage folders and autoplay") }
                 OutlinedButton(onClick = {
                     showAppSettings = false
-                    currentTab = LibraryTab.LIBRARY
                     showDuplicateResults = true
                     onFindDuplicates()
                 }, enabled = !isFindingDuplicates, modifier = Modifier.fillMaxWidth()) {
@@ -1313,7 +1429,7 @@ private fun LibraryScreen(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { showAppSettings = false; currentTab = LibraryTab.LIBRARY }) { Text("Done") } }
+        confirmButton = { TextButton(onClick = { showAppSettings = false }) { Text("Done") } }
     )
 
     if (showManageSources) {
@@ -1393,7 +1509,7 @@ private fun LibraryScreen(
 
     if (showManageTags) {
         AlertDialog(
-            onDismissRequest = { showManageTags = false; currentTab = LibraryTab.LIBRARY },
+            onDismissRequest = { showManageTags = false },
             title = { Text("Manage tags") },
             text = {
                 Column(Modifier.heightIn(max = 420.dp)) {
@@ -1427,7 +1543,7 @@ private fun LibraryScreen(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showManageTags = false; currentTab = LibraryTab.LIBRARY }) { Text("Done") } }
+            confirmButton = { TextButton(onClick = { showManageTags = false }) { Text("Done") } }
         )
     }
 
@@ -1576,13 +1692,48 @@ private fun VideoThumbnail(video: VideoEntry, modifier: Modifier = Modifier) {
             }
         }
     }
-    Box(modifier.background(Color(0xFF292932)), contentAlignment = Alignment.Center) {
+    Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
         if (bitmap != null) {
             Image(bitmap!!.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop)
         } else {
-            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color(0xFFB5A2E8),
+            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(32.dp))
+        }
+    }
+}
+
+@Composable
+private fun FolderBrowseRow(
+    name: String,
+    detail: String,
+    thumbnail: VideoEntry?,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp
+    ) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (thumbnail != null) {
+                VideoThumbnail(thumbnail, Modifier.size(56.dp).clip(RoundedCornerShape(11.dp)))
+            } else {
+                Surface(Modifier.size(56.dp), shape = RoundedCornerShape(11.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                Text(detail, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp))
         }
     }
 }
@@ -1616,6 +1767,7 @@ private fun InAppVideoPlayer(
     var seekValue by remember { mutableFloatStateOf(0f) }
     var isSeeking by remember { mutableStateOf(false) }
     var controlsLocked by remember { mutableStateOf(false) }
+    var fillMode by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
     var repeatCurrent by remember { mutableStateOf(false) }
     var showSpeedMenu by remember { mutableStateOf(false) }
@@ -1733,11 +1885,14 @@ private fun InAppVideoPlayer(
             modifier = Modifier.fillMaxSize(),
             factory = { viewContext -> PlayerView(viewContext).apply {
                 useController = false
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                resizeMode = if (fillMode) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
                 setPlayer(player)
                 setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
             } },
-            update = { it.player = player }
+            update = {
+                it.player = player
+                it.resizeMode = if (fillMode) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+            }
         )
         Box(Modifier.fillMaxSize()
             .pointerInput(currentIndex, preferences, controlsLocked) {
@@ -1799,18 +1954,13 @@ private fun InAppVideoPlayer(
             }
         }
         if (controlsVisible) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.38f)))
-            Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(horizontal = 8.dp, vertical = 10.dp),
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f)))
+            Row(Modifier.fillMaxWidth().align(Alignment.TopCenter)
+                .background(Color.Black.copy(alpha = 0.34f)).padding(horizontal = 8.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White) }
-                Text(videos.getOrNull(currentIndex)?.name.orEmpty(), color = Color.White, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                IconButton(onClick = { controlsLocked = true; controlsVisible = false }) {
-                    Icon(Icons.Default.Lock, contentDescription = "Lock player controls", tint = Color.White)
-                }
-                IconButton(onClick = { showPlayerSettings = true }) {
-                    Icon(Icons.Default.Tune, contentDescription = "Player gesture settings", tint = Color.White)
-                }
+                Text("Video ${currentIndex + 1} of ${videos.size}", color = Color.White.copy(alpha = 0.88f),
+                    style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
             }
             Row(Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 30.dp),
                 horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
@@ -1829,9 +1979,20 @@ private fun InAppVideoPlayer(
                     Icon(Icons.Default.SkipNext, contentDescription = "Next video", tint = Color.White, modifier = Modifier.size(42.dp))
                 }
             }
-            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp, vertical = 12.dp)) {
+            Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().navigationBarsPadding()
+                .background(Color.Black.copy(alpha = 0.72f)).padding(start = 16.dp, end = 88.dp, top = 14.dp, bottom = 10.dp)) {
+                val currentVideo = videos.getOrNull(currentIndex)
+                Text(currentVideo?.name.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleMedium, color = Color.White)
+                Spacer(Modifier.height(7.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    currentVideo?.let { video ->
+                        if (video.width != null && video.height != null) PlayerInfoChip("${max(video.width, video.height)}p")
+                        if (video.size > 0) PlayerInfoChip(formatBytes(video.size))
+                    }
+                }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center) {
+                    horizontalArrangement = Arrangement.End) {
                     Box {
                         TextButton(onClick = { showSpeedMenu = true }) {
                             Icon(Icons.Default.Speed, contentDescription = null, tint = Color.White)
@@ -1847,23 +2008,33 @@ private fun InAppVideoPlayer(
                             }
                         }
                     }
-                    IconButton(onClick = {
-                        repeatCurrent = !repeatCurrent
-                        player.repeatMode = if (repeatCurrent || folderAutoplayModes[videos[currentIndex].sourceUri.toString()] == "REPEAT")
-                            Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                    }) {
-                        Icon(Icons.Default.Repeat, contentDescription = if (repeatCurrent) "Repeat on" else "Repeat off",
-                            tint = if (repeatCurrent) MaterialTheme.colorScheme.primary else Color.White)
-                    }
                 }
                 Slider(value = seekValue.coerceIn(0f, 1f), onValueChange = { seekValue = it; isSeeking = true },
                     onValueChangeFinished = { if (duration > 0) player.seekTo((seekValue * duration).toLong()); isSeeking = false },
-                    colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.35f)))
+                    colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary,
+                        activeTrackColor = MaterialTheme.colorScheme.primary, inactiveTrackColor = Color.White.copy(alpha = 0.32f)))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(formatTime(if (isSeeking) (seekValue * duration).toLong() else position), color = Color.White,
                         style = MaterialTheme.typography.labelMedium)
                     Text(formatTime(duration), color = Color.White, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            Column(Modifier.align(Alignment.CenterEnd).padding(end = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                PlayerRailAction("Repeat", selected = repeatCurrent, onClick = {
+                    repeatCurrent = !repeatCurrent
+                    player.repeatMode = if (repeatCurrent || videos.getOrNull(currentIndex)?.let {
+                        folderAutoplayModes[it.sourceUri.toString()] == "REPEAT"
+                    } == true) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                }) { Icon(Icons.Default.Repeat, contentDescription = null) }
+                PlayerRailAction(if (fillMode) "Fill" else "Fit", onClick = { fillMode = !fillMode }) {
+                    Text(if (fillMode) "◩" else "□", style = MaterialTheme.typography.titleMedium)
+                }
+                PlayerRailAction("Lock", onClick = { controlsLocked = true; controlsVisible = false }) {
+                    Icon(Icons.Default.Lock, contentDescription = null)
+                }
+                PlayerRailAction("More", onClick = { showPlayerSettings = true }) {
+                    Icon(Icons.Default.Tune, contentDescription = null)
                 }
             }
         }
@@ -1900,6 +2071,32 @@ private fun PreferenceSwitch(label: String, checked: Boolean, onCheckedChange: (
 }
 
 @Composable
+private fun PlayerInfoChip(label: String) {
+    Surface(color = Color.White.copy(alpha = 0.14f), shape = RoundedCornerShape(7.dp)) {
+        Text(label, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), maxLines = 1,
+            style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.92f))
+    }
+}
+
+@Composable
+private fun PlayerRailAction(
+    label: String,
+    selected: Boolean = false,
+    onClick: () -> Unit,
+    icon: @Composable () -> Unit
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Surface(onClick = onClick, modifier = Modifier.size(46.dp), shape = RoundedCornerShape(50),
+            color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.92f) else Color.Black.copy(alpha = 0.42f),
+            contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else Color.White) {
+            Box(contentAlignment = Alignment.Center) { icon() }
+        }
+        Text(label, color = Color.White, style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(top = 2.dp))
+    }
+}
+
+@Composable
 private fun ShortsFeed(
     sources: List<FolderSource>,
     videos: List<VideoEntry>,
@@ -1923,6 +2120,9 @@ private fun ShortsFeed(
     var showSettings by remember { mutableStateOf(false) }
     var showExhausted by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(true) }
+    var shortsPosition by remember { mutableLongStateOf(0L) }
+    var shortsProgress by remember { mutableFloatStateOf(0f) }
+    var isShortSeeking by remember { mutableStateOf(false) }
     var queueGeneration by remember { mutableIntStateOf(0) }
     var includeWatchedForSession by remember { mutableStateOf(false) }
     var sessionWatched by remember { mutableStateOf(watchedUris) }
@@ -1999,9 +2199,14 @@ private fun ShortsFeed(
         while (true) {
             shortsQueue.getOrNull(activeIndex)?.let { video ->
                 val pos = player.currentPosition.coerceAtLeast(0L)
+                shortsPosition = pos
+                if (!isShortSeeking) {
+                    val total = player.duration.takeIf { it > 0 } ?: video.durationMs ?: 0L
+                    shortsProgress = if (total > 0) (pos.toFloat() / total).coerceIn(0f, 1f) else 0f
+                }
                 if (pos > 0) onSavePosition(video.uri.toString(), pos)
             }
-            delay(2000)
+            delay(250)
         }
     }
     BackHandler { onClose() }
@@ -2035,29 +2240,55 @@ private fun ShortsFeed(
                 })
             if (controlsVisible) {
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.22f)))
-                Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(10.dp),
+                Row(Modifier.fillMaxWidth().align(Alignment.TopCenter)
+                    .background(Color.Black.copy(alpha = 0.30f)).padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White) }
-                    Text("Shorts", Modifier.weight(1f), color = Color.White, style = MaterialTheme.typography.titleLarge)
-                    Text("${activeIndex + 1}/${shortsQueue.size}", color = Color.White)
+                    Column(Modifier.weight(1f)) {
+                        Text("Shorts", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                        Text("${activeIndex + 1} of ${shortsQueue.size}", color = Color.White.copy(alpha = 0.75f),
+                            style = MaterialTheme.typography.labelSmall)
+                    }
                     IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Tune, contentDescription = "Shorts settings", tint = Color.White) }
                 }
                 val current = shortsQueue.getOrNull(activeIndex) ?: shortsQueue.first()
-                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(20.dp)) {
-                    Text(current.name, color = Color.White, style = MaterialTheme.typography.titleMedium,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text("${formatTime(current.durationMs ?: 0L)} · ${current.automaticTags.sorted().joinToString(" · ")}",
-                        color = Color.White.copy(alpha = 0.82f), style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { if (activeIndex > 0) activeIndex-- }, enabled = activeIndex > 0) {
-                            Icon(Icons.Default.SkipPrevious, contentDescription = "Previous short", tint = Color.White)
+                Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp),
+                    shape = RoundedCornerShape(18.dp), color = Color.Black.copy(alpha = 0.48f)) {
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        Text(current.name, color = Color.White, style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(current.sourceName, color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val currentTags = current.tagIds.mapNotNull { id -> tags.firstOrNull { it.id == id }?.name } + current.automaticTags.sorted()
+                        if (currentTags.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            currentTags.forEach { tag -> PlayerInfoChip("#$tag") }
                         }
-                        FilledIconButton(onClick = { if (player.isPlaying) player.pause() else player.play() }) {
-                            Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = if (isPlaying) "Pause" else "Play")
+                        Slider(value = shortsProgress, onValueChange = { shortsProgress = it; isShortSeeking = true },
+                            onValueChangeFinished = {
+                                val total = player.duration.takeIf { it > 0 } ?: current.durationMs ?: 0L
+                                if (total > 0) player.seekTo((shortsProgress * total).toLong())
+                                isShortSeeking = false
+                            },
+                            colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary,
+                                activeTrackColor = MaterialTheme.colorScheme.primary, inactiveTrackColor = Color.White.copy(alpha = 0.34f)))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(formatTime(shortsPosition), color = Color.White.copy(alpha = 0.80f), style = MaterialTheme.typography.labelSmall)
+                            Text(formatTime(current.durationMs ?: 0L), color = Color.White.copy(alpha = 0.80f), style = MaterialTheme.typography.labelSmall)
                         }
-                        IconButton(onClick = { if (activeIndex < shortsQueue.lastIndex) activeIndex++ else showExhausted = true }) {
-                            Icon(Icons.Default.SkipNext, contentDescription = "Next short", tint = Color.White)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { if (activeIndex > 0) activeIndex-- }, enabled = activeIndex > 0) {
+                                Icon(Icons.Default.SkipPrevious, contentDescription = "Previous short", tint = Color.White)
+                            }
+                            FilledIconButton(onClick = { if (player.isPlaying) player.pause() else player.play() },
+                                colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary)) {
+                                Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = if (isPlaying) "Pause" else "Play")
+                            }
+                            IconButton(onClick = { if (activeIndex < shortsQueue.lastIndex) activeIndex++ else showExhausted = true }) {
+                                Icon(Icons.Default.SkipNext, contentDescription = "Next short", tint = Color.White)
+                            }
                         }
                     }
                 }
