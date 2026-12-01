@@ -28,7 +28,7 @@ This Android app is an offline video library built with Kotlin, Jetpack Compose,
 - Configure each source to play the next video, repeat the current video, or stop at the end.
 - Rename, move, or delete selected files through the folder provider, with confirmation before deletion.
 - Find exact duplicates by cached SHA-256 fingerprints and review matching groups without automatic deletion.
-- Navigate Folders, Library, and Tags from the bottom bar; open Shorts and Settings from the toolbar.
+- Navigate Folders, Shorts, and Tags from the bottom bar; open videos inside Folders and return with Back; open Settings from the toolbar.
 - Browse folders first, then switch to a compact three-column thumbnail grid or list with a consistent dark Material 3 theme.
 
 File operations depend on the capabilities of each Android folder provider. Deleting files in direct internal storage is permanent and requires confirmation.

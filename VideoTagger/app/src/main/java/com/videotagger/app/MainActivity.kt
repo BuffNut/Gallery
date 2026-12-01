@@ -35,8 +35,11 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
@@ -60,6 +63,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
@@ -128,7 +132,7 @@ private data class VideoMetadata(
     val aspectRatio: Float?, val automaticTags: Set<String>
 )
 private data class DuplicateGroup(val size: Long, val videos: List<VideoEntry>)
-private enum class LibraryTab { FOLDERS, LIBRARY, TAGS }
+private enum class LibraryTab { FOLDERS, SHORTS, TAGS }
 private enum class OrientationFilter { ANY, PORTRAIT, LANDSCAPE, SQUARE }
 private enum class AudioFilter { ANY, WITH_AUDIO, WITHOUT_AUDIO }
 private enum class ResolutionFilter(val minHeight: Int) { ANY(0), HD(720), FULL_HD(1080), UHD(2160) }
@@ -168,7 +172,6 @@ class MainActivity : ComponentActivity() {
     private var watchedShorts by mutableStateOf<Set<String>>(emptySet())
     private var playerPreferences by mutableStateOf(PlayerPreferencesEntity())
     private var folderPlaybackSettings by mutableStateOf<List<FolderPlaybackSettingsEntity>>(emptyList())
-    private var showingShorts by mutableStateOf(false)
     private var isScanning by mutableStateOf(false)
     private var scannedCount by mutableIntStateOf(0)
     private var scanError by mutableStateOf<String?>(null)
@@ -235,23 +238,6 @@ class MainActivity : ComponentActivity() {
                             onEditTags = ::editTags,
                             onClose = { playingIndex = -1; playingQueue = emptyList() }
                         )
-                    } else if (showingShorts) {
-                        ShortsFeed(
-                            sources = sources,
-                            videos = videoItems,
-                            tags = tags,
-                            preferences = shortsPreferences,
-                            filterRules = shortsFilterRules,
-                            watchedUris = watchedShorts,
-                            playbackPositions = playbackPositions,
-                            onSavePosition = ::savePlaybackPosition,
-                            onMarkWatched = ::markShortWatched,
-                            onResetWatched = ::resetShortsWatched,
-                            onSavePreferences = ::saveShortsPreferences,
-                            onSaveRule = ::saveShortsRule,
-                            onClearRule = ::clearShortsRule,
-                            onClose = { showingShorts = false }
-                        )
                     } else {
                         LibraryScreen(
                             sources = sources,
@@ -273,7 +259,16 @@ class MainActivity : ComponentActivity() {
                             onRenameTag = ::renameTag,
                             onDeleteTag = ::deleteTag,
                             onEditTags = ::editTags,
-                            onOpenShorts = { showingShorts = true },
+                            shortsPreferences = shortsPreferences,
+                            shortsFilterRules = shortsFilterRules,
+                            watchedShorts = watchedShorts,
+                            playbackPositions = playbackPositions,
+                            onSavePosition = ::savePlaybackPosition,
+                            onMarkShortWatched = ::markShortWatched,
+                            onResetShortsWatched = ::resetShortsWatched,
+                            onSaveShortsPreferences = ::saveShortsPreferences,
+                            onSaveShortsRule = ::saveShortsRule,
+                            onClearShortsRule = ::clearShortsRule,
                             duplicateGroups = duplicateGroups,
                             isFindingDuplicates = isFindingDuplicates,
                             operationNotice = operationNotice,
@@ -970,7 +965,16 @@ private fun LibraryScreen(
     onRenameTag: (Long, String) -> Unit,
     onDeleteTag: (Long) -> Unit,
     onEditTags: (Set<String>, Set<Long>, Boolean) -> Unit,
-    onOpenShorts: () -> Unit,
+    shortsPreferences: ShortsPreferencesEntity,
+    shortsFilterRules: List<ShortsFilterRuleEntity>,
+    watchedShorts: Set<String>,
+    playbackPositions: Map<String, Long>,
+    onSavePosition: (String, Long) -> Unit,
+    onMarkShortWatched: (VideoEntry) -> Unit,
+    onResetShortsWatched: (() -> Unit) -> Unit,
+    onSaveShortsPreferences: (ShortsPreferencesEntity) -> Unit,
+    onSaveShortsRule: (ShortsFilterRuleEntity) -> Unit,
+    onClearShortsRule: (String, String) -> Unit,
     duplicateGroups: List<DuplicateGroup>,
     isFindingDuplicates: Boolean,
     operationNotice: String?,
@@ -995,8 +999,10 @@ private fun LibraryScreen(
     var showDuplicateResults by remember { mutableStateOf(false) }
     var showAppSettings by remember { mutableStateOf(false) }
     var currentTab by remember { mutableStateOf(LibraryTab.FOLDERS) }
+    var folderContentsOpen by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var showFilters by remember { mutableStateOf(false) }
+    var showTagFilter by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<VideoEntry?>(null) }
     var renameDraft by remember { mutableStateOf("") }
     var autoplayMenuSource by remember { mutableStateOf<FolderSource?>(null) }
@@ -1083,32 +1089,55 @@ private fun LibraryScreen(
             } }.toList()
     }
 
+    BackHandler(enabled = currentTab == LibraryTab.FOLDERS && folderContentsOpen) {
+        folderContentsOpen = false
+        selectedSource = null
+        selectionMode = false
+        selectedVideoUris = emptySet()
+    }
+
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
       Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Gallery", style = MaterialTheme.typography.titleLarge)
+        if (currentTab != LibraryTab.SHORTS) Row(
+            Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (currentTab == LibraryTab.FOLDERS && folderContentsOpen) {
+                IconButton(onClick = {
+                    folderContentsOpen = false
+                    selectedSource = null
+                    selectionMode = false
+                    selectedVideoUris = emptySet()
+                }) { Icon(Icons.Default.ArrowBack, contentDescription = "Back to folders") }
+            }
+            Column(Modifier.weight(1f).padding(start = 6.dp)) {
                 Text(
                     when (currentTab) {
-                        LibraryTab.FOLDERS -> "${sources.size} folders · ${videos.size} videos"
-                        LibraryTab.LIBRARY -> sources.firstOrNull { it.uri == selectedSource }?.name ?: "All videos"
+                        LibraryTab.FOLDERS -> if (folderContentsOpen) sources.firstOrNull { it.uri == selectedSource }?.name ?: "All videos" else "Gallery"
+                        LibraryTab.SHORTS -> "Shorts"
+                        LibraryTab.TAGS -> "Tags"
+                    },
+                    style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    when (currentTab) {
+                        LibraryTab.FOLDERS -> if (folderContentsOpen) "${displayedVideos.size} videos" else "${sources.size} folders · ${videos.size} videos"
+                        LibraryTab.SHORTS -> "Swipe to browse"
                         LibraryTab.TAGS -> "Organize your videos"
                     },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
-            if (currentTab == LibraryTab.LIBRARY && !selectionMode) IconButton(onClick = { showSearch = !showSearch }) {
+            if (currentTab == LibraryTab.FOLDERS && folderContentsOpen && !selectionMode) IconButton(onClick = { showSearch = !showSearch }) {
                 Icon(Icons.Default.Search, contentDescription = "Search videos")
             }
-            if (currentTab == LibraryTab.LIBRARY && !selectionMode) TextButton(onClick = { selectionMode = true }) { Text("Select") }
-            IconButton(onClick = onRescan, enabled = sources.isNotEmpty() && !isScanning) {
-                Icon(Icons.Default.Refresh, contentDescription = "Rescan folders")
+            if (currentTab == LibraryTab.FOLDERS && folderContentsOpen && !selectionMode) IconButton(onClick = { selectionMode = true }) {
+                Icon(Icons.Default.Checklist, contentDescription = "Select videos")
             }
-            TextButton(onClick = onOpenShorts, enabled = videos.isNotEmpty()) {
-                Text("Shorts")
-            }
+            if (currentTab == LibraryTab.FOLDERS && !folderContentsOpen) IconButton(
+                onClick = onRescan, enabled = sources.isNotEmpty() && !isScanning
+            ) { Icon(Icons.Default.Refresh, contentDescription = "Rescan folders") }
             IconButton(onClick = { showAppSettings = true }) {
                 Icon(Icons.Default.Settings, contentDescription = "Settings")
             }
@@ -1121,7 +1150,7 @@ private fun LibraryScreen(
                 TextButton(onClick = { showFileActions = true }, enabled = selectedVideoUris.isNotEmpty()) { Text("Files") }
                 TextButton(onClick = { selectionMode = false; selectedVideoUris = emptySet() }) { Text("Done") }
             }
-        } else if (showSearch && currentTab == LibraryTab.LIBRARY) {
+        } else if (showSearch && currentTab == LibraryTab.FOLDERS && folderContentsOpen) {
             OutlinedTextField(
                 value = searchQuery, onValueChange = { searchQuery = it },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -1131,7 +1160,7 @@ private fun LibraryScreen(
             )
         }
 
-        if (currentTab == LibraryTab.FOLDERS) {
+        if (currentTab == LibraryTab.FOLDERS && !folderContentsOpen) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text("Folders", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
@@ -1157,7 +1186,7 @@ private fun LibraryScreen(
                 item {
                     FolderBrowseRow(
                         name = "All videos", detail = "${videos.size} videos · All folders", thumbnail = videos.firstOrNull(),
-                        onClick = { selectedSource = null; currentTab = LibraryTab.LIBRARY }
+                        onClick = { selectedSource = null; folderContentsOpen = true }
                     )
                 }
                 items(sources, key = { it.uri.toString() }) { source ->
@@ -1166,7 +1195,7 @@ private fun LibraryScreen(
                         name = source.name,
                         detail = "${folderVideos.size} ${if (folderVideos.size == 1) "video" else "videos"} · Local folder",
                         thumbnail = folderVideos.firstOrNull(),
-                        onClick = { selectedSource = source.uri; currentTab = LibraryTab.LIBRARY }
+                        onClick = { selectedSource = source.uri; folderContentsOpen = true }
                     )
                 }
             }
@@ -1178,32 +1207,38 @@ private fun LibraryScreen(
                 tags.forEach { tag ->
                     TextButton(onClick = {
                         selectedTagIds = selectedTagIds + tag.id
-                        currentTab = LibraryTab.LIBRARY
+                        selectedSource = null
+                        folderContentsOpen = true
+                        currentTab = LibraryTab.FOLDERS
                     }) { Text(tag.name) }
                 }
                 OutlinedButton(onClick = { showManageTags = true }, modifier = Modifier.padding(top = 8.dp)) { Text("Manage tags") }
             }
+        } else if (currentTab == LibraryTab.SHORTS) {
+            ShortsFeed(
+                sources = sources, videos = videos, tags = tags,
+                preferences = shortsPreferences, filterRules = shortsFilterRules,
+                watchedUris = watchedShorts, playbackPositions = playbackPositions,
+                onSavePosition = onSavePosition, onMarkWatched = onMarkShortWatched,
+                onResetWatched = onResetShortsWatched,
+                onSavePreferences = onSaveShortsPreferences, onSaveRule = onSaveShortsRule,
+                onClearRule = onClearShortsRule,
+                onClose = { currentTab = LibraryTab.FOLDERS },
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            )
         } else {
             Column(Modifier.weight(1f).fillMaxWidth()) {
-                if (selectedSource != null) {
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(selected = false, onClick = { selectedSource = null }, label = { Text("All folders") })
-                        sources.firstOrNull { it.uri == selectedSource }?.let { source ->
-                            FilterChip(selected = true, onClick = { }, label = { Text(source.name, maxLines = 1) },
-                                leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) })
-                        }
-                    }
-                }
                 if (tags.isNotEmpty()) {
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(selected = requireAllTags, onClick = { requireAllTags = !requireAllTags },
-                            label = { Text(if (requireAllTags) "All" else "Any") })
-                        tags.forEach { tag ->
-                            FilterChip(selected = tag.id in activeTagFilter,
-                                onClick = { selectedTagIds = if (tag.id in selectedTagIds) selectedTagIds - tag.id else selectedTagIds + tag.id },
-                                label = { Text(tag.name, maxLines = 1) })
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        FilterChip(
+                            selected = activeTagFilter.isNotEmpty(),
+                            onClick = { showTagFilter = true },
+                            label = { Text(if (activeTagFilter.isEmpty()) "Filter by tags" else "Tags · ${activeTagFilter.size}") },
+                            leadingIcon = { Icon(Icons.Default.Label, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        )
+                        if (activeTagFilter.isNotEmpty()) TextButton(onClick = { selectedTagIds = emptySet() }) {
+                            Text("Clear")
                         }
                     }
                 }
@@ -1356,17 +1391,19 @@ private fun LibraryScreen(
 
         NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
             NavigationBarItem(selected = currentTab == LibraryTab.FOLDERS,
-                onClick = { currentTab = LibraryTab.FOLDERS }, icon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                onClick = { currentTab = LibraryTab.FOLDERS; folderContentsOpen = false; selectionMode = false; selectedVideoUris = emptySet() },
+                icon = { Icon(Icons.Default.Folder, contentDescription = null) },
                 label = { Text("Folders") })
-            NavigationBarItem(selected = currentTab == LibraryTab.LIBRARY,
-                onClick = { currentTab = LibraryTab.LIBRARY }, icon = { Icon(Icons.Default.GridView, contentDescription = null) },
-                label = { Text("Library") })
+            NavigationBarItem(selected = currentTab == LibraryTab.SHORTS,
+                onClick = { currentTab = LibraryTab.SHORTS; selectionMode = false },
+                icon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
+                label = { Text("Shorts") }, enabled = videos.isNotEmpty())
             NavigationBarItem(selected = currentTab == LibraryTab.TAGS,
-                onClick = { currentTab = LibraryTab.TAGS; showManageTags = true }, icon = { Icon(Icons.Default.Label, contentDescription = null) },
+                onClick = { currentTab = LibraryTab.TAGS; selectionMode = false }, icon = { Icon(Icons.Default.Label, contentDescription = null) },
                 label = { Text("Tags") })
         }
       }
-      if (currentTab == LibraryTab.LIBRARY && displayedVideos.isNotEmpty() && !selectionMode) {
+      if (currentTab == LibraryTab.FOLDERS && folderContentsOpen && displayedVideos.isNotEmpty() && !selectionMode) {
           FloatingActionButton(
               onClick = { onPlay(displayedVideos.shuffled(), 0) },
               modifier = Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 116.dp),
@@ -1376,6 +1413,50 @@ private fun LibraryScreen(
               Icon(Icons.Default.Shuffle, contentDescription = "Shuffle videos")
           }
       }
+    }
+
+    if (showTagFilter) {
+        var draftTagIds by remember(showTagFilter) { mutableStateOf(selectedTagIds) }
+        var draftRequireAll by remember(showTagFilter) { mutableStateOf(requireAllTags) }
+        AlertDialog(
+            onDismissRequest = { showTagFilter = false },
+            title = { Text("Filter by tags") },
+            text = {
+                Column(Modifier.heightIn(max = 480.dp)) {
+                    Text("Show videos matching", style = MaterialTheme.typography.labelLarge)
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = !draftRequireAll, onClick = { draftRequireAll = false },
+                            label = { Text("Any selected") })
+                        FilterChip(selected = draftRequireAll, onClick = { draftRequireAll = true },
+                            label = { Text("All selected") })
+                    }
+                    Text(if (draftTagIds.isEmpty()) "No tags selected · all videos" else "${draftTagIds.size} selected",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                        tags.forEach { tag ->
+                            Row(Modifier.fillMaxWidth().clickable {
+                                draftTagIds = if (tag.id in draftTagIds) draftTagIds - tag.id else draftTagIds + tag.id
+                            }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = tag.id in draftTagIds, onCheckedChange = { checked ->
+                                    draftTagIds = if (checked) draftTagIds + tag.id else draftTagIds - tag.id
+                                })
+                                Text(tag.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                    TextButton(onClick = { draftTagIds = emptySet() }) { Text("Clear selection") }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    selectedTagIds = draftTagIds
+                    requireAllTags = draftRequireAll
+                    showTagFilter = false
+                }) { Text("Apply") }
+            },
+            dismissButton = { TextButton(onClick = { showTagFilter = false }) { Text("Cancel") } }
+        )
     }
 
     if (showFilters) AlertDialog(
@@ -1933,6 +2014,9 @@ private fun InAppVideoPlayer(
 ) {
     val context = LocalContext.current
     val activity = context as? ComponentActivity
+    val animationScope = rememberCoroutineScope()
+    val horizontalSlide = remember { Animatable(0f) }
+    var transitioningVideo by remember { mutableStateOf(false) }
     val originalScreenBrightness = remember { activity?.window?.attributes?.screenBrightness ?: -1f }
     var currentIndex by remember { mutableIntStateOf(startIndex) }
     var controlsVisible by remember { mutableStateOf(true) }
@@ -2057,7 +2141,9 @@ private fun InAppVideoPlayer(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    Box(Modifier.fillMaxSize().background(Color.Black).graphicsLayer {
+        translationX = horizontalSlide.value
+    }) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { viewContext -> PlayerView(viewContext).apply {
@@ -2072,7 +2158,7 @@ private fun InAppVideoPlayer(
             }
         )
         Box(Modifier.fillMaxSize()
-            .pointerInput(currentIndex, preferences, controlsLocked) {
+            .pointerInput(currentIndex, preferences, controlsLocked, transitioningVideo) {
                 detectTapGestures(onTap = {
                     if (controlsLocked) { controlsLocked = false; controlsVisible = true }
                     else controlsVisible = !controlsVisible
@@ -2084,15 +2170,27 @@ private fun InAppVideoPlayer(
                     }
                 })
             }
-            .pointerInput(currentIndex, preferences, controlsLocked) {
+            .pointerInput(currentIndex, preferences, controlsLocked, transitioningVideo) {
                 var totalHorizontal = 0f
                 var volumeRemainder = 0f
                 detectDragGestures(
                     onDragStart = { totalHorizontal = 0f; volumeRemainder = 0f },
                     onDragEnd = {
-                        if (!controlsLocked && preferences.horizontalSeek && kotlin.math.abs(totalHorizontal) > size.width * 0.14f) {
+                        if (!controlsLocked && !transitioningVideo && preferences.horizontalSeek && kotlin.math.abs(totalHorizontal) > size.width * 0.14f) {
                             val target = if (totalHorizontal < 0f) currentIndex + 1 else currentIndex - 1
-                            if (target in videos.indices) loadVideo(target)
+                            if (target in videos.indices) {
+                                val width = size.width.toFloat()
+                                val exitOffset = if (totalHorizontal < 0f) -width else width
+                                animationScope.launch {
+                                    transitioningVideo = true
+                                    horizontalSlide.animateTo(exitOffset, tween(170))
+                                    loadVideo(target)
+                                    horizontalSlide.snapTo(-exitOffset)
+                                    delay(35)
+                                    horizontalSlide.animateTo(0f, tween(220))
+                                    transitioningVideo = false
+                                }
+                            }
                         }
                     }
                 ) { change, amount ->
@@ -2319,10 +2417,14 @@ private fun ShortsFeed(
     onSavePreferences: (ShortsPreferencesEntity) -> Unit,
     onSaveRule: (ShortsFilterRuleEntity) -> Unit,
     onClearRule: (String, String) -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val player = remember { ExoPlayer.Builder(context).build() }
+    val animationScope = rememberCoroutineScope()
+    val verticalSlide = remember { Animatable(0f) }
+    var transitioningShort by remember { mutableStateOf(false) }
     var activeIndex by remember { mutableIntStateOf(0) }
     var controlsVisible by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
@@ -2419,7 +2521,9 @@ private fun ShortsFeed(
     }
     BackHandler { onClose() }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    Box(modifier.fillMaxSize().background(Color.Black).graphicsLayer {
+        translationY = verticalSlide.value
+    }) {
         if (shortsQueue.isNotEmpty()) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
@@ -2433,23 +2537,33 @@ private fun ShortsFeed(
             )
             Box(Modifier.fillMaxSize()
                 .pointerInput(shortsQueue, activeIndex) { detectTapGestures(onTap = { controlsVisible = !controlsVisible }) }
-                .pointerInput(shortsQueue, activeIndex) {
+                .pointerInput(shortsQueue, activeIndex, transitioningShort) {
                     var dragTotal = 0f
-                    detectVerticalDragGestures(onDragStart = { dragTotal = 0f }, onDragEnd = { }) { change, dragAmount ->
-                        dragTotal += dragAmount
-                        if (kotlin.math.abs(dragTotal) > 64f) {
+                    detectVerticalDragGestures(onDragStart = { dragTotal = 0f }, onDragEnd = {
+                        if (!transitioningShort && kotlin.math.abs(dragTotal) > 64f) {
                             val next = if (dragTotal < 0) activeIndex + 1 else activeIndex - 1
-                            if (next in shortsQueue.indices) activeIndex = next
-                            else if (next >= shortsQueue.size) showExhausted = true
-                            dragTotal = 0f
-                            change.consume()
+                            if (next in shortsQueue.indices) {
+                                val exitOffset = if (dragTotal < 0) -size.height.toFloat() else size.height.toFloat()
+                                animationScope.launch {
+                                    transitioningShort = true
+                                    verticalSlide.animateTo(exitOffset, tween(170))
+                                    activeIndex = next
+                                    verticalSlide.snapTo(-exitOffset)
+                                    delay(35)
+                                    verticalSlide.animateTo(0f, tween(220))
+                                    transitioningShort = false
+                                }
+                            } else if (next >= shortsQueue.size) showExhausted = true
                         }
+                    }) { change, dragAmount ->
+                        dragTotal += dragAmount
+                        change.consume()
                     }
                 })
             if (controlsVisible) {
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.22f)))
                 Row(Modifier.fillMaxWidth().align(Alignment.TopCenter)
-                    .background(Color.Black.copy(alpha = 0.30f)).statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
+                    .background(Color.Black.copy(alpha = 0.30f)).padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White) }
                     Column(Modifier.weight(1f)) {
