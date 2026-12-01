@@ -76,11 +76,14 @@ data class GalleryPreferencesEntity(
     val automaticResolutionTags: Boolean = true,
     val automaticOrientationTags: Boolean = true,
     val automaticAudioTags: Boolean = true,
+    @ColumnInfo(defaultValue = "1") val automaticAspectRatioTags: Boolean = true,
     val showGridFilename: Boolean = true,
     val showGridDuration: Boolean = true,
     @ColumnInfo(defaultValue = "0") val showPreviewResolutionBadge: Boolean = false,
     @ColumnInfo(defaultValue = "1500") val fastScrollHideDelayMs: Int = 1500,
     @ColumnInfo(defaultValue = "0") val fastScrollAlwaysVisible: Boolean = false,
+    @ColumnInfo(defaultValue = "'GRID'") val defaultLayout: String = "GRID",
+    @ColumnInfo(defaultValue = "'NAME_ASC'") val sortOrder: String = "NAME_ASC",
     @ColumnInfo(defaultValue = "1") val showGridInformation: Boolean = true,
     @ColumnInfo(defaultValue = "0") val showGridModifiedDate: Boolean = false,
     val showGridResolution: Boolean = false,
@@ -217,6 +220,9 @@ interface ShortsDao {
     @Query("SELECT * FROM shorts_filter_rules")
     fun observeRules(): Flow<List<ShortsFilterRuleEntity>>
 
+    @Query("SELECT * FROM shorts_filter_rules")
+    suspend fun getAllRules(): List<ShortsFilterRuleEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveRule(rule: ShortsFilterRuleEntity)
 
@@ -244,6 +250,9 @@ interface GalleryPreferencesDao {
 
 @Dao
 interface FolderPlaybackSettingsDao {
+    @Query("SELECT * FROM folder_playback_settings")
+    suspend fun getAll(): List<FolderPlaybackSettingsEntity>
+
     @Query("SELECT * FROM folder_playback_settings")
     fun observeAll(): Flow<List<FolderPlaybackSettingsEntity>>
 
@@ -343,7 +352,7 @@ interface TagDao {
     entities = [FolderSourceEntity::class, FolderRuleEntity::class, VideoEntity::class, TagEntity::class, VideoTagCrossRef::class,
         PlaybackPositionEntity::class, ShortsWatchedEntity::class, FolderPlaybackSettingsEntity::class,
         PlayerPreferencesEntity::class, ShortsPreferencesEntity::class, ShortsFilterRuleEntity::class, GalleryPreferencesEntity::class],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -447,6 +456,13 @@ abstract class GalleryDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE gallery_preferences ADD COLUMN fastScrollAlwaysVisible INTEGER NOT NULL DEFAULT 0")
             }
         }
+        private val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE gallery_preferences ADD COLUMN automaticAspectRatioTags INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE gallery_preferences ADD COLUMN defaultLayout TEXT NOT NULL DEFAULT 'GRID'")
+                db.execSQL("ALTER TABLE gallery_preferences ADD COLUMN sortOrder TEXT NOT NULL DEFAULT 'NAME_ASC'")
+            }
+        }
 
         @Volatile private var instance: GalleryDatabase? = null
 
@@ -455,7 +471,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                 context.applicationContext,
                 GalleryDatabase::class.java,
                 "gallery-library.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13).build().also { instance = it }
         }
     }
 }

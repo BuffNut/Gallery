@@ -48,6 +48,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -56,6 +61,8 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Pause
@@ -81,6 +88,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
@@ -243,6 +251,8 @@ class MainActivity : ComponentActivity() {
     private var hasAllFilesAccess by mutableStateOf(false)
     private var playingQueue by mutableStateOf<List<VideoEntry>>(emptyList())
     private var playingIndex by mutableIntStateOf(-1)
+    private var queuedVideos by mutableStateOf<List<VideoEntry>>(emptyList())
+    private var isPlayingCustomQueue by mutableStateOf(false)
     private var scanJob: Job? = null
     private var tagBackupJob: Job? = null
 
@@ -308,22 +318,7 @@ class MainActivity : ComponentActivity() {
                 val densityScale = when (galleryPreferences.density) { "COMPACT" -> 0.92f; "SPACIOUS" -> 1.08f; else -> 1f }
                 CompositionLocalProvider(LocalDensity provides Density(baseDensity.density * densityScale, baseDensity.fontScale)) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    if (playingIndex in playingQueue.indices) {
-                        InAppVideoPlayer(
-                            videos = playingQueue,
-                            tags = tags,
-                            startIndex = playingIndex,
-                            playbackPositions = playbackPositions,
-                            folderAutoplayModes = folderPlaybackSettings.associate { it.sourceUri to it.autoplayMode },
-                            preferences = playerPreferences,
-                            volumeWarningEnabled = playerPreferences.volumeWarning,
-                            volumeWarningThreshold = playerPreferences.volumeWarningThreshold,
-                            onSavePosition = ::savePlaybackPosition,
-                            onSavePlayerPreferences = ::savePlayerPreferences,
-                            onEditTags = ::editTags,
-                            onClose = { playingIndex = -1; playingQueue = emptyList() }
-                        )
-                    } else {
+                    Box(Modifier.fillMaxSize()) {
                         LibraryScreen(
                             sources = sources,
                             videos = videoItems,
@@ -364,7 +359,7 @@ class MainActivity : ComponentActivity() {
                             onTrashVideos = ::trashVideos,
                             onSetVideoHidden = ::setVideoHidden,
                             onFindDuplicates = ::findDuplicates,
-                            onRequestTagBackupExport = { tagBackupCreator.launch("gallery-tags-backup.json") },
+                            onRequestTagBackupExport = { tagBackupCreator.launch("gallery-backup.json") },
                             onRequestTagBackupImport = { tagBackupOpener.launch(arrayOf("application/json", "text/*")) },
                             backupProgressText = backupProgressText,
                             onCancelTagBackup = ::cancelTagBackup,
@@ -372,8 +367,49 @@ class MainActivity : ComponentActivity() {
                             onSavePlayerPreferences = ::savePlayerPreferences,
                             galleryPreferences = galleryPreferences,
                             onSaveGalleryPreferences = ::saveGalleryPreferences,
-                            onPlay = { queue, index -> playingQueue = queue; playingIndex = index }
+                            pendingQueue = queuedVideos,
+                            onSetPendingQueue = { queuedVideos = it.distinctBy { video -> video.uri.toString() } },
+                            onPlayQueue = {
+                                if (queuedVideos.isNotEmpty()) {
+                                    playingQueue = queuedVideos
+                                    playingIndex = 0
+                                    isPlayingCustomQueue = true
+                                }
+                            },
+                            visible = playingIndex !in playingQueue.indices,
+                            onPlay = { queue, index ->
+                                playingQueue = queue
+                                playingIndex = index
+                                isPlayingCustomQueue = false
+                            }
                         )
+                    if (playingIndex in playingQueue.indices) {
+                        InAppVideoPlayer(
+                                videos = playingQueue,
+                                allVideos = videoItems,
+                                tags = tags,
+                                startIndex = playingIndex,
+                                playbackPositions = playbackPositions,
+                                folderAutoplayModes = folderPlaybackSettings.associate { it.sourceUri to it.autoplayMode },
+                                preferences = playerPreferences,
+                                volumeWarningEnabled = playerPreferences.volumeWarning,
+                                volumeWarningThreshold = playerPreferences.volumeWarningThreshold,
+                                isCustomQueue = isPlayingCustomQueue,
+                                onQueueChange = { queue, index ->
+                                    playingQueue = queue
+                                    playingIndex = index
+                                    queuedVideos = queue
+                                    isPlayingCustomQueue = true
+                                },
+                                onSavePosition = ::savePlaybackPosition,
+                                onSavePlayerPreferences = ::savePlayerPreferences,
+                                onEditTags = ::editTags,
+                                onClose = {
+                                    playingIndex = -1
+                                    if (!isPlayingCustomQueue) playingQueue = emptyList()
+                                }
+                            )
+                        }
                     }
                 }
                 }
@@ -642,9 +678,9 @@ class MainActivity : ComponentActivity() {
                 val pending = runCatching { JSONArray(getSharedPreferences("gallery_library", MODE_PRIVATE)
                     .getString("pending_tag_restore", "[]") ?: "[]") }.getOrDefault(JSONArray())
                 for (i in 0 until pending.length()) records.put(pending.get(i))
-                val document = JSONObject().put("format", "GalleryTagBackup").put("version", 1)
+                val document = JSONObject().put("format", "GalleryTagBackup").put("version", 2)
                     .put("createdAt", System.currentTimeMillis()).put("tags", JSONArray().also { array -> allTags.forEach { array.put(it.name) } })
-                    .put("videos", records).toString(2)
+                    .put("videos", records).put("settings", preferencesBackupJson(tagsById)).toString(2)
                 withContext(Dispatchers.IO) {
                     contentResolver.openOutputStream(destination)?.use { it.write(document.toByteArray(Charsets.UTF_8)) }
                         ?: error("Couldn't create the backup file")
@@ -656,6 +692,184 @@ class MainActivity : ComponentActivity() {
                 operationNotice = "Couldn't save the tag backup. Check that the selected destination is writable."
             } finally { backupProgressText = null; tagBackupJob = null }
         }
+    }
+
+    private fun preferencesBackupJson(tagNamesById: Map<Long, String>): JSONObject {
+        val gallery = galleryPreferences
+        val player = playerPreferences
+        val shorts = shortsPreferences
+        val galleryJson = JSONObject()
+            .put("automaticTagsEnabled", gallery.automaticTagsEnabled)
+            .put("automaticResolutionTags", gallery.automaticResolutionTags)
+            .put("automaticOrientationTags", gallery.automaticOrientationTags)
+            .put("automaticAudioTags", gallery.automaticAudioTags)
+            .put("automaticAspectRatioTags", gallery.automaticAspectRatioTags)
+            .put("showGridFilename", gallery.showGridFilename)
+            .put("showGridDuration", gallery.showGridDuration)
+            .put("showPreviewResolutionBadge", gallery.showPreviewResolutionBadge)
+            .put("fastScrollHideDelayMs", gallery.fastScrollHideDelayMs)
+            .put("fastScrollAlwaysVisible", gallery.fastScrollAlwaysVisible)
+            .put("defaultLayout", gallery.defaultLayout)
+            .put("sortOrder", gallery.sortOrder)
+            .put("showGridInformation", gallery.showGridInformation)
+            .put("showGridModifiedDate", gallery.showGridModifiedDate)
+            .put("showGridResolution", gallery.showGridResolution)
+            .put("showGridSize", gallery.showGridSize)
+            .put("gridColumns", gallery.gridColumns)
+            .put("thumbnailSizeDp", gallery.thumbnailSizeDp)
+            .put("gridSpacingDp", gallery.gridSpacingDp)
+            .put("thumbnailRadiusDp", gallery.thumbnailRadiusDp)
+            .put("accentName", gallery.accentName)
+            .put("amoledBlack", gallery.amoledBlack)
+            .put("density", gallery.density)
+        val playerJson = JSONObject()
+            .put("brightnessSwipe", player.brightnessSwipe)
+            .put("volumeSwipe", player.volumeSwipe)
+            .put("horizontalSeek", player.horizontalSeek)
+            .put("doubleTapSeek", player.doubleTapSeek)
+            .put("doubleTapSeconds", player.doubleTapSeconds)
+            .put("volumeWarning", player.volumeWarning)
+            .put("volumeWarningThreshold", player.volumeWarningThreshold)
+            .put("showPlayerFileName", player.showPlayerFileName)
+            .put("showPlayerSourceFolder", player.showPlayerSourceFolder)
+            .put("showPlayerTags", player.showPlayerTags)
+            .put("showPlayerMetadata", player.showPlayerMetadata)
+            .put("showPlayerProgress", player.showPlayerProgress)
+        val shortsJson = JSONObject()
+            .put("maxDurationMs", shorts.maxDurationMs)
+            .put("orientation", shorts.orientation)
+            .put("excludeWatched", shorts.excludeWatched)
+            .put("shuffle", shorts.shuffle)
+            .put("scaling", shorts.scaling)
+            .put("resolutionFilters", shorts.resolutionFilters)
+        val tagRules = JSONArray()
+        val sourceNamesByUri = sources.associate { it.uri.toString() to it.name }
+        val folderRules = JSONArray()
+        shortsFilterRules.filter { it.targetType == "TAG" }.forEach { rule ->
+            tagNamesById[rule.targetId.toLongOrNull()]?.let { tagName ->
+                tagRules.put(JSONObject().put("tag", tagName).put("included", rule.included))
+            }
+        }
+        shortsFilterRules.filter { it.targetType == "FOLDER" }.forEach { rule ->
+            sourceNamesByUri[rule.targetId]?.let { folderName ->
+                folderRules.put(JSONObject().put("folder", folderName).put("included", rule.included))
+            }
+        }
+        val folderPlayback = JSONArray()
+        folderPlaybackSettings.forEach { setting ->
+            sourceNamesByUri[setting.sourceUri]?.let { folderName ->
+                folderPlayback.put(JSONObject().put("folder", folderName).put("autoplayMode", setting.autoplayMode))
+            }
+        }
+        return JSONObject().put("gallery", galleryJson).put("player", playerJson)
+            .put("shorts", shortsJson).put("shortsTagRules", tagRules)
+            .put("shortsFolderRules", folderRules).put("folderPlayback", folderPlayback)
+    }
+
+    private suspend fun restorePreferencesBackup(settings: JSONObject) {
+        val galleryJson = settings.optJSONObject("gallery")
+        val playerJson = settings.optJSONObject("player")
+        val shortsJson = settings.optJSONObject("shorts")
+        fun JSONObject.bool(key: String, current: Boolean) = if (has(key)) optBoolean(key, current) else current
+        fun JSONObject.int(key: String, current: Int) = if (has(key)) optInt(key, current) else current
+        fun JSONObject.long(key: String, current: Long) = if (has(key)) optLong(key, current) else current
+        fun JSONObject.string(key: String, current: String) = if (has(key)) optString(key, current) else current
+
+        val oldGallery = galleryPreferences
+        val nextGallery = galleryJson?.let { json -> oldGallery.copy(
+            automaticTagsEnabled = json.bool("automaticTagsEnabled", oldGallery.automaticTagsEnabled),
+            automaticResolutionTags = json.bool("automaticResolutionTags", oldGallery.automaticResolutionTags),
+            automaticOrientationTags = json.bool("automaticOrientationTags", oldGallery.automaticOrientationTags),
+            automaticAudioTags = json.bool("automaticAudioTags", oldGallery.automaticAudioTags),
+            automaticAspectRatioTags = json.bool("automaticAspectRatioTags", oldGallery.automaticAspectRatioTags),
+            showGridFilename = json.bool("showGridFilename", oldGallery.showGridFilename),
+            showGridDuration = json.bool("showGridDuration", oldGallery.showGridDuration),
+            showPreviewResolutionBadge = json.bool("showPreviewResolutionBadge", oldGallery.showPreviewResolutionBadge),
+            fastScrollHideDelayMs = json.int("fastScrollHideDelayMs", oldGallery.fastScrollHideDelayMs).coerceIn(500, 5000),
+            fastScrollAlwaysVisible = json.bool("fastScrollAlwaysVisible", oldGallery.fastScrollAlwaysVisible),
+            defaultLayout = json.string("defaultLayout", oldGallery.defaultLayout).takeIf { it in setOf("GRID", "LIST") } ?: oldGallery.defaultLayout,
+            sortOrder = json.string("sortOrder", oldGallery.sortOrder).takeIf { value -> LibrarySort.entries.any { it.name == value } } ?: oldGallery.sortOrder,
+            showGridInformation = json.bool("showGridInformation", oldGallery.showGridInformation),
+            showGridModifiedDate = json.bool("showGridModifiedDate", oldGallery.showGridModifiedDate),
+            showGridResolution = json.bool("showGridResolution", oldGallery.showGridResolution),
+            showGridSize = json.bool("showGridSize", oldGallery.showGridSize),
+            gridColumns = json.int("gridColumns", oldGallery.gridColumns).let { if (it in setOf(0, 2, 3, 4)) it else oldGallery.gridColumns },
+            thumbnailSizeDp = json.int("thumbnailSizeDp", oldGallery.thumbnailSizeDp).coerceIn(64, 250),
+            gridSpacingDp = json.int("gridSpacingDp", oldGallery.gridSpacingDp).coerceIn(0, 24),
+            thumbnailRadiusDp = json.int("thumbnailRadiusDp", oldGallery.thumbnailRadiusDp).coerceIn(0, 32),
+            accentName = json.string("accentName", oldGallery.accentName).takeIf { it in setOf("Lavender", "Blue", "Green", "Rose", "Amber") } ?: oldGallery.accentName,
+            amoledBlack = json.bool("amoledBlack", oldGallery.amoledBlack),
+            density = json.string("density", oldGallery.density).takeIf { it in setOf("COMPACT", "COMFORTABLE", "SPACIOUS") } ?: oldGallery.density
+        ) } ?: oldGallery
+
+        val oldPlayer = playerPreferences
+        val nextPlayer = playerJson?.let { json -> oldPlayer.copy(
+            brightnessSwipe = json.bool("brightnessSwipe", oldPlayer.brightnessSwipe),
+            volumeSwipe = json.bool("volumeSwipe", oldPlayer.volumeSwipe),
+            horizontalSeek = json.bool("horizontalSeek", oldPlayer.horizontalSeek),
+            doubleTapSeek = json.bool("doubleTapSeek", oldPlayer.doubleTapSeek),
+            doubleTapSeconds = json.int("doubleTapSeconds", oldPlayer.doubleTapSeconds).coerceIn(1, 120),
+            volumeWarning = json.bool("volumeWarning", oldPlayer.volumeWarning),
+            volumeWarningThreshold = json.int("volumeWarningThreshold", oldPlayer.volumeWarningThreshold).coerceIn(1, 99),
+            showPlayerFileName = json.bool("showPlayerFileName", oldPlayer.showPlayerFileName),
+            showPlayerSourceFolder = json.bool("showPlayerSourceFolder", oldPlayer.showPlayerSourceFolder),
+            showPlayerTags = json.bool("showPlayerTags", oldPlayer.showPlayerTags),
+            showPlayerMetadata = json.bool("showPlayerMetadata", oldPlayer.showPlayerMetadata),
+            showPlayerProgress = json.bool("showPlayerProgress", oldPlayer.showPlayerProgress)
+        ) } ?: oldPlayer
+
+        val oldShorts = shortsPreferences
+        val nextShorts = shortsJson?.let { json -> oldShorts.copy(
+            maxDurationMs = json.long("maxDurationMs", oldShorts.maxDurationMs).coerceAtLeast(1L),
+            orientation = json.string("orientation", oldShorts.orientation).takeIf { it in setOf("VERTICAL", "HORIZONTAL", "BOTH") } ?: oldShorts.orientation,
+            excludeWatched = json.bool("excludeWatched", oldShorts.excludeWatched),
+            shuffle = json.bool("shuffle", oldShorts.shuffle),
+            scaling = json.string("scaling", oldShorts.scaling).takeIf { it in setOf("FIT", "STRETCH") } ?: oldShorts.scaling,
+            resolutionFilters = json.string("resolutionFilters", oldShorts.resolutionFilters)
+        ) } ?: oldShorts
+
+        database.withTransaction {
+            database.galleryPreferencesDao().save(nextGallery)
+            database.playerPreferencesDao().save(nextPlayer)
+            database.shortsDao().savePreferences(nextShorts)
+            val savedTagRules = settings.optJSONArray("shortsTagRules")
+            if (savedTagRules != null) {
+                database.shortsDao().getAllRules().filter { it.targetType == "TAG" }
+                    .forEach { database.shortsDao().clearRule(it.targetType, it.targetId) }
+                val idsByName = database.tagDao().getAll().associate { it.name.lowercase() to it.id }
+                for (i in 0 until savedTagRules.length()) {
+                    val rule = savedTagRules.optJSONObject(i) ?: continue
+                    val id = idsByName[rule.optString("tag").lowercase()] ?: continue
+                    database.shortsDao().saveRule(ShortsFilterRuleEntity("TAG", id.toString(), rule.optBoolean("included", true)))
+                }
+            }
+            val savedFolderRules = settings.optJSONArray("shortsFolderRules")
+            if (savedFolderRules != null) {
+                database.shortsDao().getAllRules().filter { it.targetType == "FOLDER" }
+                    .forEach { database.shortsDao().clearRule(it.targetType, it.targetId) }
+                for (i in 0 until savedFolderRules.length()) {
+                    val rule = savedFolderRules.optJSONObject(i) ?: continue
+                    sources.filter { it.name.equals(rule.optString("folder"), ignoreCase = true) }.forEach { source ->
+                        database.shortsDao().saveRule(ShortsFilterRuleEntity("FOLDER", source.uri.toString(), rule.optBoolean("included", true)))
+                    }
+                }
+            }
+            settings.optJSONArray("folderPlayback")?.let { savedPlayback ->
+                for (i in 0 until savedPlayback.length()) {
+                    val setting = savedPlayback.optJSONObject(i) ?: continue
+                    val mode = setting.optString("autoplayMode")
+                    if (mode !in setOf("NEXT", "REPEAT", "STOP")) continue
+                    sources.filter { it.name.equals(setting.optString("folder"), ignoreCase = true) }.forEach { source ->
+                        database.folderPlaybackSettingsDao().save(FolderPlaybackSettingsEntity(source.uri.toString(), mode))
+                    }
+                }
+            }
+        }
+        galleryPreferences = nextGallery
+        playerPreferences = nextPlayer
+        shortsPreferences = nextShorts
+        shortsFilterRules = database.shortsDao().getAllRules()
+        folderPlaybackSettings = database.folderPlaybackSettingsDao().getAll()
     }
 
     private fun importTagBackup(source: Uri) {
@@ -717,7 +931,11 @@ class MainActivity : ComponentActivity() {
                 }
                 getSharedPreferences("gallery_library", MODE_PRIVATE).edit()
                     .putString("pending_tag_restore", unresolved.toString()).apply()
-                operationNotice = "Restored tags for $restoredCount videos. ${unresolved.length()} unmatched video records were kept for later recovery."
+                val restoredSettings = json.optJSONObject("settings") != null
+                json.optJSONObject("settings")?.let { restorePreferencesBackup(it) }
+                operationNotice = if (restoredSettings)
+                    "Restored tags for $restoredCount videos and app settings. ${unresolved.length()} unmatched video records were kept for later recovery."
+                else "Restored tags for $restoredCount videos. This older backup has no saved app settings. ${unresolved.length()} unmatched video records were kept for later recovery."
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -1303,12 +1521,20 @@ private fun LibraryScreen(
     onSavePlayerPreferences: (PlayerPreferencesEntity) -> Unit,
     galleryPreferences: GalleryPreferencesEntity,
     onSaveGalleryPreferences: (GalleryPreferencesEntity) -> Unit,
+    pendingQueue: List<VideoEntry>,
+    onSetPendingQueue: (List<VideoEntry>) -> Unit,
+    onPlayQueue: () -> Unit,
+    visible: Boolean,
     onPlay: (List<VideoEntry>, Int) -> Unit
 ) {
     var selectedSource by remember { mutableStateOf<Uri?>(null) }
     var searchQuery by remember { mutableStateOf("") }
-    var sort by remember { mutableStateOf(LibrarySort.NAME_ASC) }
-    var layout by remember { mutableStateOf(LibraryLayout.GRID) }
+    var sort by remember(galleryPreferences.sortOrder) {
+        mutableStateOf(LibrarySort.entries.firstOrNull { it.name == galleryPreferences.sortOrder } ?: LibrarySort.NAME_ASC)
+    }
+    var layout by remember(galleryPreferences.defaultLayout) {
+        mutableStateOf(LibraryLayout.entries.firstOrNull { it.name == galleryPreferences.defaultLayout } ?: LibraryLayout.GRID)
+    }
     var showManageSources by remember { mutableStateOf(false) }
     var showFileActions by remember { mutableStateOf(false) }
     var showRenameVideo by remember { mutableStateOf(false) }
@@ -1318,7 +1544,10 @@ private fun LibraryScreen(
     var duplicateActionVideo by remember { mutableStateOf<VideoEntry?>(null) }
     var duplicateActionType by remember { mutableStateOf("") }
     var showAppSettings by remember { mutableStateOf(false) }
-    var showQuickSettings by remember { mutableStateOf(false) }
+    var settingsPage by remember { mutableStateOf<String?>(null) }
+    var showFilterPanel by remember { mutableStateOf(false) }
+    var showLayoutPanel by remember { mutableStateOf(false) }
+    var showQueue by remember { mutableStateOf(false) }
     var tagsSection by remember { mutableStateOf("MANUAL") }
     var showHiddenVideos by remember { mutableStateOf(false) }
     var currentTab by remember { mutableStateOf(LibraryTab.FOLDERS) }
@@ -1412,17 +1641,18 @@ private fun LibraryScreen(
             } }.toList()
     }
 
-    BackHandler(enabled = currentTab == LibraryTab.FOLDERS && folderContentsOpen) {
+    BackHandler(enabled = visible && currentTab == LibraryTab.FOLDERS && folderContentsOpen) {
         folderContentsOpen = false
         selectedSource = null
         selectionMode = false
         selectedVideoUris = emptySet()
     }
 
-    Box(Modifier.fillMaxSize().statusBarsPadding()) {
+    Box(Modifier.fillMaxSize().statusBarsPadding().alpha(if (visible) 1f else 0f)) {
       Column(Modifier.fillMaxSize()) {
         if (currentTab != LibraryTab.SHORTS) Row(
-            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
                 .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1465,6 +1695,9 @@ private fun LibraryScreen(
             IconButton(onClick = { showAppSettings = true }) {
                 Icon(Icons.Default.Settings, contentDescription = "Settings")
             }
+            if (pendingQueue.isNotEmpty()) IconButton(onClick = { showQueue = true }) {
+                Icon(Icons.Default.QueueMusic, contentDescription = "Playback queue")
+            }
         }
 
         if (selectionMode) {
@@ -1473,8 +1706,15 @@ private fun LibraryScreen(
                 TextButton(onClick = {
                     selectedVideoUris = if (displayedVideos.all { it.uri.toString() in selectedVideoUris }) emptySet()
                         else displayedVideos.map { it.uri.toString() }.toSet()
+                    if (selectedVideoUris.isEmpty()) selectionMode = false
                 }) { Text(if (displayedVideos.isNotEmpty() && displayedVideos.all { it.uri.toString() in selectedVideoUris }) "Clear all" else "Select all") }
                 TextButton(onClick = { showAssignTags = true }, enabled = selectedVideoUris.isNotEmpty()) { Text("Tag") }
+                TextButton(onClick = {
+                    val additions = displayedVideos.filter { it.uri.toString() in selectedVideoUris }
+                    onSetPendingQueue((pendingQueue + additions).distinctBy { it.uri.toString() })
+                    selectionMode = false
+                    selectedVideoUris = emptySet()
+                }, enabled = selectedVideoUris.isNotEmpty()) { Text("Queue") }
                 TextButton(onClick = { showFileActions = true }, enabled = selectedVideoUris.isNotEmpty()) { Text("Files") }
                 TextButton(onClick = { selectionMode = false; selectedVideoUris = emptySet() }) { Text("Done") }
             }
@@ -1562,6 +1802,8 @@ private fun LibraryScreen(
                             galleryPreferences.automaticOrientationTags) { onSaveGalleryPreferences(galleryPreferences.copy(automaticOrientationTags = it)) }
                         SettingsSwitchCard("Audio presence", "Tag whether a video contains audio.", Icons.Default.PlayArrow,
                             galleryPreferences.automaticAudioTags) { onSaveGalleryPreferences(galleryPreferences.copy(automaticAudioTags = it)) }
+                        SettingsSwitchCard("Aspect ratio", "Tag videos by their width-to-height ratio.", Icons.Default.Tune,
+                            galleryPreferences.automaticAspectRatioTags) { onSaveGalleryPreferences(galleryPreferences.copy(automaticAspectRatioTags = it)) }
                         HorizontalDivider(Modifier.padding(vertical = 12.dp))
                         val automaticTags = videos.flatMap { automaticTagLabels(it, galleryPreferences) }.toSortedSet()
                         Text("Available tags", style = MaterialTheme.typography.titleSmall)
@@ -1577,6 +1819,7 @@ private fun LibraryScreen(
                 playerPreferences = playerPreferences,
                 galleryPreferences = galleryPreferences,
                 onSaveGalleryPreferences = onSaveGalleryPreferences,
+                isActive = visible,
                 watchedUris = watchedShorts, playbackPositions = playbackPositions,
                 onSavePosition = onSavePosition, onMarkWatched = onMarkShortWatched,
                 onResetWatched = onResetShortsWatched,
@@ -1605,14 +1848,26 @@ private fun LibraryScreen(
 
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Spacer(Modifier.weight(1f))
-                    Text("${displayedVideos.size}", style = MaterialTheme.typography.labelMedium,
+                    Text("${displayedVideos.size}", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    IconButton(onClick = { showQuickSettings = true }) {
-                        BadgedBox(badge = { if (selectedFilterCount > 0) Badge { Text("$selectedFilterCount") } }) {
-                            Icon(Icons.Default.Tune, contentDescription = "Quick settings")
+                    TextButton(onClick = { showFilterPanel = true }) {
+                        BadgedBox(badge = { if (selectedFilterCount + activeTagFilter.size > 0) Badge { Text("${selectedFilterCount + activeTagFilter.size}") } }) {
+                            Text("Filters")
                         }
                     }
+                    Box {
+                        TextButton(onClick = { showSortMenu = true }) { Text("Sort By") }
+                        DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                            LibrarySort.entries.forEach { option ->
+                                DropdownMenuItem(text = { Text(option.label) }, onClick = {
+                                    sort = option
+                                    onSaveGalleryPreferences(galleryPreferences.copy(sortOrder = option.name))
+                                    showSortMenu = false
+                                })
+                            }
+                        }
+                    }
+                    TextButton(onClick = { showLayoutPanel = true }) { Text("Layout") }
                 }
 
                 if (isScanning) {
@@ -1659,9 +1914,11 @@ private fun LibraryScreen(
                             val selected = video.uri.toString() in selectedVideoUris
                             Card(Modifier.fillMaxWidth().combinedClickable(
                                 onClick = {
-                                    if (selectionMode) selectedVideoUris = if (selected) selectedVideoUris - video.uri.toString()
-                                        else selectedVideoUris + video.uri.toString()
-                                    else onPlay(displayedVideos, displayedVideos.indexOf(video))
+                                    if (selectionMode) {
+                                        selectedVideoUris = if (selected) selectedVideoUris - video.uri.toString()
+                                            else selectedVideoUris + video.uri.toString()
+                                        if (selectedVideoUris.isEmpty()) selectionMode = false
+                                    } else onPlay(displayedVideos, displayedVideos.indexOf(video))
                                 },
                                 onLongClick = { selectionMode = true; selectedVideoUris = selectedVideoUris + video.uri.toString() }
                             ), colors = CardDefaults.cardColors(containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
@@ -1678,15 +1935,15 @@ private fun LibraryScreen(
                                             }
                                         }
                                         if (galleryPreferences.showPreviewResolutionBadge) videoResolutionLabel(video)?.let { resolution ->
-                                            Surface(Modifier.align(Alignment.BottomStart).padding(6.dp), color = Color.Black.copy(alpha = 0.78f),
+                                            Surface(Modifier.align(Alignment.TopStart).padding(6.dp), color = Color.Black.copy(alpha = 0.78f),
                                                 shape = RoundedCornerShape(6.dp)) {
-                                                Text(resolution, Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                                Text("#$resolution", Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                                                     style = MaterialTheme.typography.labelSmall, color = Color.White)
                                             }
                                         }
                                         val imageTag = if (galleryPreferences.showGridInformation) tags.firstOrNull { it.id in video.tagIds }?.name
                                             ?: automaticTagLabels(video, galleryPreferences).firstOrNull() else null
-                                        imageTag?.let { tag -> Surface(Modifier.align(Alignment.TopStart).padding(6.dp),
+                                        imageTag?.let { tag -> Surface(Modifier.align(Alignment.BottomStart).padding(6.dp),
                                             color = Color.Black.copy(alpha = 0.72f), shape = RoundedCornerShape(6.dp)) {
                                             Text("#$tag", Modifier.padding(horizontal = 6.dp, vertical = 3.dp), maxLines = 1,
                                                 style = MaterialTheme.typography.labelSmall, color = Color.White)
@@ -1736,9 +1993,11 @@ private fun LibraryScreen(
                             val selected = video.uri.toString() in selectedVideoUris
                             Card(Modifier.fillMaxWidth().combinedClickable(
                                 onClick = {
-                                    if (selectionMode) selectedVideoUris = if (selected) selectedVideoUris - video.uri.toString()
-                                        else selectedVideoUris + video.uri.toString()
-                                    else onPlay(displayedVideos, displayedVideos.indexOf(video))
+                                    if (selectionMode) {
+                                        selectedVideoUris = if (selected) selectedVideoUris - video.uri.toString()
+                                            else selectedVideoUris + video.uri.toString()
+                                        if (selectedVideoUris.isEmpty()) selectionMode = false
+                                    } else onPlay(displayedVideos, displayedVideos.indexOf(video))
                                 },
                                 onLongClick = { selectionMode = true; selectedVideoUris = selectedVideoUris + video.uri.toString() }
                             ), colors = CardDefaults.cardColors(containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
@@ -1748,9 +2007,9 @@ private fun LibraryScreen(
                                         .clip(RoundedCornerShape(galleryPreferences.thumbnailRadiusDp.dp))) {
                                         VideoThumbnail(video, Modifier.fillMaxSize())
                                         if (galleryPreferences.showPreviewResolutionBadge) videoResolutionLabel(video)?.let { resolution ->
-                                            Surface(Modifier.align(Alignment.BottomStart).padding(4.dp), color = Color.Black.copy(alpha = 0.78f),
+                                            Surface(Modifier.align(Alignment.TopStart).padding(4.dp), color = Color.Black.copy(alpha = 0.78f),
                                                 shape = RoundedCornerShape(5.dp)) {
-                                                Text(resolution, Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                                Text("#$resolution", Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
                                                     style = MaterialTheme.typography.labelSmall, color = Color.White)
                                             }
                                         }
@@ -1815,99 +2074,95 @@ private fun LibraryScreen(
               Icon(Icons.Default.Shuffle, contentDescription = "Shuffle videos")
           }
       }
+      if (visible && showQueue) PlaybackQueueDialog(
+          videos = pendingQueue,
+          allVideos = videos,
+          currentIndex = -1,
+          onChange = onSetPendingQueue,
+          onPlay = { showQueue = false; onPlayQueue() },
+          onDismiss = { showQueue = false }
+      )
     }
 
-    if (showQuickSettings) {
-        var draftLayout by remember { mutableStateOf(layout) }
-        var draftSort by remember { mutableStateOf(sort) }
-        var draftSize by remember { mutableIntStateOf(galleryPreferences.thumbnailSizeDp) }
-        var draftOrientation by remember { mutableStateOf(orientationFilter) }
-        var draftAudio by remember { mutableStateOf(audioFilter) }
-        var draftResolution by remember { mutableStateOf(resolutionFilter) }
-        var draftAspect by remember { mutableStateOf(aspectFilter) }
-        ModalBottomSheet(onDismissRequest = { showQuickSettings = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
-            Column(Modifier.fillMaxWidth().heightIn(max = 680.dp).verticalScroll(rememberScrollState())
-                .padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 16.dp)) {
-                Text("Quick Settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text("Choose how this folder is displayed.", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp, bottom = 14.dp))
-                Text("Layout", style = MaterialTheme.typography.titleSmall)
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                    listOf(LibraryLayout.GRID to "Grid", LibraryLayout.LIST to "List").forEachIndexed { index, (option, label) ->
-                        SegmentedButton(selected = draftLayout == option, onClick = { draftLayout = option },
-                            shape = SegmentedButtonDefaults.itemShape(index, 2)) { Text(label) }
-                    }
-                }
-                if (draftLayout == LibraryLayout.GRID) {
-                    Text("Preview size", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 14.dp))
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(92 to "Compact", 108 to "Comfortable", 136 to "Large").forEach { (size, label) ->
-                            FilterChip(selected = draftSize == size || (label == "Comfortable" && draftSize !in setOf(92, 136)),
-                                onClick = { draftSize = size }, label = { Text(label) })
-                        }
-                    }
-                }
-                Text("Sort by", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 14.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 4.dp)) {
-                    LibrarySort.entries.chunked(3).forEach { group ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            group.forEach { option ->
-                                FilterChip(selected = draftSort == option, onClick = { draftSort = option },
-                                    label = { Text(option.label.substringBefore(" · "), maxLines = 1) })
-                            }
-                        }
-                    }
-                }
-                Row(Modifier.fillMaxWidth().padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Filters", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                    TextButton(onClick = {
-                        draftOrientation = OrientationFilter.ANY; draftAudio = AudioFilter.ANY
-                        draftResolution = ResolutionFilter.ANY; draftAspect = AspectFilter.ANY
-                    }) { Text("Clear all") }
-                }
-                QuickFilterRow("Orientation", OrientationFilter.entries.map { it to when (it) {
-                    OrientationFilter.ANY -> "Any"; OrientationFilter.PORTRAIT -> "Portrait"
-                    OrientationFilter.LANDSCAPE -> "Landscape"; OrientationFilter.SQUARE -> "Square"
-                } }, draftOrientation) { draftOrientation = it }
-                QuickFilterRow("Resolution", ResolutionFilter.entries.map { it to when (it) {
-                    ResolutionFilter.ANY -> "Any"; ResolutionFilter.HD -> "HD 720p+"
-                    ResolutionFilter.FULL_HD -> "1080p+"; ResolutionFilter.UHD -> "UHD 2160p+"
-                } }, draftResolution) { draftResolution = it }
-                QuickFilterRow("Audio", AudioFilter.entries.map { it to when (it) {
-                    AudioFilter.ANY -> "Any"; AudioFilter.WITH_AUDIO -> "With audio"; AudioFilter.WITHOUT_AUDIO -> "No audio"
-                } }, draftAudio) { draftAudio = it }
-                QuickFilterRow("Aspect ratio", AspectFilter.entries.map { it to when (it) {
-                    AspectFilter.ANY -> "Any"; AspectFilter.WIDE -> "Wide"; AspectFilter.STANDARD -> "Standard"; AspectFilter.TALL -> "Tall"
-                } }, draftAspect) { draftAspect = it }
-                if (tags.isNotEmpty()) OutlinedButton(onClick = { showQuickSettings = false; showTagFilter = true },
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+    if (visible) {
+    if (showFilterPanel) ModalBottomSheet(onDismissRequest = { showFilterPanel = false },
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)) {
+        Column(Modifier.fillMaxWidth().heightIn(max = 680.dp).verticalScroll(rememberScrollState())
+            .padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 22.dp)) {
+            Text("Filters", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text("Changes apply immediately.", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Video properties", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                TextButton(onClick = {
+                    orientationFilter = OrientationFilter.ANY; audioFilter = AudioFilter.ANY
+                    resolutionFilter = ResolutionFilter.ANY; aspectFilter = AspectFilter.ANY
+                }) { Text("Clear") }
+            }
+            QuickFilterRow("Orientation", OrientationFilter.entries.map { it to when (it) {
+                OrientationFilter.ANY -> "Any"; OrientationFilter.PORTRAIT -> "Portrait"
+                OrientationFilter.LANDSCAPE -> "Landscape"; OrientationFilter.SQUARE -> "Square"
+            } }, orientationFilter) { orientationFilter = it }
+            QuickFilterRow("Resolution", ResolutionFilter.entries.map { it to when (it) {
+                ResolutionFilter.ANY -> "Any"; ResolutionFilter.HD -> "HD 720p+"
+                ResolutionFilter.FULL_HD -> "1080p+"; ResolutionFilter.UHD -> "UHD 2160p+"
+            } }, resolutionFilter) { resolutionFilter = it }
+            QuickFilterRow("Audio", AudioFilter.entries.map { it to when (it) {
+                AudioFilter.ANY -> "Any"; AudioFilter.WITH_AUDIO -> "With audio"; AudioFilter.WITHOUT_AUDIO -> "No audio"
+            } }, audioFilter) { audioFilter = it }
+            QuickFilterRow("Aspect ratio", AspectFilter.entries.map { it to when (it) {
+                AspectFilter.ANY -> "Any"; AspectFilter.WIDE -> "Wide"; AspectFilter.STANDARD -> "Standard"; AspectFilter.TALL -> "Tall"
+            } }, aspectFilter) { aspectFilter = it }
+            if (tags.isNotEmpty()) {
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                Text("Tags", style = MaterialTheme.typography.titleSmall)
+                TextButton(onClick = { showFilterPanel = false; showTagFilter = true }, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.Label, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
-                    Text(if (activeTagFilter.isEmpty()) "Choose tags" else "Tags · ${activeTagFilter.size} selected")
-                }
-                Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { showQuickSettings = false }) { Text("Cancel") }
-                    Spacer(Modifier.width(8.dp))
-                    Button(onClick = {
-                        layout = draftLayout; sort = draftSort
-                        if (galleryPreferences.thumbnailSizeDp != draftSize)
-                            onSaveGalleryPreferences(galleryPreferences.copy(thumbnailSizeDp = draftSize))
-                        tileSizeDp = draftSize
-                        orientationFilter = draftOrientation; audioFilter = draftAudio
-                        resolutionFilter = draftResolution; aspectFilter = draftAspect
-                        showQuickSettings = false
-                    }) { Text("Done") }
+                    Text(if (activeTagFilter.isEmpty()) "Choose tags" else "${activeTagFilter.size} selected · edit tags")
                 }
             }
         }
     }
 
+    if (showLayoutPanel) ModalBottomSheet(onDismissRequest = { showLayoutPanel = false },
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 22.dp)) {
+            Text("Layout", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text("Changes apply immediately.", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp, bottom = 12.dp))
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                listOf(LibraryLayout.GRID to "Grid", LibraryLayout.LIST to "List").forEachIndexed { index, (option, label) ->
+                    SegmentedButton(selected = layout == option, onClick = {
+                        layout = option
+                        onSaveGalleryPreferences(galleryPreferences.copy(defaultLayout = option.name))
+                    },
+                        shape = SegmentedButtonDefaults.itemShape(index, 2)) { Text(label) }
+                }
+            }
+            Text("Preview size", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 14.dp))
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(92 to "Compact", 108 to "Comfortable", 136 to "Large").forEach { (size, label) ->
+                    FilterChip(selected = galleryPreferences.thumbnailSizeDp == size ||
+                        (label == "Comfortable" && galleryPreferences.thumbnailSizeDp !in setOf(92, 136)),
+                        onClick = {
+                            tileSizeDp = size
+                            onSaveGalleryPreferences(galleryPreferences.copy(thumbnailSizeDp = size))
+                        }, label = { Text(label) })
+                }
+            }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(0 to "Adaptive", 2 to "2 columns", 3 to "3 columns", 4 to "4 columns").forEach { (columns, title) ->
+                    FilterChip(selected = galleryPreferences.gridColumns == columns,
+                        onClick = { onSaveGalleryPreferences(galleryPreferences.copy(gridColumns = columns)) }, label = { Text(title) })
+                }
+            }
+        }
+    }
     if (showTagFilter) {
-        var draftTagIds by remember(showTagFilter) { mutableStateOf(selectedTagIds) }
-        var draftRequireAll by remember(showTagFilter) { mutableStateOf(requireAllTags) }
         AlertDialog(
             onDismissRequest = { showTagFilter = false },
             title = { Text("Filter by tags") },
@@ -1916,36 +2171,29 @@ private fun LibraryScreen(
                     Text("Show videos matching", style = MaterialTheme.typography.labelLarge)
                     Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = !draftRequireAll, onClick = { draftRequireAll = false },
+                        FilterChip(selected = !requireAllTags, onClick = { requireAllTags = false },
                             label = { Text("Any selected") })
-                        FilterChip(selected = draftRequireAll, onClick = { draftRequireAll = true },
+                        FilterChip(selected = requireAllTags, onClick = { requireAllTags = true },
                             label = { Text("All selected") })
                     }
-                    Text(if (draftTagIds.isEmpty()) "No tags selected · all videos" else "${draftTagIds.size} selected",
+                    Text(if (selectedTagIds.isEmpty()) "No tags selected · all videos" else "${selectedTagIds.size} selected",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                         tags.forEach { tag ->
                             Row(Modifier.fillMaxWidth().clickable {
-                                draftTagIds = if (tag.id in draftTagIds) draftTagIds - tag.id else draftTagIds + tag.id
+                                selectedTagIds = if (tag.id in selectedTagIds) selectedTagIds - tag.id else selectedTagIds + tag.id
                             }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(checked = tag.id in draftTagIds, onCheckedChange = { checked ->
-                                    draftTagIds = if (checked) draftTagIds + tag.id else draftTagIds - tag.id
+                                Checkbox(checked = tag.id in selectedTagIds, onCheckedChange = { checked ->
+                                    selectedTagIds = if (checked) selectedTagIds + tag.id else selectedTagIds - tag.id
                                 })
                                 Text(tag.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                             }
                         }
                     }
-                    TextButton(onClick = { draftTagIds = emptySet() }) { Text("Clear selection") }
+                    TextButton(onClick = { selectedTagIds = emptySet() }) { Text("Clear selection") }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    selectedTagIds = draftTagIds
-                    requireAllTags = draftRequireAll
-                    showTagFilter = false
-                }) { Text("Apply") }
-            },
-            dismissButton = { TextButton(onClick = { showTagFilter = false }) { Text("Cancel") } }
+            confirmButton = { TextButton(onClick = { showTagFilter = false }) { Text("Done") } }
         )
     }
 
@@ -2116,6 +2364,8 @@ private fun LibraryScreen(
 
     if (showAppSettings) GallerySettingsDialog(
         onDismiss = { showAppSettings = false },
+        page = settingsPage,
+        onPageChange = { settingsPage = it },
         galleryPreferences = galleryPreferences, onSaveGalleryPreferences = onSaveGalleryPreferences,
         playerPreferences = playerPreferences, onSavePlayerPreferences = onSavePlayerPreferences,
         shortsPreferences = shortsPreferences, onSaveShortsPreferences = onSaveShortsPreferences,
@@ -2366,6 +2616,7 @@ private fun LibraryScreen(
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } }
         )
     }
+    }
 }
 
 @Composable
@@ -2383,7 +2634,7 @@ private fun automaticTagLabels(video: VideoEntry, preferences: GalleryPreference
         when {
             label == "With audio" || label == "No audio" -> preferences.automaticAudioTags
             label == "Portrait" || label == "Landscape" || label == "Square" -> preferences.automaticOrientationTags
-            label.startsWith("Aspect ") -> preferences.automaticOrientationTags
+            label.startsWith("Aspect ") -> preferences.automaticAspectRatioTags
             else -> preferences.automaticResolutionTags
         }
     }
@@ -2496,6 +2747,9 @@ private fun formatBytes(bytes: Long): String = when {
 @Composable
 private fun InAppVideoPlayer(
     videos: List<VideoEntry>,
+    allVideos: List<VideoEntry>,
+    isCustomQueue: Boolean,
+    onQueueChange: (List<VideoEntry>, Int) -> Unit,
     tags: List<TagEntity>,
     startIndex: Int,
     playbackPositions: Map<String, Long>,
@@ -2510,7 +2764,11 @@ private fun InAppVideoPlayer(
 ) {
     val context = LocalContext.current
     val activity = context as? ComponentActivity
+    val originalRequestedOrientation = remember { activity?.requestedOrientation ?: android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     val animationScope = rememberCoroutineScope()
+    val queueState = remember { mutableStateOf(videos) }
+    val customQueueState = rememberUpdatedState(isCustomQueue)
+    LaunchedEffect(videos) { queueState.value = videos }
     val videoFade = remember { Animatable(1f) }
     var transitioningVideo by remember { mutableStateOf(false) }
     val originalScreenBrightness = remember { activity?.window?.attributes?.screenBrightness ?: -1f }
@@ -2528,24 +2786,30 @@ private fun InAppVideoPlayer(
     var showSpeedMenu by remember { mutableStateOf(false) }
     var showPlayerSettings by remember { mutableStateOf(false) }
     var showPlayerTagPicker by remember { mutableStateOf(false) }
+    var showPlaybackQueue by remember { mutableStateOf(false) }
+    var showQueueEnded by remember { mutableStateOf(false) }
+    val configuration = LocalConfiguration.current
+    val portraitOrientation = configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
+    var seekFeedback by remember { mutableStateOf("") }
+    var seekFeedbackForward by remember { mutableStateOf(true) }
     var volumeWarningShown by remember { mutableStateOf(false) }
     var showVolumeWarning by remember { mutableStateOf(false) }
-    var playerTagIds by remember(currentIndex) { mutableStateOf(videos.getOrNull(currentIndex)?.tagIds.orEmpty()) }
+    var playerTagIds by remember(currentIndex) { mutableStateOf(queueState.value.getOrNull(currentIndex)?.tagIds.orEmpty()) }
     val savedPositions = remember { mutableStateMapOf<String, Long>().apply { putAll(playbackPositions) } }
     LaunchedEffect(playbackPositions) { playbackPositions.forEach { (uri, pos) -> savedPositions[uri] = pos } }
 
     val player = remember { ExoPlayer.Builder(context).build().apply { playWhenReady = true } }
 
     fun loadVideo(index: Int) {
-        if (index !in videos.indices) return
-        if (player.currentMediaItem != null && currentIndex in videos.indices && player.playbackState != Player.STATE_ENDED) {
-            val currentUri = videos[currentIndex].uri.toString()
+        if (index !in queueState.value.indices) return
+        if (player.currentMediaItem != null && currentIndex in queueState.value.indices && player.playbackState != Player.STATE_ENDED) {
+            val currentUri = queueState.value[currentIndex].uri.toString()
             val currentPosition = player.currentPosition.coerceAtLeast(0L)
             savedPositions[currentUri] = currentPosition
             onSavePosition(currentUri, currentPosition)
         }
         currentIndex = index
-        val video = videos[index]
+        val video = queueState.value[index]
         player.setMediaItem(MediaItem.fromUri(video.uri))
         player.prepare()
         player.repeatMode = if (repeatCurrent || folderAutoplayModes[video.sourceUri.toString()] == "REPEAT")
@@ -2567,16 +2831,19 @@ private fun InAppVideoPlayer(
             override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
-                    val video = videos.getOrNull(currentIndex) ?: return
-                    val mode = if (repeatCurrent) "REPEAT" else folderAutoplayModes[video.sourceUri.toString()] ?: "NEXT"
+                    val video = queueState.value.getOrNull(currentIndex) ?: return
+                        val mode = if (customQueueState.value) "NEXT" else if (repeatCurrent) "REPEAT" else folderAutoplayModes[video.sourceUri.toString()] ?: "NEXT"
                     when (mode) {
                         "REPEAT" -> player.seekTo(0)
                         "STOP" -> { player.pause(); controlsVisible = true }
-                        else -> if (currentIndex < videos.lastIndex) {
+                        else -> if (currentIndex < queueState.value.lastIndex) {
                             savedPositions[video.uri.toString()] = 0L
                             onSavePosition(video.uri.toString(), 0L)
                             loadVideo(currentIndex + 1)
-                        } else controlsVisible = true
+                        } else {
+                            controlsVisible = true
+                            if (customQueueState.value) showQueueEnded = true
+                        }
                     }
                 }
             }
@@ -2584,8 +2851,8 @@ private fun InAppVideoPlayer(
         player.addListener(listener)
         loadVideo(startIndex)
         onDispose {
-            if (currentIndex in videos.indices) {
-                val uri = videos[currentIndex].uri.toString()
+            if (currentIndex in queueState.value.indices) {
+                val uri = queueState.value[currentIndex].uri.toString()
                 val pos = player.currentPosition.coerceAtLeast(0L)
                 savedPositions[uri] = pos
                 onSavePosition(uri, pos)
@@ -2610,8 +2877,8 @@ private fun InAppVideoPlayer(
     }
     LaunchedEffect(player, currentIndex, isPlaying) {
         while (true) {
-            if (isPlaying && currentIndex in videos.indices && player.currentPosition > 0) {
-                val uri = videos[currentIndex].uri.toString()
+            if (isPlaying && currentIndex in queueState.value.indices && player.currentPosition > 0) {
+                val uri = queueState.value[currentIndex].uri.toString()
                 val currentPosition = player.currentPosition.coerceAtLeast(0L)
                 savedPositions[uri] = currentPosition
                 onSavePosition(uri, currentPosition)
@@ -2642,6 +2909,7 @@ private fun InAppVideoPlayer(
                 )
                 WindowCompat.setDecorFitsSystemWindows(window, true)
             }
+            activity?.requestedOrientation = originalRequestedOrientation
         }
     }
 
@@ -2670,7 +2938,9 @@ private fun InAppVideoPlayer(
                     if (!controlsLocked && preferences.doubleTapSeek) {
                         val delta = if (point.x < size.width / 2f) -preferences.doubleTapSeconds * 1000L else preferences.doubleTapSeconds * 1000L
                         player.seekTo((player.currentPosition + delta).coerceIn(0L, max(player.duration, 0L)))
-                        controlsVisible = true
+                        seekFeedbackForward = delta > 0
+                        seekFeedback = "${if (delta > 0) "+" else "−"}${preferences.doubleTapSeconds}s"
+                        animationScope.launch { delay(850); seekFeedback = "" }
                     }
                 })
             }
@@ -2682,7 +2952,7 @@ private fun InAppVideoPlayer(
                     onDragEnd = {
                         if (!controlsLocked && !transitioningVideo && preferences.horizontalSeek && kotlin.math.abs(totalHorizontal) > size.width * 0.14f) {
                             val target = if (totalHorizontal < 0f) currentIndex + 1 else currentIndex - 1
-                            if (target in videos.indices) {
+                            if (target in queueState.value.indices) {
                                 animationScope.launch {
                                     transitioningVideo = true
                                     videoFade.animateTo(0.12f, tween(150))
@@ -2729,13 +2999,22 @@ private fun InAppVideoPlayer(
                 Text("Unlock controls", Modifier.padding(start = 6.dp))
             }
         }
+        if (seekFeedback.isNotEmpty()) {
+            val feedbackAlpha by animateFloatAsState(1f, animationSpec = tween(120), label = "seekFeedback")
+            Surface(Modifier.align(if (seekFeedbackForward) Alignment.CenterEnd else Alignment.CenterStart)
+                .padding(horizontal = 34.dp).alpha(feedbackAlpha), shape = RoundedCornerShape(24.dp),
+                color = Color.Black.copy(alpha = 0.48f)) {
+                Text("${if (seekFeedbackForward) "»" else "«"}  $seekFeedback", color = Color.White,
+                    style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp))
+            }
+        }
         if (controlsVisible) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f)))
             Row(Modifier.fillMaxWidth().align(Alignment.TopCenter)
                 .background(Color.Black.copy(alpha = 0.34f)).padding(horizontal = 8.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White) }
-                Text("Video ${currentIndex + 1} of ${videos.size}", color = Color.White.copy(alpha = 0.88f),
+                Text("Video ${currentIndex + 1} of ${queueState.value.size}", color = Color.White.copy(alpha = 0.88f),
                     style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
             }
             Row(Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 30.dp),
@@ -2750,14 +3029,14 @@ private fun InAppVideoPlayer(
                         contentDescription = if (isPlaying) "Pause" else "Play", tint = Color.Black, modifier = Modifier.size(38.dp))
                 }
                 Spacer(Modifier.width(28.dp))
-                IconButton(onClick = { if (currentIndex < videos.lastIndex) loadVideo(currentIndex + 1) },
-                    enabled = currentIndex < videos.lastIndex) {
+                IconButton(onClick = { if (currentIndex < queueState.value.lastIndex) loadVideo(currentIndex + 1) },
+                    enabled = currentIndex < queueState.value.lastIndex) {
                     Icon(Icons.Default.SkipNext, contentDescription = "Next video", tint = Color.White, modifier = Modifier.size(42.dp))
                 }
             }
             Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().navigationBarsPadding()
                 .background(Color.Black.copy(alpha = 0.72f)).padding(start = 16.dp, end = 88.dp, top = 14.dp, bottom = 10.dp)) {
-                val currentVideo = videos.getOrNull(currentIndex)
+                val currentVideo = queueState.value.getOrNull(currentIndex)
                 if (preferences.showPlayerFileName) Text(currentVideo?.name.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleMedium, color = Color.White)
                 if (preferences.showPlayerSourceFolder) currentVideo?.let {
@@ -2816,9 +3095,17 @@ private fun InAppVideoPlayer(
                 PlayerRailAction("Tags", onClick = { showPlayerTagPicker = true }) {
                     Icon(Icons.Default.Label, contentDescription = null)
                 }
+                PlayerRailAction("Queue", onClick = { showPlaybackQueue = true }) {
+                    Icon(Icons.Default.QueueMusic, contentDescription = null)
+                }
+                PlayerRailAction(if (portraitOrientation) "Portrait" else "Landscape", onClick = {
+                    activity?.requestedOrientation = if (portraitOrientation)
+                        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                    else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }) { Icon(Icons.Default.ScreenRotation, contentDescription = null) }
                 PlayerRailAction("Repeat", selected = repeatCurrent, onClick = {
                     repeatCurrent = !repeatCurrent
-                    player.repeatMode = if (repeatCurrent || videos.getOrNull(currentIndex)?.let {
+                    player.repeatMode = if (repeatCurrent || queueState.value.getOrNull(currentIndex)?.let {
                         folderAutoplayModes[it.sourceUri.toString()] == "REPEAT"
                     } == true) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                 }) { Icon(Icons.Default.Repeat, contentDescription = null) }
@@ -2833,6 +3120,17 @@ private fun InAppVideoPlayer(
                 }
             }
         }
+        if (showPlaybackQueue) PlaybackQueueDialog(
+            videos = queueState.value,
+            allVideos = allVideos,
+            currentIndex = currentIndex,
+            onChange = { changed -> queueState.value = changed; onQueueChange(changed, currentIndex) },
+            onPlay = {},
+            onDismiss = { showPlaybackQueue = false }
+        )
+        if (showQueueEnded) AlertDialog(onDismissRequest = { showQueueEnded = false },
+            title = { Text("Queue ended") }, text = { Text("All queued videos have finished.") },
+            confirmButton = { TextButton(onClick = { showQueueEnded = false; onClose() }) { Text("Done") } })
         if (showPlayerSettings) AlertDialog(
             onDismissRequest = { showPlayerSettings = false },
             title = { Text("Player gestures") },
@@ -2882,14 +3180,14 @@ private fun InAppVideoPlayer(
                     tags.forEach { tag ->
                         val checked = tag.id in playerTagIds
                         Row(Modifier.fillMaxWidth().clickable {
-                            videos.getOrNull(currentIndex)?.uri?.toString()?.let { uri ->
+                            queueState.value.getOrNull(currentIndex)?.uri?.toString()?.let { uri ->
                                 playerTagIds = if (checked) playerTagIds - tag.id else playerTagIds + tag.id
                                 onEditTags(setOf(uri), setOf(tag.id), !checked)
                             }
                         }, verticalAlignment = Alignment.CenterVertically) {
                             Text(tag.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                             Checkbox(checked = checked, onCheckedChange = { shouldAdd ->
-                                videos.getOrNull(currentIndex)?.uri?.toString()?.let { uri ->
+                                queueState.value.getOrNull(currentIndex)?.uri?.toString()?.let { uri ->
                                     playerTagIds = if (shouldAdd) playerTagIds + tag.id else playerTagIds - tag.id
                                     onEditTags(setOf(uri), setOf(tag.id), shouldAdd)
                                 }
@@ -2976,6 +3274,66 @@ private fun <T> QuickFilterRow(label: String, options: List<Pair<T, String>>, se
 }
 
 @Composable
+private fun PlaybackQueueDialog(
+    videos: List<VideoEntry>,
+    allVideos: List<VideoEntry>,
+    currentIndex: Int,
+    onChange: (List<VideoEntry>) -> Unit,
+    onPlay: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var showAdd by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Playback queue · ${videos.size}") },
+        text = {
+            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                videos.forEachIndexed { index, video ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("${index + 1}.", Modifier.width(28.dp), style = MaterialTheme.typography.labelMedium)
+                        Column(Modifier.weight(1f)) {
+                            Text(if (index == currentIndex) "Now playing · ${video.name}" else video.name,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                            Text(video.sourceName, style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        IconButton(onClick = { if (index > currentIndex + 1) {
+                            val changed = videos.toMutableList(); val item = changed.removeAt(index); changed.add(index - 1, item); onChange(changed)
+                        } }, enabled = index > currentIndex + 1) { Icon(Icons.Default.ArrowUpward, "Move up") }
+                        IconButton(onClick = { if (index > currentIndex && index < videos.lastIndex) {
+                            val changed = videos.toMutableList(); val item = changed.removeAt(index); changed.add(index + 1, item); onChange(changed)
+                        } }, enabled = index > currentIndex && index < videos.lastIndex) { Icon(Icons.Default.ArrowDownward, "Move down") }
+                        IconButton(onClick = { if (index != currentIndex) onChange(videos.filterIndexed { i, _ -> i != index }) }, enabled = index != currentIndex) {
+                            Icon(Icons.Default.Close, "Remove")
+                        }
+                    }
+                }
+                if (videos.isEmpty()) Text("The queue is empty.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (showAdd) {
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    Text("Add videos", style = MaterialTheme.typography.titleSmall)
+                    allVideos.forEach { video ->
+                        val exists = videos.any { it.uri == video.uri }
+                        TextButton(onClick = { if (!exists) onChange(videos + video) }, enabled = !exists,
+                            modifier = Modifier.fillMaxWidth()) {
+                            Text(video.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Icon(if (exists) Icons.Default.Check else Icons.Default.Add, null)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onPlay, enabled = videos.isNotEmpty() && currentIndex < 0) { Text("Play queue") } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { showAdd = !showAdd }) { Text(if (showAdd) "Done adding" else "Add") }
+                TextButton(onClick = { onChange(emptyList()) }, enabled = videos.isNotEmpty() && currentIndex < 0) { Text("Clear") }
+            }
+        }
+    )
+}
+
+@Composable
 private fun SettingsCategoryCard(title: String, description: String, icon: ImageVector, onClick: () -> Unit) {
     Surface(onClick = onClick, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
@@ -3022,6 +3380,8 @@ private fun SettingsSectionTitle(title: String, description: String? = null) {
 @OptIn(ExperimentalMaterial3Api::class)
 private fun GallerySettingsDialog(
     onDismiss: () -> Unit,
+    page: String?,
+    onPageChange: (String?) -> Unit,
     galleryPreferences: GalleryPreferencesEntity,
     onSaveGalleryPreferences: (GalleryPreferencesEntity) -> Unit,
     playerPreferences: PlayerPreferencesEntity,
@@ -3040,13 +3400,13 @@ private fun GallerySettingsDialog(
     onImportTags: () -> Unit,
     onOpenShorts: () -> Unit
 ) {
-    var page by remember { mutableStateOf<String?>(null) }
     val pageTitles = mapOf("library" to "Library & Folder Appearance", "appearance" to "Appearance", "player" to "Player",
         "shorts" to "Shorts", "manage" to "Manage", "tags" to "Tags & Backup", "duplicates" to "Duplicates")
+    BackHandler(enabled = page != null) { onPageChange(null) }
     AlertDialog(onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (page != null) IconButton(onClick = { page = null }, modifier = Modifier.size(38.dp)) {
+                if (page != null) IconButton(onClick = { onPageChange(null) }, modifier = Modifier.size(38.dp)) {
                     Icon(Icons.Default.ArrowBack, "Back to settings")
                 }
                 Text(page?.let { pageTitles[it] } ?: "Settings", modifier = Modifier.padding(start = if (page == null) 0.dp else 6.dp),
@@ -3057,16 +3417,24 @@ private fun GallerySettingsDialog(
             if (page == null) Column(Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState())) {
                 Text("Choose a category", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 8.dp))
-                SettingsCategoryCard("Library & folders", "Grid, list, previews, and fast scroll", Icons.Default.Folder) { page = "library" }
-                SettingsCategoryCard("Appearance", "Accent, contrast, and interface density", Icons.Default.Settings) { page = "appearance" }
-                SettingsCategoryCard("Player", "Video details, gestures, and volume warning", Icons.Default.PlayArrow) { page = "player" }
-                SettingsCategoryCard("Shorts", "Feed duration, orientation, and resolution", Icons.Default.Shuffle) { page = "shorts" }
-                SettingsCategoryCard("Manage", "$sourceCount folders · $videoCount videos", Icons.Default.Tune) { page = "manage" }
-                SettingsCategoryCard("Tags & backup", "Manage tags and protect assignments", Icons.Default.Label) { page = "tags" }
-                SettingsCategoryCard("Duplicates", "Review duplicate and hidden videos", Icons.Default.ContentCopy) { page = "duplicates" }
+                SettingsCategoryCard("Library & folders", "Grid, list, previews, and fast scroll", Icons.Default.Folder) { onPageChange("library") }
+                SettingsCategoryCard("Appearance", "Accent, contrast, and interface density", Icons.Default.Settings) { onPageChange("appearance") }
+                SettingsCategoryCard("Player", "Video details, gestures, and volume warning", Icons.Default.PlayArrow) { onPageChange("player") }
+                SettingsCategoryCard("Shorts", "Feed duration, orientation, and resolution", Icons.Default.Shuffle) { onPageChange("shorts") }
+                SettingsCategoryCard("Manage", "$sourceCount folders · $videoCount videos", Icons.Default.Tune) { onPageChange("manage") }
+                SettingsCategoryCard("Tags & backup", "Manage tags and protect assignments", Icons.Default.Label) { onPageChange("tags") }
+                SettingsCategoryCard("Duplicates", "Review duplicate and hidden videos", Icons.Default.ContentCopy) { onPageChange("duplicates") }
             } else Column(Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState())) {
                 when (page) {
                     "library" -> {
+                        SettingsSectionTitle("Default layout")
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            listOf(LibraryLayout.GRID to "Grid", LibraryLayout.LIST to "List").forEachIndexed { index, (option, label) ->
+                                SegmentedButton(selected = galleryPreferences.defaultLayout == option.name,
+                                    onClick = { onSaveGalleryPreferences(galleryPreferences.copy(defaultLayout = option.name)) },
+                                    shape = SegmentedButtonDefaults.itemShape(index, 2)) { Text(label) }
+                            }
+                        }
                         SettingsSectionTitle("Grid", "The preview size is shared with the folder quick control.")
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             listOf(0 to "Adaptive", 2 to "2 columns", 3 to "3 columns", 4 to "4 columns").forEach { (value, label) ->
@@ -3096,10 +3464,10 @@ private fun GallerySettingsDialog(
                             }
                         }
                         SettingsSectionTitle("Preview information")
-                        SettingsSwitchCard("Show filenames", "Display video names under previews.", Icons.Default.Label,
-                            galleryPreferences.showGridFilename) { onSaveGalleryPreferences(galleryPreferences.copy(showGridFilename = it)) }
                         SettingsSwitchCard("Show preview information", "Show details and tags alongside previews.", Icons.Default.Tune,
                             galleryPreferences.showGridInformation) { onSaveGalleryPreferences(galleryPreferences.copy(showGridInformation = it)) }
+                        SettingsSwitchCard("Show filenames", "Display video names under previews.", Icons.Default.Label,
+                            galleryPreferences.showGridFilename) { onSaveGalleryPreferences(galleryPreferences.copy(showGridFilename = it)) }
                         SettingsSwitchCard("Duration badge", "Overlay video length on the thumbnail.", Icons.Default.PlayArrow,
                             galleryPreferences.showGridDuration) { onSaveGalleryPreferences(galleryPreferences.copy(showGridDuration = it)) }
                         SettingsSwitchCard("Resolution badge", "Overlay resolution on Grid and List thumbnails.", Icons.Default.GridView,
@@ -3297,6 +3665,7 @@ private fun ShortsFeed(
     playerPreferences: PlayerPreferencesEntity,
     galleryPreferences: GalleryPreferencesEntity,
     onSaveGalleryPreferences: (GalleryPreferencesEntity) -> Unit,
+    isActive: Boolean,
     filterRules: List<ShortsFilterRuleEntity>,
     watchedUris: Set<String>,
     playbackPositions: Map<String, Long>,
@@ -3311,6 +3680,7 @@ private fun ShortsFeed(
 ) {
     val context = LocalContext.current
     val player = remember { ExoPlayer.Builder(context).build() }
+    LaunchedEffect(isActive) { if (!isActive) player.pause() }
     val animationScope = rememberCoroutineScope()
     val shortsVideoFade = remember { Animatable(1f) }
     var transitioningShort by remember { mutableStateOf(false) }
