@@ -1,6 +1,8 @@
 package com.videotagger.app
 
 import android.content.Intent
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -63,6 +65,7 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Pause
@@ -202,6 +205,38 @@ private fun mediaVolumePercent(context: android.content.Context): Int {
     val audio = context.getSystemService(android.content.Context.AUDIO_SERVICE) as AudioManager
     val maximum = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     return (audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 100f / maximum).toInt()
+}
+
+private fun hasExternalAudioOutput(context: android.content.Context): Boolean = runCatching {
+    val audio = context.getSystemService(android.content.Context.AUDIO_SERVICE) as AudioManager
+    audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { device ->
+        device.isSink && device.type !in setOf(
+            AudioDeviceInfo.TYPE_BUILTIN_EARPIECE,
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+            AudioDeviceInfo.TYPE_TELEPHONY
+        )
+    }
+}.getOrDefault(false)
+
+@Composable
+private fun rememberExternalAudioOutputConnected(): Boolean {
+    val context = LocalContext.current
+    val audio = remember(context) { context.getSystemService(android.content.Context.AUDIO_SERVICE) as AudioManager }
+    var connected by remember(audio) { mutableStateOf(hasExternalAudioOutput(context)) }
+    DisposableEffect(audio, context) {
+        val callback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) {
+                connected = hasExternalAudioOutput(context)
+            }
+            override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) {
+                connected = hasExternalAudioOutput(context)
+            }
+        }
+        audio.registerAudioDeviceCallback(callback, null)
+        connected = hasExternalAudioOutput(context)
+        onDispose { audio.unregisterAudioDeviceCallback(callback) }
+    }
+    return connected
 }
 
 private fun providerSupportsTrash(context: android.content.Context, uri: Uri): Boolean {
@@ -731,6 +766,7 @@ class MainActivity : ComponentActivity() {
             .put("doubleTapSeconds", player.doubleTapSeconds)
             .put("volumeWarning", player.volumeWarning)
             .put("volumeWarningThreshold", player.volumeWarningThreshold)
+            .put("disableWarningWhenHeadphones", player.disableWarningWhenHeadphones)
             .put("showPlayerFileName", player.showPlayerFileName)
             .put("showPlayerSourceFolder", player.showPlayerSourceFolder)
             .put("showPlayerTags", player.showPlayerTags)
@@ -812,6 +848,7 @@ class MainActivity : ComponentActivity() {
             doubleTapSeconds = json.int("doubleTapSeconds", oldPlayer.doubleTapSeconds).coerceIn(1, 120),
             volumeWarning = json.bool("volumeWarning", oldPlayer.volumeWarning),
             volumeWarningThreshold = json.int("volumeWarningThreshold", oldPlayer.volumeWarningThreshold).coerceIn(1, 99),
+            disableWarningWhenHeadphones = json.bool("disableWarningWhenHeadphones", oldPlayer.disableWarningWhenHeadphones),
             showPlayerFileName = json.bool("showPlayerFileName", oldPlayer.showPlayerFileName),
             showPlayerSourceFolder = json.bool("showPlayerSourceFolder", oldPlayer.showPlayerSourceFolder),
             showPlayerTags = json.bool("showPlayerTags", oldPlayer.showPlayerTags),
@@ -2764,6 +2801,9 @@ private fun InAppVideoPlayer(
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
+    val externalAudioConnected = rememberExternalAudioOutputConnected()
+    val latestPlayerPreferences = rememberUpdatedState(preferences)
+    val latestExternalAudioConnected = rememberUpdatedState(externalAudioConnected)
     val activity = context as? ComponentActivity
     val originalRequestedOrientation = remember { activity?.requestedOrientation ?: android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     val animationScope = rememberCoroutineScope()
@@ -2819,13 +2859,31 @@ private fun InAppVideoPlayer(
         player.setPlaybackSpeed(playbackSpeed)
         player.seekTo(savedPositions[video.uri.toString()] ?: 0L)
         val currentVolume = mediaVolumePercent(context)
-        val warn = volumeWarningEnabled && !volumeWarningShown && currentVolume > 0 && currentVolume >= volumeWarningThreshold
+        val latestPreferences = latestPlayerPreferences.value
+        val suppressForExternalAudio = latestPreferences.disableWarningWhenHeadphones && latestExternalAudioConnected.value
+        val warn = latestPreferences.volumeWarning && !suppressForExternalAudio && !volumeWarningShown &&
+            currentVolume > 0 && currentVolume >= latestPreferences.volumeWarningThreshold
         if (warn) {
             volumeWarningShown = true
             showVolumeWarning = true
         }
         player.playWhenReady = !warn
         controlsVisible = false
+    }
+
+    LaunchedEffect(externalAudioConnected, currentIndex, preferences.volumeWarning,
+        preferences.disableWarningWhenHeadphones, preferences.volumeWarningThreshold) {
+        val suppress = externalAudioConnected && preferences.disableWarningWhenHeadphones
+        if (suppress && showVolumeWarning) {
+            showVolumeWarning = false
+            player.play()
+        } else if (!suppress && preferences.volumeWarning && !volumeWarningShown &&
+            mediaVolumePercent(context) > 0 && mediaVolumePercent(context) >= preferences.volumeWarningThreshold &&
+            currentIndex in queueState.value.indices) {
+            volumeWarningShown = true
+            showVolumeWarning = true
+            player.pause()
+        }
     }
 
     DisposableEffect(player) {
@@ -3568,6 +3626,11 @@ private fun GallerySettingsDialog(
                         SettingsSectionTitle("Volume warning", "Applies to regular playback and Shorts. Muted audio is ignored.")
                         SettingsSwitchCard("Warn before playback", "Pause when audible media volume reaches the threshold.", Icons.Default.Speed,
                             playerPreferences.volumeWarning) { onSavePlayerPreferences(playerPreferences.copy(volumeWarning = it)) }
+                        SettingsSwitchCard("Disable Warning When Using Headphones",
+                            "Skip the volume warning while headphones or an external audio device is connected.",
+                            Icons.Default.VolumeUp, playerPreferences.disableWarningWhenHeadphones) {
+                            onSavePlayerPreferences(playerPreferences.copy(disableWarningWhenHeadphones = it))
+                        }
                         Text("Threshold · ${playerPreferences.volumeWarningThreshold}%", style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.padding(top = 7.dp))
                         Slider(value = playerPreferences.volumeWarningThreshold.toFloat(), onValueChange = {
@@ -3705,6 +3768,7 @@ private fun ShortsFeed(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val externalAudioConnected = rememberExternalAudioOutputConnected()
     val player = remember { ExoPlayer.Builder(context).build() }
     LaunchedEffect(isActive) { if (!isActive) player.pause() }
     val animationScope = rememberCoroutineScope()
@@ -3788,7 +3852,8 @@ private fun ShortsFeed(
             player.prepare()
             player.seekTo(playbackPositions[video.uri.toString()] ?: 0L)
             val volume = mediaVolumePercent(context)
-            val warn = playerPreferences.volumeWarning && !volumeWarningShown && volume > 0 &&
+            val suppressForExternalAudio = playerPreferences.disableWarningWhenHeadphones && externalAudioConnected
+            val warn = playerPreferences.volumeWarning && !suppressForExternalAudio && !volumeWarningShown && volume > 0 &&
                 volume >= playerPreferences.volumeWarningThreshold
             if (warn) {
                 volumeWarningShown = true
@@ -3796,6 +3861,22 @@ private fun ShortsFeed(
             }
             player.playWhenReady = !warn
             isPlaying = true
+        }
+    }
+    LaunchedEffect(externalAudioConnected, activeIndex, playerPreferences.volumeWarning,
+        playerPreferences.disableWarningWhenHeadphones, playerPreferences.volumeWarningThreshold) {
+        val suppress = externalAudioConnected && playerPreferences.disableWarningWhenHeadphones
+        if (suppress && showVolumeWarning) {
+            showVolumeWarning = false
+            player.play()
+            isPlaying = true
+        } else if (!suppress && playerPreferences.volumeWarning && !volumeWarningShown &&
+            mediaVolumePercent(context) > 0 && mediaVolumePercent(context) >= playerPreferences.volumeWarningThreshold &&
+            shortsQueue.getOrNull(activeIndex) != null) {
+            volumeWarningShown = true
+            showVolumeWarning = true
+            player.pause()
+            isPlaying = false
         }
     }
     LaunchedEffect(shortsQueue, eligibleVideos) {
