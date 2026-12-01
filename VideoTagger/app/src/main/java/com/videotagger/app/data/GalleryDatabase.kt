@@ -48,6 +48,9 @@ data class PlayerPreferencesEntity(
     val volumeSwipe: Boolean = false,
     val horizontalSeek: Boolean = true,
     val doubleTapSeek: Boolean = true,
+    @ColumnInfo(defaultValue = "10") val doubleTapSeconds: Int = 10,
+    @ColumnInfo(defaultValue = "0") val volumeWarning: Boolean = false,
+    @ColumnInfo(defaultValue = "80") val volumeWarningThreshold: Int = 80,
     @ColumnInfo(defaultValue = "1") val showPlayerFileName: Boolean = true,
     @ColumnInfo(defaultValue = "0") val showPlayerSourceFolder: Boolean = false,
     @ColumnInfo(defaultValue = "1") val showPlayerTags: Boolean = true,
@@ -60,7 +63,31 @@ data class ShortsPreferencesEntity(
     @PrimaryKey val id: Int = 1,
     val maxDurationMs: Long = 60000L,
     val orientation: String = "VERTICAL",
-    val excludeWatched: Boolean = true
+    val excludeWatched: Boolean = true,
+    @ColumnInfo(defaultValue = "0") val shuffle: Boolean = false,
+    @ColumnInfo(defaultValue = "'FIT'") val scaling: String = "FIT"
+)
+
+@Entity(tableName = "gallery_preferences")
+data class GalleryPreferencesEntity(
+    @PrimaryKey val id: Int = 1,
+    val automaticTagsEnabled: Boolean = true,
+    val automaticResolutionTags: Boolean = true,
+    val automaticOrientationTags: Boolean = true,
+    val automaticAudioTags: Boolean = true,
+    val showGridFilename: Boolean = true,
+    val showGridDuration: Boolean = true,
+    @ColumnInfo(defaultValue = "1") val showGridInformation: Boolean = true,
+    @ColumnInfo(defaultValue = "0") val showGridModifiedDate: Boolean = false,
+    val showGridResolution: Boolean = false,
+    val showGridSize: Boolean = false,
+    val gridColumns: Int = 0,
+    val thumbnailSizeDp: Int = 96,
+    val gridSpacingDp: Int = 6,
+    val thumbnailRadiusDp: Int = 12,
+    val accentName: String = "Lavender",
+    val amoledBlack: Boolean = false,
+    val density: String = "COMFORTABLE"
 )
 
 @Entity(tableName = "shorts_filter_rules", primaryKeys = ["targetType", "targetId"])
@@ -82,7 +109,14 @@ data class VideoEntity(
     @ColumnInfo(defaultValue = "''") val automaticTags: String = "",
     val parentUri: String? = null,
     val contentHash: String? = null,
-    val available: Boolean = true
+    val available: Boolean = true,
+    val mimeType: String? = null,
+    val bitrate: Int? = null,
+    val frameRate: Float? = null,
+    @ColumnInfo(defaultValue = "0") val hidden: Boolean = false,
+    val videoCodec: String? = null,
+    val audioCodec: String? = null,
+    val audioBitrate: Int? = null
 )
 
 @Entity(tableName = "tags", indices = [Index(value = ["name"], unique = true)])
@@ -196,6 +230,15 @@ interface PlayerPreferencesDao {
 }
 
 @Dao
+interface GalleryPreferencesDao {
+    @Query("SELECT * FROM gallery_preferences WHERE id = 1")
+    fun observe(): Flow<GalleryPreferencesEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun save(preferences: GalleryPreferencesEntity)
+}
+
+@Dao
 interface FolderPlaybackSettingsDao {
     @Query("SELECT * FROM folder_playback_settings")
     fun observeAll(): Flow<List<FolderPlaybackSettingsEntity>>
@@ -220,6 +263,9 @@ interface VideoDao {
 
     @Query("UPDATE videos SET contentHash = :contentHash WHERE uri = :uri")
     suspend fun updateContentHash(uri: String, contentHash: String?)
+
+    @Query("UPDATE videos SET hidden = :hidden WHERE uri = :uri")
+    suspend fun setHidden(uri: String, hidden: Boolean)
 
     @Query("SELECT * FROM videos WHERE available = 1 ORDER BY name COLLATE NOCASE")
     fun observeAvailable(): Flow<List<VideoEntity>>
@@ -249,6 +295,9 @@ interface TagDao {
     @Query("SELECT * FROM tags ORDER BY name COLLATE NOCASE")
     fun observeAll(): Flow<List<TagEntity>>
 
+    @Query("SELECT * FROM tags ORDER BY name COLLATE NOCASE")
+    suspend fun getAll(): List<TagEntity>
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(tag: TagEntity): Long
 
@@ -260,6 +309,9 @@ interface TagDao {
 
     @Query("SELECT * FROM video_tag_cross_ref")
     fun observeAssignments(): Flow<List<VideoTagCrossRef>>
+
+    @Query("SELECT * FROM video_tag_cross_ref")
+    suspend fun getAllAssignments(): List<VideoTagCrossRef>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAssignments(assignments: List<VideoTagCrossRef>)
@@ -286,8 +338,8 @@ interface TagDao {
 @Database(
     entities = [FolderSourceEntity::class, FolderRuleEntity::class, VideoEntity::class, TagEntity::class, VideoTagCrossRef::class,
         PlaybackPositionEntity::class, ShortsWatchedEntity::class, FolderPlaybackSettingsEntity::class,
-        PlayerPreferencesEntity::class, ShortsPreferencesEntity::class, ShortsFilterRuleEntity::class],
-    version = 6,
+        PlayerPreferencesEntity::class, ShortsPreferencesEntity::class, ShortsFilterRuleEntity::class, GalleryPreferencesEntity::class],
+    version = 11,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -296,6 +348,7 @@ abstract class GalleryDatabase : RoomDatabase() {
     abstract fun playbackPositionDao(): PlaybackPositionDao
     abstract fun shortsDao(): ShortsDao
     abstract fun playerPreferencesDao(): PlayerPreferencesDao
+    abstract fun galleryPreferencesDao(): GalleryPreferencesDao
     abstract fun folderPlaybackSettingsDao(): FolderPlaybackSettingsDao
     abstract fun videoDao(): VideoDao
     abstract fun tagDao(): TagDao
@@ -347,6 +400,42 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN doubleTapSeconds INTEGER NOT NULL DEFAULT 10")
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN volumeWarning INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN volumeWarningThreshold INTEGER NOT NULL DEFAULT 80")
+                db.execSQL("ALTER TABLE shorts_preferences ADD COLUMN shuffle INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE shorts_preferences ADD COLUMN scaling TEXT NOT NULL DEFAULT 'FIT'")
+                db.execSQL("CREATE TABLE IF NOT EXISTS gallery_preferences (id INTEGER NOT NULL, automaticTagsEnabled INTEGER NOT NULL, automaticResolutionTags INTEGER NOT NULL, automaticOrientationTags INTEGER NOT NULL, automaticAudioTags INTEGER NOT NULL, showGridFilename INTEGER NOT NULL, showGridDuration INTEGER NOT NULL, showGridResolution INTEGER NOT NULL, showGridSize INTEGER NOT NULL, gridColumns INTEGER NOT NULL, thumbnailSizeDp INTEGER NOT NULL, gridSpacingDp INTEGER NOT NULL, thumbnailRadiusDp INTEGER NOT NULL, accentName TEXT NOT NULL, amoledBlack INTEGER NOT NULL, density TEXT NOT NULL, PRIMARY KEY(id))")
+            }
+        }
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE videos ADD COLUMN mimeType TEXT")
+                db.execSQL("ALTER TABLE videos ADD COLUMN bitrate INTEGER")
+                db.execSQL("ALTER TABLE videos ADD COLUMN frameRate REAL")
+            }
+        }
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE videos ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE videos ADD COLUMN videoCodec TEXT")
+                db.execSQL("ALTER TABLE videos ADD COLUMN audioCodec TEXT")
+                db.execSQL("ALTER TABLE videos ADD COLUMN audioBitrate INTEGER")
+            }
+        }
+        private val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE gallery_preferences ADD COLUMN showGridInformation INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE gallery_preferences ADD COLUMN showGridModifiedDate INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         @Volatile private var instance: GalleryDatabase? = null
 
         fun get(context: Context): GalleryDatabase = instance ?: synchronized(this) {
@@ -354,7 +443,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                 context.applicationContext,
                 GalleryDatabase::class.java,
                 "gallery-library.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11).build().also { instance = it }
         }
     }
 }

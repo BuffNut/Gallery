@@ -29,7 +29,11 @@ Gallery is an offline Android video library for browsing and playing videos in f
 - Set per-folder autoplay behavior: play next, repeat current, or stop.
 - Generate a video frame preview when the selected folder provider cannot supply a thumbnail.
 - Rename, move, and delete files through Android's folder provider with a confirmation before deletion.
-- Find exact duplicates from the Folders screen; compare same-size files by SHA-256, then review groups manually.
+- Find exact duplicates from Settings; compare same-size files by SHA-256, then review groups manually.
+- Export and restore manual video tags with SHA-256 fingerprints, progress, cancellation, and retained unmatched records.
+- Customize Shorts order and scaling, player volume warnings and double-tap seek duration, library grid details, density, accent color, and AMOLED black theme.
+- Hide videos persistently from the library, preview duplicate candidates, and expose provider-supported Trash separately from permanent deletion.
+- Extract and cache available MIME, codec, bitrate, and frame-rate details alongside existing video metadata.
 - Navigate Folders, Shorts, and Tags from the bottom bar; open videos inside Folders and return with Back; open Settings from the toolbar.
 - Use a compact dark Material 3 interface with folder browsing, pill filters, thumbnail grids, and matching player controls.
 
