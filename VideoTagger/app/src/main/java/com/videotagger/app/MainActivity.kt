@@ -593,6 +593,7 @@ class MainActivity : ComponentActivity() {
 
     private fun setVideoHidden(uri: String, hidden: Boolean) {
         lifecycleScope.launch { database.videoDao().setHidden(uri, hidden) }
+        operationNotice = if (hidden) "Hidden from Gallery. The file remains on disk." else "Video restored to Gallery."
     }
 
     private fun exportTagBackup(destination: Uri) {
@@ -2026,7 +2027,6 @@ private fun LibraryScreen(
                                         TextButton(onClick = {
                                             onSetVideoHidden(video.uri.toString(), true)
                                             duplicateActionVideo = null
-                                            operationNotice = "Hidden from Gallery. The file remains on disk."
                                         }) { Text("Hide from Gallery") }
                                         if (canMoveToTrash) TextButton(onClick = {
                                             duplicateActionType = "TRASH_CONFIRM"
@@ -3079,7 +3079,7 @@ private fun ShortsFeed(
         val excludedTags = tagRules.filterNot { it.included }.mapNotNull { it.targetId.toLongOrNull() }.toSet()
         videos.asSequence()
             .filter { video -> includedFolders.isEmpty() || video.sourceUri.toString() in includedFolders }
-        .filter { !video.hidden }
+            .filter { video -> !video.hidden }
             .filter { video -> video.sourceUri.toString() !in excludedFolders }
             .filter { video -> includedTags.isEmpty() || video.tagIds.any(includedTags::contains) }
             .filter { video -> video.tagIds.none(excludedTags::contains) }
