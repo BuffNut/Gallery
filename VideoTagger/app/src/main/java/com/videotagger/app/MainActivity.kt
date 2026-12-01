@@ -3193,7 +3193,7 @@ private fun InAppVideoPlayer(
                 Modifier.align(Alignment.CenterEnd)
                     .heightIn(max = (configuration.screenHeightDp - 24).coerceAtLeast(1).dp)
                     .verticalScroll(rememberScrollState())
-                    .padding(end = 8.dp, vertical = 8.dp),
+                    .padding(start = 0.dp, top = 8.dp, end = 8.dp, bottom = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
