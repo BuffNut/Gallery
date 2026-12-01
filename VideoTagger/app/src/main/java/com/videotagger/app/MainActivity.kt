@@ -177,7 +177,7 @@ private fun videoResolutionLabel(video: VideoEntry): String? = video.width?.let 
     video.height?.let { height -> "${max(width, height)}p" }
 }
 private fun resolutionFilterSet(serialized: String): Set<ResolutionFilter> = serialized.split('|')
-    .mapNotNull { value -> ResolutionFilter.entries.firstOrNull { it.name == value } }
+    .mapNotNull { value -> ResolutionFilter.entries.firstOrNull { it.name == value } }.toSet()
 private enum class AspectFilter { ANY, WIDE, STANDARD, TALL }
 
 private enum class LibrarySort(val label: String) {
@@ -2995,7 +2995,7 @@ private fun SettingsCategoryCard(title: String, description: String, icon: Image
 
 @Composable
 private fun SettingsSwitchCard(title: String, description: String, icon: ImageVector, checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit, enabled: Boolean = true) {
+    enabled: Boolean = true, onCheckedChange: (Boolean) -> Unit) {
     Surface(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp), shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (enabled) 1f else 0.58f)) {
         Row(Modifier.padding(start = 13.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
@@ -3112,8 +3112,9 @@ private fun GallerySettingsDialog(
                             galleryPreferences.showGridModifiedDate) { onSaveGalleryPreferences(galleryPreferences.copy(showGridModifiedDate = it)) }
                         SettingsSectionTitle("Fast scroll", "The thumb follows the first visible item in Grid and List.")
                         SettingsSwitchCard("Keep scrollbar visible", "Disable the automatic hide timer.", Icons.Default.Tune,
-                            galleryPreferences.fastScrollAlwaysVisible,
-                            { onSaveGalleryPreferences(galleryPreferences.copy(fastScrollAlwaysVisible = it)) })
+                            galleryPreferences.fastScrollAlwaysVisible) {
+                            onSaveGalleryPreferences(galleryPreferences.copy(fastScrollAlwaysVisible = it))
+                        }
                         Text("Hide after ${(galleryPreferences.fastScrollHideDelayMs / 1000f).let { String.format(java.util.Locale.getDefault(), "%.1f", it) }} seconds",
                             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
                         Slider(value = galleryPreferences.fastScrollHideDelayMs.toFloat(), onValueChange = {
