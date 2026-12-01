@@ -3074,8 +3074,8 @@ private fun GallerySettingsDialog(
                                     onClick = { onSaveGalleryPreferences(galleryPreferences.copy(gridColumns = value)) }, label = { Text(label) })
                             }
                         }
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.padding(top = 4.dp)) {
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             listOf(92 to "Compact", 108 to "Comfortable", 136 to "Large").forEach { (size, label) ->
                                 FilterChip(selected = galleryPreferences.thumbnailSizeDp == size || (label == "Comfortable" && galleryPreferences.thumbnailSizeDp !in setOf(92, 136)),
                                     onClick = { onSaveGalleryPreferences(galleryPreferences.copy(thumbnailSizeDp = size)) }, label = { Text(label) })
@@ -3088,8 +3088,8 @@ private fun GallerySettingsDialog(
                                     onClick = { onSaveGalleryPreferences(galleryPreferences.copy(gridSpacingDp = value)) }, label = { Text(label) })
                             }
                         }
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.padding(top = 4.dp)) {
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             listOf(6 to "Soft", 12 to "Rounded", 18 to "Round").forEach { (value, label) ->
                                 FilterChip(selected = galleryPreferences.thumbnailRadiusDp == value,
                                     onClick = { onSaveGalleryPreferences(galleryPreferences.copy(thumbnailRadiusDp = value)) }, label = { Text(label) })
