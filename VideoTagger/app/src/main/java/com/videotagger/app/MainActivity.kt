@@ -837,6 +837,8 @@ private fun LibraryScreen(
     var showDuplicateResults by remember { mutableStateOf(false) }
     var showAppSettings by remember { mutableStateOf(false) }
     var currentTab by remember { mutableStateOf(LibraryTab.LIBRARY) }
+    var renameTarget by remember { mutableStateOf<VideoEntry?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
     var autoplayMenuSource by remember { mutableStateOf<FolderSource?>(null) }
     var subfolderSource by remember { mutableStateOf<FolderSource?>(null) }
     var subfolderOptions by remember { mutableStateOf<List<SubfolderOption>>(emptyList()) }
