@@ -14,8 +14,11 @@ Gallery is an offline Android video library for browsing and playing videos in f
 - Room-backed persistence for folder sources, scanned videos, manual tags, and video/tag assignments.
 - Create, rename, and delete manual tags; assign or remove tags from one or multiple videos.
 - Filter the library by selected tags using ANY or ALL matching.
+- Assign tags directly from each video card, with a separate batch selection workflow.
+- Show cached duration, resolution, orientation, and audio metadata; filter and sort by those details.
+- Generate a video frame preview when the selected folder provider cannot supply a thumbnail.
 
-The project is still an early foundation. Technical metadata filters, Shorts, file operations, and advanced player preferences remain planned work.
+Shorts, file operations, and advanced player preferences remain planned work.
 
 ## Build
 

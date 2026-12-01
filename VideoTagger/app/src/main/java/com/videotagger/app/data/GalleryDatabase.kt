@@ -15,6 +15,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.Upsert
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "folder_sources")
@@ -31,6 +33,10 @@ data class VideoEntity(
     val name: String,
     val modified: Long,
     val size: Long,
+    val durationMs: Long? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val hasAudio: Boolean? = null,
     val available: Boolean = true
 )
 
@@ -74,6 +80,9 @@ interface FolderSourceDao {
 
 @Dao
 interface VideoDao {
+    @Query("SELECT * FROM videos")
+    suspend fun getAll(): List<VideoEntity>
+
     @Query("SELECT * FROM videos WHERE available = 1 ORDER BY name COLLATE NOCASE")
     fun observeAvailable(): Flow<List<VideoEntity>>
 
@@ -128,7 +137,7 @@ interface TagDao {
 
 @Database(
     entities = [FolderSourceEntity::class, VideoEntity::class, TagEntity::class, VideoTagCrossRef::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -137,6 +146,15 @@ abstract class GalleryDatabase : RoomDatabase() {
     abstract fun tagDao(): TagDao
 
     companion object {
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE videos ADD COLUMN durationMs INTEGER")
+                db.execSQL("ALTER TABLE videos ADD COLUMN width INTEGER")
+                db.execSQL("ALTER TABLE videos ADD COLUMN height INTEGER")
+                db.execSQL("ALTER TABLE videos ADD COLUMN hasAudio INTEGER")
+            }
+        }
+
         @Volatile private var instance: GalleryDatabase? = null
 
         fun get(context: Context): GalleryDatabase = instance ?: synchronized(this) {
@@ -144,7 +162,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                 context.applicationContext,
                 GalleryDatabase::class.java,
                 "gallery-library.db"
-            ).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2).build().also { instance = it }
         }
     }
 }

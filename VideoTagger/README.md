@@ -14,8 +14,11 @@ This Android app is an offline video library built with Kotlin, Jetpack Compose,
 - Persist folder sources, scanned video records, tags, and video/tag relationships in Room.
 - Create, rename, and delete manual tags; assign or remove tags from selected videos in batches.
 - Filter videos by selected tags with ANY (OR) or ALL (AND) matching.
+- Edit tags on an individual video directly from its card or row.
+- Cache duration, dimensions, and audio presence, with orientation/audio/resolution filters and metadata sorting.
+- Fall back to an extracted video frame when the folder provider has no thumbnail.
 
-Shorts, technical metadata filters, file operations, and advanced playback settings are not implemented yet.
+Shorts, file operations, and advanced playback settings are not implemented yet.
 
 ## Build
 

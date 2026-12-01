@@ -30,11 +30,13 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.*
@@ -83,13 +85,23 @@ private data class VideoEntry(
     val sourceName: String,
     val modified: Long,
     val size: Long,
-    val tagIds: Set<Long> = emptySet()
+    val tagIds: Set<Long> = emptySet(),
+    val durationMs: Long? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val hasAudio: Boolean? = null
 )
+
+private data class VideoMetadata(val durationMs: Long?, val width: Int?, val height: Int?, val hasAudio: Boolean?)
+private enum class OrientationFilter { ANY, PORTRAIT, LANDSCAPE, SQUARE }
+private enum class AudioFilter { ANY, WITH_AUDIO, WITHOUT_AUDIO }
+private enum class ResolutionFilter(val minHeight: Int) { ANY(0), HD(720), FULL_HD(1080), UHD(2160) }
 
 private enum class LibrarySort(val label: String) {
     NAME_ASC("Name · A to Z"), NAME_DESC("Name · Z to A"),
     NEWEST("Date · Newest first"), OLDEST("Date · Oldest first"),
-    LARGEST("Size · Largest first"), SMALLEST("Size · Smallest first")
+    LARGEST("Size · Largest first"), SMALLEST("Size · Smallest first"),
+    DURATION("Duration · Longest first"), RESOLUTION("Resolution · Highest first")
 }
 
 private enum class LibraryLayout { LIST, GRID }
@@ -213,7 +225,7 @@ class MainActivity : ComponentActivity() {
                 val tagMap = assignments.groupBy { it.videoUri }.mapValues { (_, refs) -> refs.map { it.tagId }.toSet() }
                 videoRows.map { row ->
                     VideoEntry(row.name, Uri.parse(row.uri), Uri.parse(row.sourceUri), row.sourceName,
-                        row.modified, row.size, tagMap[row.uri].orEmpty())
+                        row.modified, row.size, tagMap[row.uri].orEmpty(), row.durationMs, row.width, row.height, row.hasAudio)
                 }
             }.collect { videoItems = it }
         }
@@ -270,6 +282,7 @@ class MainActivity : ComponentActivity() {
             }
             try {
                 val scanSources = sources
+                val oldVideos = database.videoDao().getAll().associateBy { it.uri }
                 val result = withContext(Dispatchers.IO) {
                     val found = LinkedHashMap<String, VideoEntry>()
                     scanSources.forEach { source ->
@@ -287,13 +300,24 @@ class MainActivity : ComponentActivity() {
                                             .getOrNull()?.takeIf { it.isNotBlank() }
                                         val key = if (documentId != null) "${file.uri.authority}:$documentId"
                                             else file.uri.toString()
+                                        val uriKey = file.uri.toString()
+                                        val modified = file.lastModified()
+                                        val size = file.length()
+                                        val previous = oldVideos[uriKey]
+                                        val metadata = if (previous != null && previous.modified == modified && previous.size == size) {
+                                            VideoMetadata(previous.durationMs, previous.width, previous.height, previous.hasAudio)
+                                        } else readVideoMetadata(this@MainActivity, file.uri)
                                         found.putIfAbsent(key, VideoEntry(
                                             name = file.name ?: "Unnamed video",
                                             uri = file.uri,
                                             sourceUri = source.uri,
                                             sourceName = source.name,
-                                            modified = file.lastModified(),
-                                            size = file.length()
+                                            modified = modified,
+                                            size = size,
+                                            durationMs = metadata.durationMs,
+                                            width = metadata.width,
+                                            height = metadata.height,
+                                            hasAudio = metadata.hasAudio
                                         ))
                                         if (found.size % 25 == 0) {
                                             withContext(Dispatchers.Main) { scannedCount = found.size }
@@ -320,7 +344,11 @@ class MainActivity : ComponentActivity() {
                     sourceName = video.sourceName,
                     name = video.name,
                     modified = video.modified,
-                    size = video.size
+                    size = video.size,
+                    durationMs = video.durationMs,
+                    width = video.width,
+                    height = video.height,
+                    hasAudio = video.hasAudio
                 ) })
                 scannedCount = result.size
             } catch (error: CancellationException) {
@@ -341,6 +369,24 @@ class MainActivity : ComponentActivity() {
                 it in setOf("mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v", "ts", "mpeg", "mpg")
             } == true
         )
+}
+
+private fun readVideoMetadata(context: android.content.Context, uri: Uri): VideoMetadata {
+    val retriever = MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(context, uri)
+        fun intValue(key: Int) = retriever.extractMetadata(key)?.toIntOrNull()
+        VideoMetadata(
+            durationMs = intValue(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong(),
+            width = intValue(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH),
+            height = intValue(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT),
+            hasAudio = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)?.let { it.equals("yes", true) }
+        )
+    } catch (_: Exception) {
+        VideoMetadata(null, null, null, null)
+    } finally {
+        runCatching { retriever.release() }
+    }
 }
 
 @Composable
@@ -372,6 +418,9 @@ private fun LibraryScreen(
     var selectedVideoUris by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedTagIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var requireAllTags by remember { mutableStateOf(false) }
+    var orientationFilter by remember { mutableStateOf(OrientationFilter.ANY) }
+    var audioFilter by remember { mutableStateOf(AudioFilter.ANY) }
+    var resolutionFilter by remember { mutableStateOf(ResolutionFilter.ANY) }
     var newTagName by remember { mutableStateOf("") }
     var tagError by remember { mutableStateOf<String?>(null) }
     var renameTarget by remember { mutableStateOf<TagEntity?>(null) }
@@ -379,13 +428,26 @@ private fun LibraryScreen(
     var deleteTarget by remember { mutableStateOf<TagEntity?>(null) }
     val activeTagFilter = selectedTagIds
 
-    val displayedVideos = remember(videos, selectedSource, searchQuery, sort, activeTagFilter, requireAllTags) {
+    val displayedVideos = remember(videos, selectedSource, searchQuery, sort, activeTagFilter, requireAllTags,
+        orientationFilter, audioFilter, resolutionFilter) {
         val query = searchQuery.trim()
         videos.asSequence()
             .filter { selectedSource == null || it.sourceUri == selectedSource }
             .filter { query.isEmpty() || it.name.contains(query, ignoreCase = true) }
             .filter { activeTagFilter.isEmpty() || if (requireAllTags) it.tagIds.containsAll(activeTagFilter)
                 else it.tagIds.any(activeTagFilter::contains) }
+            .filter { video -> when (orientationFilter) {
+                OrientationFilter.ANY -> true
+                OrientationFilter.PORTRAIT -> video.height == null || video.height > (video.width ?: 0)
+                OrientationFilter.LANDSCAPE -> video.width == null || video.width > (video.height ?: 0)
+                OrientationFilter.SQUARE -> video.width == null || video.height == null || video.width == video.height
+            } }
+            .filter { video -> when (audioFilter) {
+                AudioFilter.ANY -> true
+                AudioFilter.WITH_AUDIO -> video.hasAudio != false
+                AudioFilter.WITHOUT_AUDIO -> video.hasAudio != true
+            } }
+            .filter { video -> video.height == null || max(video.width ?: 0, video.height) >= resolutionFilter.minHeight }
             .let { sequence -> when (sort) {
                 LibrarySort.NAME_ASC -> sequence.sortedBy { it.name.lowercase() }
                 LibrarySort.NAME_DESC -> sequence.sortedByDescending { it.name.lowercase() }
@@ -393,6 +455,8 @@ private fun LibraryScreen(
                 LibrarySort.OLDEST -> sequence.sortedBy { it.modified }
                 LibrarySort.LARGEST -> sequence.sortedByDescending { it.size }
                 LibrarySort.SMALLEST -> sequence.sortedBy { it.size }
+                LibrarySort.DURATION -> sequence.sortedByDescending { it.durationMs ?: -1L }
+                LibrarySort.RESOLUTION -> sequence.sortedByDescending { (it.width ?: 0).toLong() * (it.height ?: 0).toLong() }
             } }.toList()
     }
 
@@ -444,6 +508,28 @@ private fun LibraryScreen(
                         label = { Text(tag.name, maxLines = 1) }
                     )
                 }
+            }
+        }
+
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(Icons.Default.Tune, contentDescription = "Video filters", tint = MaterialTheme.colorScheme.primary)
+            listOf(OrientationFilter.ANY, OrientationFilter.PORTRAIT, OrientationFilter.LANDSCAPE, OrientationFilter.SQUARE).forEach { option ->
+                FilterChip(selected = orientationFilter == option, onClick = { orientationFilter = option },
+                    label = { Text(option.name.lowercase().replaceFirstChar { it.uppercase() }) })
+            }
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(AudioFilter.ANY, AudioFilter.WITH_AUDIO, AudioFilter.WITHOUT_AUDIO).forEach { option ->
+                FilterChip(selected = audioFilter == option, onClick = { audioFilter = option }, label = {
+                    Text(when (option) { AudioFilter.ANY -> "Any audio"; AudioFilter.WITH_AUDIO -> "With audio"; AudioFilter.WITHOUT_AUDIO -> "No audio" })
+                })
+            }
+            listOf(ResolutionFilter.ANY, ResolutionFilter.HD, ResolutionFilter.FULL_HD, ResolutionFilter.UHD).forEach { option ->
+                FilterChip(selected = resolutionFilter == option, onClick = { resolutionFilter = option }, label = {
+                    Text(when(option) { ResolutionFilter.ANY -> "Any size"; ResolutionFilter.HD -> "720p+"; ResolutionFilter.FULL_HD -> "1080p+"; ResolutionFilter.UHD -> "4K+" })
+                })
             }
         }
 
@@ -520,7 +606,8 @@ private fun LibraryScreen(
                             selectedVideoUris - video.uri.toString() else selectedVideoUris + video.uri.toString()
                         else onPlay(displayedVideos, displayedVideos.indexOf(video))
                     }, colors = CardDefaults.cardColors(containerColor = if (video.uri.toString() in selectedVideoUris)
-                        MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)) {
+                        MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)) {
                         Column {
                             VideoThumbnail(video, Modifier.fillMaxWidth().height(104.dp))
                             Column(Modifier.padding(10.dp)) {
@@ -530,6 +617,12 @@ private fun LibraryScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 VideoTagLabels(video, tags)
+                                TextButton(onClick = { selectedVideoUris = setOf(video.uri.toString()); showAssignTags = true },
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                                    Icon(Icons.Default.Label, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Text(if (video.tagIds.isEmpty()) "Add tags" else "Edit tags", style = MaterialTheme.typography.labelSmall)
+                                }
+                                VideoMetadataLabel(video)
                             }
                         }
                     }
@@ -544,7 +637,8 @@ private fun LibraryScreen(
                             selectedVideoUris - video.uri.toString() else selectedVideoUris + video.uri.toString()
                         else onPlay(displayedVideos, displayedVideos.indexOf(video))
                     }, colors = CardDefaults.cardColors(containerColor = if (video.uri.toString() in selectedVideoUris)
-                        MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)) {
+                        MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)) {
                         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             VideoThumbnail(video, Modifier.size(width = 96.dp, height = 64.dp))
                             Column(Modifier.weight(1f).padding(start = 12.dp)) {
@@ -553,6 +647,12 @@ private fun LibraryScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 VideoTagLabels(video, tags)
+                                TextButton(onClick = { selectedVideoUris = setOf(video.uri.toString()); showAssignTags = true },
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                                    Icon(Icons.Default.Label, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Text("Edit tags", style = MaterialTheme.typography.labelSmall)
+                                }
+                                VideoMetadataLabel(video)
                             }
                             Text(formatBytes(video.size), style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -629,21 +729,39 @@ private fun LibraryScreen(
     }
 
     if (showAssignTags) {
-        var assignmentTagIds by remember(showAssignTags) { mutableStateOf(emptySet<Long>()) }
+        val oneVideo = selectedVideoUris.size == 1
+        val existingTagIds = videos.firstOrNull { it.uri.toString() in selectedVideoUris }?.tagIds.orEmpty()
+        var assignmentTagIds by remember(showAssignTags, selectedVideoUris) {
+            mutableStateOf(if (oneVideo) existingTagIds else emptySet())
+        }
         var addMode by remember(showAssignTags) { mutableStateOf(true) }
         AlertDialog(
             onDismissRequest = { showAssignTags = false },
-            title = { Text("Tags for ${selectedVideoUris.size} videos") },
+            title = { Text(if (oneVideo) "Edit video tags" else "Tags for ${selectedVideoUris.size} videos") },
             text = {
                 Column(Modifier.heightIn(max = 420.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = addMode, onClick = { addMode = true }, label = { Text("Add") })
-                        FilterChip(selected = !addMode, onClick = { addMode = false }, label = { Text("Remove") })
+                    if (!oneVideo) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(selected = addMode, onClick = { addMode = true }, label = { Text("Add") })
+                            FilterChip(selected = !addMode, onClick = { addMode = false }, label = { Text("Remove") })
+                        }
+                        Text(if (addMode) "Add checked tags to every selected video." else "Remove checked tags from every selected video.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Text(if (addMode) "Add checked tags to every selected video." else "Remove checked tags from every selected video.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (tags.isEmpty()) Text("Create tags first using the Tags button.")
+                    else if (oneVideo) Text("Checked tags will be assigned to this video.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     else Column(Modifier.verticalScroll(rememberScrollState())) {
+                        tags.forEach { tag ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = tag.id in assignmentTagIds, onCheckedChange = { checked ->
+                                    assignmentTagIds = if (checked) assignmentTagIds + tag.id else assignmentTagIds - tag.id
+                                })
+                                Text(tag.name)
+                            }
+                        }
+                    }
+                    if (tags.isNotEmpty() && oneVideo) Column(Modifier.verticalScroll(rememberScrollState())) {
                         tags.forEach { tag ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(checked = tag.id in assignmentTagIds, onCheckedChange = { checked ->
@@ -657,9 +775,14 @@ private fun LibraryScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    onEditTags(selectedVideoUris, assignmentTagIds, addMode)
+                    if (oneVideo) {
+                        val toAdd = assignmentTagIds - existingTagIds
+                        val toRemove = existingTagIds - assignmentTagIds
+                        if (toAdd.isNotEmpty()) onEditTags(selectedVideoUris, toAdd, true)
+                        if (toRemove.isNotEmpty()) onEditTags(selectedVideoUris, toRemove, false)
+                    } else onEditTags(selectedVideoUris, assignmentTagIds, addMode)
                     showAssignTags = false
-                }) { Text(if (addMode) "Add tags" else "Remove tags") }
+                }) { Text(if (oneVideo) "Save tags" else if (addMode) "Add tags" else "Remove tags") }
             },
             dismissButton = { TextButton(onClick = { showAssignTags = false }) { Text("Cancel") } }
         )
@@ -704,25 +827,39 @@ private fun VideoTagLabels(video: VideoEntry, tags: List<TagEntity>) {
 }
 
 @Composable
+private fun VideoMetadataLabel(video: VideoEntry) {
+    val resolution = if (video.width != null && video.height != null) "${max(video.width, video.height)}p" else null
+    val orientation = when {
+        video.width == null || video.height == null -> null
+        video.height > video.width -> "Portrait"
+        video.width > video.height -> "Landscape"
+        else -> "Square"
+    }
+    val duration = video.durationMs?.let { ms -> "%d:%02d".format(ms / 60000, (ms / 1000) % 60) }
+    val labels = listOfNotNull(resolution, orientation, duration, video.hasAudio?.let { if (it) "Audio" else "Silent" })
+    if (labels.isNotEmpty()) Text(labels.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis,
+        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+}
+
+@Composable
 private fun VideoThumbnail(video: VideoEntry, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val key = "${video.uri}:${video.modified}:${video.size}"
     val bitmap by produceState<Bitmap?>(initialValue = ThumbnailCache.get(key), key1 = key) {
         if (value == null) {
             value = withContext(Dispatchers.IO) {
-                ThumbnailCache.get(key) ?: runCatching {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        context.contentResolver.loadThumbnail(video.uri, android.util.Size(480, 270), null)
-                    } else {
+                ThumbnailCache.get(key) ?: run {
+                    val providerThumbnail = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        runCatching { context.contentResolver.loadThumbnail(video.uri, android.util.Size(480, 270), null) }.getOrNull()
+                    } else null
+                    (providerThumbnail ?: runCatching {
                         val retriever = MediaMetadataRetriever()
                         try {
                             retriever.setDataSource(context, video.uri)
                             retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                        } finally {
-                            retriever.release()
-                        }
-                    }
-                }.getOrNull()?.also { ThumbnailCache.put(key, it) }
+                        } finally { retriever.release() }
+                    }.getOrNull())?.also { ThumbnailCache.put(key, it) }
+                }
             }
         }
     }
