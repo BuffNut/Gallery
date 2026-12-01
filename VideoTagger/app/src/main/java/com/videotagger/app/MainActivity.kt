@@ -3909,7 +3909,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier) {
         LaunchedEffect(webView, address, javaScriptEnabled) {
             while (webView != null && javaScriptEnabled) {
                 webView?.evaluateJavascript(VIDEO_DETECTION_SCRIPT) { result ->
-                    detectedVideoCount = runCatching { JSONArray(result).length() }.getOrDefault(0)
+                    detectedVideoCount = result?.trim('"')?.toIntOrNull() ?: 0
                 }
                 kotlinx.coroutines.delay(1200)
             }
@@ -3929,13 +3929,20 @@ private fun BrowserScreen(modifier: Modifier = Modifier) {
 }
 
 private val VIDEO_DETECTION_SCRIPT = """(function(){
-  if(!window.__galleryVideoObserver){
-    window.__galleryVideoObserver=new MutationObserver(function(){window.__galleryVideosDirty=true;});
-    window.__galleryVideoObserver.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});
-  }
-  return Array.from(document.querySelectorAll('video')).filter(function(v){
-    return !!(v.currentSrc||v.src||v.querySelector('source[src]'));
-  }).map(function(v){return {src:v.currentSrc||v.src||v.querySelector('source[src]').src,width:v.videoWidth,height:v.videoHeight,paused:v.paused};});
+  function scan(){ document.querySelectorAll('video').forEach(function(v){
+    var src=v.currentSrc||v.src||(v.querySelector('source[src]')||{}).src||'';
+    if(!src||v.dataset.galleryButton==='1') return;
+    v.dataset.galleryButton='1';
+    var host=v.parentElement;if(!host)return;
+    var pos=getComputedStyle(host).position;if(pos==='static')host.style.position='relative';
+    var root=document.createElement('span');root.style.cssText='position:absolute;right:10px;bottom:10px;z-index:2147483647;';
+    var shadow=root.attachShadow({mode:'closed'});var b=document.createElement('button');
+    b.textContent='↓ Download';b.style.cssText='background:#c5caff;color:#171923;border:0;border-radius:22px;padding:10px 14px;font:600 14px sans-serif;box-shadow:0 2px 8px #0008;';
+    b.onclick=function(e){e.preventDefault();e.stopPropagation();b.textContent='Not available yet';b.disabled=true;};
+    shadow.appendChild(b);host.appendChild(root);v.dataset.galleryButton='1';
+  }); }
+  scan();if(!window.__galleryVideoObserver){window.__galleryVideoObserver=new MutationObserver(scan);window.__galleryVideoObserver.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});}
+  return Array.from(document.querySelectorAll('video')).filter(function(v){return !!(v.currentSrc||v.src||(v.querySelector('source[src]')||{}).src);}).length;
 })()"""
 
 @Composable
