@@ -6,10 +6,13 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.Bundle
+import android.provider.Settings
 import android.provider.DocumentsContract
 import android.util.LruCache
 import java.security.MessageDigest
+import java.io.File
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -169,6 +172,7 @@ class MainActivity : ComponentActivity() {
     private var isScanning by mutableStateOf(false)
     private var scannedCount by mutableIntStateOf(0)
     private var scanError by mutableStateOf<String?>(null)
+    private var hasAllFilesAccess by mutableStateOf(false)
     private var playingQueue by mutableStateOf<List<VideoEntry>>(emptyList())
     private var playingIndex by mutableIntStateOf(-1)
     private var scanJob: Job? = null
@@ -256,6 +260,8 @@ class MainActivity : ComponentActivity() {
                             isScanning = isScanning,
                             scannedCount = scannedCount,
                             scanError = scanError,
+                            hasAllFilesAccess = hasAllFilesAccess,
+                            onAddInternalStorage = ::addInternalStorage,
                             onAddFolder = { folderPicker.launch(null) },
                             onRemoveFolder = ::removeSource,
                             onLoadSubfolders = ::loadSubfolders,
@@ -285,12 +291,52 @@ class MainActivity : ComponentActivity() {
             }
         }
         observeDatabase()
+        hasAllFilesAccess = allFilesAccessGranted()
         migrateLegacySourcesAndScan()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val granted = allFilesAccessGranted()
+        if (hasAllFilesAccess != granted) {
+            hasAllFilesAccess = granted
+            if (granted && ::database.isInitialized) scanVideos()
+        }
+    }
+
+    private fun allFilesAccessGranted(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+
+    private fun requestAllFilesAccess() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+            data = Uri.parse("package:$packageName")
+        }
+        runCatching { startActivity(intent) }.onFailure {
+            startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+        }
+    }
+
+    private fun addInternalStorage() {
+        if (!allFilesAccessGranted()) {
+            requestAllFilesAccess()
+            return
+        }
+        val root = Environment.getExternalStorageDirectory()
+        val uri = Uri.fromFile(root)
+        if (sources.any { it.uri == uri }) return
+        val source = FolderSource(uri, "Internal storage")
+        lifecycleScope.launch {
+            database.folderSourceDao().upsert(FolderSourceEntity(uri.toString(), source.name))
+            sources = (sources + source).distinctBy { it.uri }
+            scanVideos()
+        }
     }
 
     private fun sourceFor(uri: Uri): FolderSource = FolderSource(
         uri = uri,
-        name = DocumentFile.fromTreeUri(this, uri)?.name?.takeIf { it.isNotBlank() } ?: "Selected folder"
+        name = if (uri.scheme == "file") File(uri.path ?: "").name.ifBlank { "Internal storage" }
+            else DocumentFile.fromTreeUri(this, uri)?.name?.takeIf { it.isNotBlank() } ?: "Selected folder"
     )
 
     private fun loadLegacySources(): List<FolderSource> {
@@ -407,20 +453,34 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val rules = database.folderRuleDao().getAll().filter { it.sourceUri == source.uri.toString() }
                 .associate { it.folderUri to it.included }
-            val folders = withContext(Dispatchers.IO) {
-                val root = DocumentFile.fromTreeUri(this@MainActivity, source.uri)
+            val folders = runCatching { withContext(Dispatchers.IO) {
                 val result = mutableListOf<SubfolderOption>()
-                suspend fun walk(folder: DocumentFile, depth: Int, inherited: Boolean) {
-                    folder.listFiles().filter { it.isDirectory }.sortedBy { it.name?.lowercase().orEmpty() }.forEach { child ->
-                        coroutineContext.ensureActive()
-                        val included = rules[child.uri.toString()] ?: inherited
-                        result += SubfolderOption(child.uri, child.name ?: "Unnamed folder", depth, included)
-                        walk(child, depth + 1, included)
+                if (source.uri.scheme == "file") {
+                    if (!allFilesAccessGranted()) throw SecurityException("All files access was revoked")
+                    suspend fun walk(folder: File, depth: Int, inherited: Boolean) {
+                        folder.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name.lowercase() }?.forEach { child ->
+                            coroutineContext.ensureActive()
+                            val uri = Uri.fromFile(child)
+                            val included = rules[uri.toString()] ?: inherited
+                            result += SubfolderOption(uri, child.name, depth, included)
+                            walk(child, depth + 1, included)
+                        }
                     }
+                    walk(File(source.uri.path ?: error("Invalid storage path")), 0, true)
+                } else {
+                    val root = DocumentFile.fromTreeUri(this@MainActivity, source.uri)
+                    suspend fun walk(folder: DocumentFile, depth: Int, inherited: Boolean) {
+                        folder.listFiles().filter { it.isDirectory }.sortedBy { it.name?.lowercase().orEmpty() }.forEach { child ->
+                            coroutineContext.ensureActive()
+                            val included = rules[child.uri.toString()] ?: inherited
+                            result += SubfolderOption(child.uri, child.name ?: "Unnamed folder", depth, included)
+                            walk(child, depth + 1, included)
+                        }
+                    }
+                    if (root != null && root.canRead()) runCatching { walk(root, 0, true) }
                 }
-                if (root != null && root.canRead()) runCatching { walk(root, 0, true) }
                 result
-            }
+            } }.getOrDefault(emptyList())
             callback(folders)
         }
     }
@@ -481,10 +541,18 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             runCatching {
                 val newUri = withContext(Dispatchers.IO) {
-                    DocumentsContract.renameDocument(contentResolver, video.uri, requestedName)
+                    if (video.uri.scheme == "file") {
+                        val oldFile = File(video.uri.path ?: error("Invalid file path"))
+                        require(requestedName.isNotBlank() && requestedName == File(requestedName).name) { "Enter a valid file name." }
+                        val destination = File(oldFile.parentFile, requestedName)
+                        require(!destination.exists()) { "A file with that name already exists." }
+                        check(oldFile.renameTo(destination)) { "Android couldn't rename this file." }
+                        Uri.fromFile(destination)
+                    } else DocumentsContract.renameDocument(contentResolver, video.uri, requestedName)
                         ?: error("The folder provider declined the rename.")
                 }
-                val actualName = DocumentFile.fromSingleUri(this@MainActivity, newUri)?.name ?: requestedName
+                val actualName = if (newUri.scheme == "file") File(newUri.path ?: "").name
+                    else DocumentFile.fromSingleUri(this@MainActivity, newUri)?.name ?: requestedName
                 withContext(Dispatchers.IO) {
                     updateVideoReference(video, newUri, actualName, video.parentUri, null)
                 }
@@ -499,7 +567,7 @@ class MainActivity : ComponentActivity() {
             var moved = 0
             var failed = 0
             withContext(Dispatchers.IO) {
-                val targetParent = runCatching {
+                val targetParent = if (destination.uri.scheme == "file") destination.uri else runCatching {
                     DocumentsContract.buildDocumentUriUsingTree(
                         destination.uri, DocumentsContract.getTreeDocumentId(destination.uri)
                     )
@@ -508,8 +576,19 @@ class MainActivity : ComponentActivity() {
                     val video = videoItems.firstOrNull { it.uri.toString() == key }
                     val sourceParent = video?.parentUri
                     if (video == null || sourceParent == null || targetParent == null ||
-                        video.uri.authority != targetParent.authority) {
+                        video.uri.authority != targetParent.authority || (video.uri.scheme == "file") != (targetParent.scheme == "file")) {
                         failed++
+                    } else if (video.uri.scheme == "file") {
+                        val sourceFile = File(video.uri.path ?: "")
+                        val destinationFile = File(targetParent.path ?: "", sourceFile.name)
+                        val newUri = runCatching {
+                            require(!destinationFile.exists()) { "A file with that name already exists." }
+                            java.nio.file.Files.move(sourceFile.toPath(), destinationFile.toPath())
+                            Uri.fromFile(destinationFile)
+                        }.getOrNull()
+                        if (newUri == null) failed++
+                        else runCatching { updateVideoReference(video, newUri, video.name, targetParent, destination) }
+                            .onSuccess { moved++ }.onFailure { failed++ }
                     } else {
                         val newUri = runCatching {
                             DocumentsContract.moveDocument(contentResolver, video.uri, sourceParent, targetParent)
@@ -579,7 +658,11 @@ class MainActivity : ComponentActivity() {
                             (trashMethod.invoke(null, contentResolver, uri) as? Uri) != null
                         } else false
                     }.getOrDefault(false)
-                    val success = result || runCatching { DocumentsContract.deleteDocument(contentResolver, uri) }.getOrDefault(false)
+                    val success = if (uri.scheme == "file") {
+                        val file = File(uri.path ?: "")
+                        // The library asks for confirmation before this operation; direct storage has no provider trash API.
+                        file.delete()
+                    } else result || runCatching { DocumentsContract.deleteDocument(contentResolver, uri) }.getOrDefault(false)
                     if (success) deleted++ else failed++
                 }
             }
@@ -659,33 +742,33 @@ class MainActivity : ComponentActivity() {
                     val found = LinkedHashMap<String, VideoEntry>()
                     scanSources.forEach { source ->
                         coroutineContext.ensureActive()
-                        val root = DocumentFile.fromTreeUri(this@MainActivity, source.uri)
-                        if (root != null && root.canRead()) {
-                            val sourceRules = folderRules[source.uri.toString()].orEmpty()
-                            suspend fun walk(folder: DocumentFile, inheritedIncluded: Boolean) {
+                        val sourceRules = folderRules[source.uri.toString()].orEmpty()
+                        if (source.uri.scheme == "file") {
+                            if (!allFilesAccessGranted()) throw SecurityException("All files access was revoked")
+                            val root = File(source.uri.path ?: error("Invalid storage path"))
+                            if (!root.canRead()) throw SecurityException("Storage access is unavailable")
+                            suspend fun walk(folder: File, inheritedIncluded: Boolean) {
                                 coroutineContext.ensureActive()
-                                val included = if (folder.uri == root.uri) inheritedIncluded
-                                    else sourceRules[folder.uri.toString()] ?: inheritedIncluded
-                                folder.listFiles().forEach { file ->
+                                val folderUri = Uri.fromFile(folder)
+                                val included = if (folder.absolutePath == root.absolutePath) inheritedIncluded
+                                    else sourceRules[folderUri.toString()] ?: inheritedIncluded
+                                folder.listFiles()?.forEach { file ->
                                     coroutineContext.ensureActive()
                                     if (file.isDirectory) {
                                         walk(file, included)
-                                    } else if (included && isVideo(file)) {
-                                        val documentId = runCatching { DocumentsContract.getDocumentId(file.uri) }
-                                            .getOrNull()?.takeIf { it.isNotBlank() }
-                                        val key = if (documentId != null) "${file.uri.authority}:$documentId"
-                                            else file.uri.toString()
-                                        val uriKey = file.uri.toString()
+                                    } else if (included && isVideoFile(file)) {
+                                        val uri = Uri.fromFile(file)
+                                        val uriKey = uri.toString()
                                         val modified = file.lastModified()
                                         val size = file.length()
                                         val previous = oldVideos[uriKey]
                                         val unchanged = previous != null && previous.modified == modified && previous.size == size
-                                        val metadata = if (previous != null && previous.modified == modified && previous.size == size) {
+                                        val metadata = if (unchanged) {
                                             metadataFrom(previous)
-                                        } else readVideoMetadata(this@MainActivity, file.uri)
-                                        found.putIfAbsent(key, VideoEntry(
+                                        } else readVideoMetadata(this@MainActivity, uri)
+                                        found.putIfAbsent(uriKey, VideoEntry(
                                             name = file.name ?: "Unnamed video",
-                                            uri = file.uri,
+                                            uri = uri,
                                             sourceUri = source.uri,
                                             sourceName = source.name,
                                             modified = modified,
@@ -696,7 +779,7 @@ class MainActivity : ComponentActivity() {
                                             hasAudio = metadata.hasAudio,
                                             aspectRatio = metadata.aspectRatio,
                                             automaticTags = metadata.automaticTags,
-                                            parentUri = folder.uri,
+                                            parentUri = folderUri,
                                             contentHash = if (unchanged) previous?.contentHash else null
                                         ))
                                         if (found.size % 25 == 0) {
@@ -705,14 +788,50 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
-                            try {
-                                walk(root, true)
-                            } catch (error: CancellationException) {
-                                throw error
-                            } catch (error: SecurityException) {
-                                throw error
-                            } catch (_: Exception) {
-                                // Keep videos found in other folders if one provider directory is unreadable.
+                            walk(root, true)
+                        } else {
+                            val root = DocumentFile.fromTreeUri(this@MainActivity, source.uri)
+                            if (root != null && root.canRead()) {
+                                suspend fun walk(folder: DocumentFile, inheritedIncluded: Boolean) {
+                                    coroutineContext.ensureActive()
+                                    val included = if (folder.uri == root.uri) inheritedIncluded
+                                        else sourceRules[folder.uri.toString()] ?: inheritedIncluded
+                                    folder.listFiles().forEach { file ->
+                                        coroutineContext.ensureActive()
+                                        if (file.isDirectory) {
+                                            walk(file, included)
+                                        } else if (included && isVideo(file)) {
+                                            val documentId = runCatching { DocumentsContract.getDocumentId(file.uri) }
+                                                .getOrNull()?.takeIf { it.isNotBlank() }
+                                            val key = if (documentId != null) "${file.uri.authority}:$documentId"
+                                                else file.uri.toString()
+                                            val uriKey = file.uri.toString()
+                                            val modified = file.lastModified()
+                                            val size = file.length()
+                                            val previous = oldVideos[uriKey]
+                                            val unchanged = previous != null && previous.modified == modified && previous.size == size
+                                            val metadata = if (unchanged) metadataFrom(previous) else readVideoMetadata(this@MainActivity, file.uri)
+                                            found.putIfAbsent(key, VideoEntry(
+                                                name = file.name ?: "Unnamed video", uri = file.uri,
+                                                sourceUri = source.uri, sourceName = source.name, modified = modified, size = size,
+                                                durationMs = metadata.durationMs, width = metadata.width, height = metadata.height,
+                                                hasAudio = metadata.hasAudio, aspectRatio = metadata.aspectRatio,
+                                                automaticTags = metadata.automaticTags, parentUri = folder.uri,
+                                                contentHash = if (unchanged) previous?.contentHash else null
+                                            ))
+                                            if (found.size % 25 == 0) withContext(Dispatchers.Main) { scannedCount = found.size }
+                                        }
+                                    }
+                                }
+                                try {
+                                    walk(root, true)
+                                } catch (error: CancellationException) {
+                                    throw error
+                                } catch (error: SecurityException) {
+                                    throw error
+                                } catch (_: Exception) {
+                                    // Keep videos found in other folders if one provider directory is unreadable.
+                                }
                             }
                         }
                     }
@@ -743,7 +862,9 @@ class MainActivity : ComponentActivity() {
             } catch (error: CancellationException) {
                 throw error
             } catch (error: SecurityException) {
-                scanError = "Folder access was revoked. Remove and add the folder again."
+                scanError = if (sources.any { it.uri.scheme == "file" } && !allFilesAccessGranted())
+                    "All files access was revoked. Re-enable it in Android settings to scan internal storage."
+                else "Folder access was revoked. Remove and add the folder again."
             } catch (error: Exception) {
                 scanError = "Couldn't finish scanning the selected folders. Try rescanning."
             } finally {
@@ -763,7 +884,7 @@ class MainActivity : ComponentActivity() {
 private fun readVideoMetadata(context: android.content.Context, uri: Uri): VideoMetadata {
     val retriever = MediaMetadataRetriever()
     return try {
-        retriever.setDataSource(context, uri)
+        if (uri.scheme == "file") retriever.setDataSource(uri.path!!) else retriever.setDataSource(context, uri)
         fun intValue(key: Int) = retriever.extractMetadata(key)?.toIntOrNull()
         var width = intValue(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
         var height = intValue(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
@@ -788,6 +909,9 @@ private fun readVideoMetadata(context: android.content.Context, uri: Uri): Video
         runCatching { retriever.release() }
     }
 }
+
+private fun isVideoFile(file: File): Boolean = file.isFile && file.extension.lowercase() in
+    setOf("mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v", "ts", "mpeg", "mpg")
 
 private fun metadataFrom(video: VideoEntity): VideoMetadata {
     val tags = automaticMetadataTags(video.width, video.height, video.hasAudio)
@@ -833,6 +957,8 @@ private fun LibraryScreen(
     isScanning: Boolean,
     scannedCount: Int,
     scanError: String?,
+    hasAllFilesAccess: Boolean,
+    onAddInternalStorage: () -> Unit,
     onAddFolder: () -> Unit,
     onRemoveFolder: (FolderSource) -> Unit,
     onLoadSubfolders: (FolderSource, (List<SubfolderOption>) -> Unit) -> Unit,
@@ -897,8 +1023,13 @@ private fun LibraryScreen(
     var deleteTarget by remember { mutableStateOf<TagEntity?>(null) }
     val activeTagFilter = selectedTagIds
     val selectedVideos = videos.filter { it.uri.toString() in selectedVideoUris }
+    val selectedScheme = selectedVideos.map { it.uri.scheme }.distinct().singleOrNull()
     val selectedAuthority = selectedVideos.map { it.uri.authority }.distinct().singleOrNull()
-    val moveTargets = if (selectedAuthority == null) emptyList() else sources.filter { it.uri.authority == selectedAuthority }
+    val moveTargets = when (selectedScheme) {
+        "file" -> sources.filter { it.uri.scheme == "file" }
+        "content" -> if (selectedAuthority == null) emptyList() else sources.filter { it.uri.authority == selectedAuthority }
+        else -> emptyList()
+    }
     val selectedFilterCount = listOf(
         orientationFilter != OrientationFilter.ANY,
         aspectFilter != AspectFilter.ANY,
@@ -1006,6 +1137,20 @@ private fun LibraryScreen(
                 Text("Folders", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 TextButton(onClick = { showManageSources = true }) { Text("Manage") }
                 TextButton(onClick = onAddFolder) { Text("+ Add") }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                (!hasAllFilesAccess || sources.none { it.uri.scheme == "file" })) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (hasAllFilesAccess) "Scan shared internal storage directly" else "For whole-device scanning, open Settings → Apps → Special app access → All files access → Gallery. Selected folders still work without it.",
+                        Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TextButton(onClick = onAddInternalStorage) {
+                        Text(if (hasAllFilesAccess) "Add device" else "Grant")
+                    }
+                }
             }
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1374,7 +1519,9 @@ private fun LibraryScreen(
     if (showDeleteConfirmation) AlertDialog(
         onDismissRequest = { showDeleteConfirmation = false },
         title = { Text("Delete ${selectedVideos.size} video${if (selectedVideos.size == 1) "" else "s"}?") },
-        text = { Text("Gallery will ask the document provider to move files to trash when its API supports that. Otherwise this permanently deletes the selected files. This cannot be undone.") },
+        text = { Text(if (selectedVideos.any { it.uri.scheme == "file" })
+            "Deleting files from Internal storage permanently removes them. This cannot be undone."
+        else "Gallery asks the document provider to move files to trash when supported. Otherwise it permanently deletes the selected files. This cannot be undone.") },
         confirmButton = { TextButton(onClick = {
             onDeleteVideos(selectedVideos.map { it.uri.toString() }.toSet())
             selectionMode = false
@@ -1709,7 +1856,8 @@ private fun VideoThumbnail(video: VideoEntry, modifier: Modifier = Modifier) {
                     (providerThumbnail ?: runCatching {
                         val retriever = MediaMetadataRetriever()
                         try {
-                            retriever.setDataSource(context, video.uri)
+                            if (video.uri.scheme == "file") retriever.setDataSource(video.uri.path!!)
+                            else retriever.setDataSource(context, video.uri)
                             retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                         } finally { retriever.release() }
                     }.getOrNull())?.also { ThumbnailCache.put(key, it) }

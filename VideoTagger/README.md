@@ -5,6 +5,7 @@ This Android app is an offline video library built with Kotlin, Jetpack Compose,
 ## Current functionality
 
 - Add and persist multiple folders selected with Android's Storage Access Framework.
+- Optionally scan shared internal storage directly after granting Android's All files access permission; SAF folder selection remains available as a fallback.
 - Include or exclude individual subfolders in each source, with an automatic rescan after changes.
 - Recursively scan folders away from the UI thread and show scan progress.
 - Reuse cached metadata for unchanged files and deduplicate overlapping folder sources.
@@ -30,7 +31,7 @@ This Android app is an offline video library built with Kotlin, Jetpack Compose,
 - Navigate Folders, Library, and Tags from the bottom bar; open Shorts and Settings from the toolbar.
 - Browse folders first, then switch to a compact three-column thumbnail grid or list with a consistent dark Material 3 theme.
 
-Subtitle selection remains planned work. File operations depend on the capabilities of each Android folder provider.
+File operations depend on the capabilities of each Android folder provider. Deleting files in direct internal storage is permanent and requires confirmation.
 
 ## Build
 

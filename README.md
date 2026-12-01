@@ -5,6 +5,7 @@ Gallery is an offline Android video library for browsing and playing videos in f
 ## Current milestone
 
 - Multiple SAF folder sources, persisted across app restarts.
+- Optional direct scanning of shared internal storage with Android's All files access permission; SAF folder selection remains available as a fallback.
 - Background recursive scanning with progress and a manual rescan action.
 - Persistent per-source subfolder include/exclude rules; changing a rule refreshes the library.
 - Incremental record updates that reuse cached metadata for unchanged videos and deduplicate overlapping sources.
@@ -30,7 +31,7 @@ Gallery is an offline Android video library for browsing and playing videos in f
 - Navigate Folders, Library, and Tags from the bottom bar; open Shorts and Settings from the toolbar.
 - Use a compact dark Material 3 interface with folder browsing, pill filters, thumbnail grids, and matching player controls.
 
-Subtitle selection remains planned work. File operations depend on the capabilities of each Android folder provider.
+File operations depend on the capabilities of each Android folder provider. Deleting files in direct internal storage is permanent and requires confirmation.
 
 ## Build
 
