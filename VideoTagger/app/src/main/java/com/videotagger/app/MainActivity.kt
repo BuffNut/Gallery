@@ -7,6 +7,10 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.app.DownloadManager
 import android.widget.Toast
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebMessageCompat
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -3860,6 +3864,9 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     var showBrowserSettings by remember { mutableStateOf(false) }
     var showDownloads by remember { mutableStateOf(false) }
     var javaScriptEnabled by remember { mutableStateOf(preferences.getBoolean("javascript", true)) }
+    var autoDownloadLiked by remember { mutableStateOf(preferences.getBoolean("auto_like_download", false)) }
+    var autoWifiOnly by remember { mutableStateOf(preferences.getBoolean("auto_wifi_only", true)) }
+    var autoSkipDuplicates by remember { mutableStateOf(preferences.getBoolean("auto_skip_duplicates", true)) }
     var webView by remember { mutableStateOf<WebView?>(null) }
     var detectedVideoCount by remember { mutableIntStateOf(0) }
     var downloads by remember { mutableStateOf<List<BrowserDownload>>(emptyList()) }
@@ -3964,6 +3971,38 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 settings.mediaPlaybackRequiresUserGesture = false
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                WebViewCompat.addWebMessageListener(this, "GalleryXBridge",
+                    setOf("https://x.com", "https://www.x.com", "https://twitter.com", "https://www.twitter.com")) { view, message, sourceOrigin, isMainFrame, _ ->
+                    if (!isMainFrame || sourceOrigin.host !in setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com") || !autoDownloadLiked) return@addWebMessageListener
+                    val data = runCatching { org.json.JSONObject(message.data ?: "") }.getOrNull() ?: return@addWebMessageListener
+                    val post = data.optString("post")
+                    val mediaString = data.optString("media")
+                    val media = runCatching { Uri.parse(mediaString) }.getOrNull() ?: return@addWebMessageListener
+                    if (!post.startsWith("https://") || media.scheme !in setOf("https", "http") ||
+                        media.path?.substringAfterLast('.')?.lowercase() !in setOf("mp4", "webm")) return@addWebMessageListener
+                    if (autoWifiOnly) {
+                        val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+                        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) return@addWebMessageListener
+                    }
+                    val alreadyQueued = preferences.getString("download_ids", "").orEmpty().split(',').mapNotNull { it.toLongOrNull() }
+                        .any { preferences.getString("download_post_$it", null) == post }
+                    if (autoSkipDuplicates && alreadyQueued) return@addWebMessageListener
+                    val fileName = (media.lastPathSegment ?: "video.mp4").replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    val download = DownloadManager.Request(media).setTitle(fileName).setDescription("Liked post · $post")
+                        .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                        .setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "GalleryDownloads/$fileName")
+                    CookieManager.getInstance().getCookie(media.toString())?.let { download.addRequestHeader("Cookie", it) }
+                    download.addRequestHeader("User-Agent", view.settings.userAgentString)
+                    download.addRequestHeader("Referer", post)
+                    runCatching { (context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(download) }
+                        .onSuccess { id ->
+                            val ids = preferences.getString("download_ids", "").orEmpty().split(',').filter { it.isNotBlank() }.toMutableSet()
+                            ids.add(id.toString()); preferences.edit().putString("download_ids", ids.joinToString(","))
+                                .putString("download_url_$id", media.toString()).putString("download_post_$id", post).apply()
+                            Toast.makeText(context, "Liked video queued", Toast.LENGTH_SHORT).show()
+                        }
+                }
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
                         val action = request.url
@@ -4029,7 +4068,10 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
             javaScriptEnabled = it
             preferences.edit().putBoolean("javascript", it).apply()
             webView?.settings?.javaScriptEnabled = it
-        } },
+        } ; Column { PreferenceSwitch("Automatically download videos when liking posts", autoDownloadLiked) {
+            autoDownloadLiked = it; preferences.edit().putBoolean("auto_like_download", it).apply()
+        }; PreferenceSwitch("Wi-Fi only", autoWifiOnly) { autoWifiOnly = it; preferences.edit().putBoolean("auto_wifi_only", it).apply() }
+        PreferenceSwitch("Skip duplicate posts", autoSkipDuplicates) { autoSkipDuplicates = it; preferences.edit().putBoolean("auto_skip_duplicates", it).apply() } } },
         confirmButton = { TextButton(onClick = { showBrowserSettings = false }) { Text("Done") } })
     LaunchedEffect(showDownloads) {
         while (showDownloads) {
@@ -4128,6 +4170,17 @@ private val VIDEO_DETECTION_SCRIPT = """(function(){
     });
   }
   scan();if(!window.__galleryVideoObserver){window.__galleryVideoObserver=new MutationObserver(scan);window.__galleryVideoObserver.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});}
+  if(!window.__galleryLikeStates)window.__galleryLikeStates=new WeakMap();
+  document.querySelectorAll('article').forEach(function(post){
+    var button=post.querySelector('[data-testid="like"],[data-testid="unlike"],[aria-label="Like"],[aria-label="Unlike"]');if(!button)return;
+    var liked=button.getAttribute('aria-label')==='Unlike'||button.getAttribute('data-testid')==='unlike'||button.getAttribute('aria-pressed')==='true';
+    var previous=window.__galleryLikeStates.get(button);
+    if(previous===false&&liked&&window.GalleryXBridge){
+      var video=post.querySelector('video');var src=video&&(video.currentSrc||video.src||(video.querySelector('source[src]')||{}).src);
+      var link=post.querySelector('a[href*="/status/"]');if(src&&link)window.GalleryXBridge.postMessage(JSON.stringify({post:link.href,media:src}));
+    }
+    window.__galleryLikeStates.set(button,liked);
+  });
   return document.querySelectorAll('video').length;
 })()"""
 
