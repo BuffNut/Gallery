@@ -4661,6 +4661,9 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                     androidx.work.WorkInfo.State.FAILED -> "Failed"
                     androidx.work.WorkInfo.State.CANCELLED -> "Canceled"
                 }
+                val transferSize = if (state == androidx.work.WorkInfo.State.RUNNING && downloaded > 0) {
+                    " · ${formatBytes(downloaded)}${if (total > 0) " / ${formatBytes(total)}" else ""}"
+                } else ""
                 Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         val workTitle = when (state) {
@@ -4670,7 +4673,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                         }.orEmpty().ifBlank { "Video" }
                         Text(workTitle,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("yt-dlp · $status${if (state == androidx.work.WorkInfo.State.RUNNING && downloaded > 0) " · ${formatBytes(downloaded)}" else ""}",
+                        Text("yt-dlp · $status$transferSize",
                             style = MaterialTheme.typography.labelSmall)
                         if (state == androidx.work.WorkInfo.State.RUNNING) {
                             LinearProgressIndicator(progress = { progress.coerceIn(0, 100) / 100f }, Modifier.fillMaxWidth().padding(top = 4.dp))
