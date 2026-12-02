@@ -3869,6 +3869,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     var autoSkipDuplicates by remember { mutableStateOf(preferences.getBoolean("auto_skip_duplicates", true)) }
     var webView by remember { mutableStateOf<WebView?>(null) }
     var detectedVideoCount by remember { mutableIntStateOf(0) }
+    var detectedStreamCount by remember { mutableIntStateOf(0) }
     var downloads by remember { mutableStateOf<List<BrowserDownload>>(emptyList()) }
     val tabs = remember { mutableStateListOf(GalleryBrowserTab(0, preferences.getString("last_url", "https://www.google.com") ?: "https://www.google.com")) }
     var activeTabId by remember { mutableIntStateOf(0) }
@@ -3961,7 +3962,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
             TextButton(onClick = { onImmersiveChange(false) }) { Text("Exit fullscreen", color = Color.White) }
         }
         if (progress in 1..99) LinearProgressIndicator(progress = { progress / 100f }, Modifier.fillMaxWidth())
-        if (detectedVideoCount > 0) Text("$detectedVideoCount video element${if (detectedVideoCount == 1) "" else "s"} detected · streams are not verified yet",
+        if (detectedVideoCount + detectedStreamCount > 0) Text("$detectedVideoCount video element${if (detectedVideoCount == 1) "" else "s"} · $detectedStreamCount media request${if (detectedStreamCount == 1) "" else "s"} · streams are not verified yet",
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         key(activeTab.id) { AndroidView(factory = { viewContext ->
@@ -4056,7 +4057,10 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         LaunchedEffect(webView, address, javaScriptEnabled) {
             while (webView != null && javaScriptEnabled) {
                 webView?.evaluateJavascript(VIDEO_DETECTION_SCRIPT) { result ->
-                    detectedVideoCount = result?.trim('"')?.toIntOrNull() ?: 0
+                    runCatching { org.json.JSONObject(result ?: "{}") }.getOrNull()?.let { state ->
+                        detectedVideoCount = state.optInt("videos")
+                        detectedStreamCount = state.optInt("streams")
+                    }
                 }
                 kotlinx.coroutines.delay(1200)
             }
@@ -4181,7 +4185,9 @@ private val VIDEO_DETECTION_SCRIPT = """(function(){
     }
     window.__galleryLikeStates.set(button,liked);
   });
-  return document.querySelectorAll('video').length;
+  var media=performance.getEntriesByType('resource').map(function(e){return e.name;})
+    .filter(function(u){return /\.(mp4|webm|m3u8|mpd)(\?|$)/i.test(u);});
+  return {videos:document.querySelectorAll('video').length,streams:Array.from(new Set(media)).length};
 })()"""
 
 @Composable
