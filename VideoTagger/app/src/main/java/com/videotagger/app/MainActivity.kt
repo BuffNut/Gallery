@@ -503,7 +503,18 @@ class MainActivity : ComponentActivity() {
         }
         observeDatabase()
         hasAllFilesAccess = allFilesAccessGranted()
+        ensureBrowserDownloadsSource()
         migrateLegacySourcesAndScan()
+    }
+
+    private fun ensureBrowserDownloadsSource() {
+        lifecycleScope.launch {
+            val directory = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "GalleryDownloads")
+            if (!directory.exists()) directory.mkdirs()
+            database.folderSourceDao().upsert(FolderSourceEntity(Uri.fromFile(directory).toString(), "Browser downloads"))
+            kotlinx.coroutines.delay(250)
+            if (hasAllFilesAccess) scanVideos()
+        }
     }
 
     override fun onResume() {
