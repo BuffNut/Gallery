@@ -4098,6 +4098,9 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     var webView by remember { mutableStateOf<WebView?>(null) }
     var detectedVideoCount by remember { mutableIntStateOf(0) }
     var detectedStreamCount by remember { mutableIntStateOf(0) }
+    var detectedMediaUrl by remember { mutableStateOf("") }
+    var detectedMediaTitle by remember { mutableStateOf("") }
+    val mediaRequestDetected = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     var downloads by remember { mutableStateOf<List<BrowserDownload>>(emptyList()) }
     var ytDlpTarget by remember { mutableStateOf<YtDlpTarget?>(null) }
     var ytDlpExtraction by remember { mutableStateOf<YtDlpExtraction?>(null) }
@@ -4122,6 +4125,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     }
     fun exportCookies(pageUrl: String): String? = runCatching {
         val host = Uri.parse(pageUrl).host?.lowercase()?.takeIf { it.isNotBlank() } ?: return@runCatching null
+        val secure = Uri.parse(pageUrl).scheme.equals("https", ignoreCase = true)
         val cookieLine = CookieManager.getInstance().getCookie(pageUrl)?.takeIf { it.isNotBlank() } ?: return@runCatching null
         val directory = File(context.filesDir, "yt-dlp-cookies")
         if (!directory.exists() && !directory.mkdirs()) return@runCatching null
@@ -4135,7 +4139,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 val value = pair.substring(separator + 1).trim()
                 if (name.isNotBlank() && !name.contains('\t') && !value.contains('\t') &&
                     !value.contains('\n') && !value.contains('\r')) {
-                    writer.appendLine("$host\tFALSE\t/\tTRUE\t0\t$name\t$value")
+                    writer.appendLine("$host\tFALSE\t/\t${if (secure) "TRUE" else "FALSE"}\t0\t$name\t$value")
                 }
             }
         }
@@ -4147,6 +4151,22 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         ytDlpExtraction = null
         ytDlpError = null
         ytDlpExtracting = false
+    }
+    fun inspectCurrentPageForDownload() {
+        val view = webView ?: return
+        val pageUrl = view.url ?: address
+        val page = runCatching { Uri.parse(pageUrl) }.getOrNull()
+        if (page == null || page.scheme !in setOf("http", "https") || page.host.isNullOrBlank()) {
+            Toast.makeText(context, "Open a web page with detected media first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val detected = runCatching { Uri.parse(detectedMediaUrl) }.getOrNull()
+        val extractionUrl = detected?.takeIf {
+            it.scheme == page.scheme && it.host?.equals(page.host, ignoreCase = true) == true
+        }?.toString() ?: pageUrl
+        ytDlpTarget = YtDlpTarget(java.util.UUID.randomUUID().toString(), extractionUrl, pageUrl,
+            detectedMediaTitle.ifBlank { view.title?.take(160)?.ifBlank { "Video" } ?: "Video" },
+            view.settings.userAgentString.orEmpty(), exportCookies(pageUrl))
     }
     fun enqueueYtDlpDownload(format: YtDlpFormat) {
         val target = ytDlpTarget ?: return
@@ -4346,6 +4366,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         if (detectedVideoCount + detectedStreamCount > 0) Text("$detectedVideoCount video element${if (detectedVideoCount == 1) "" else "s"} · $detectedStreamCount media request${if (detectedStreamCount == 1) "" else "s"} · streams are not verified yet",
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
         key(activeTab.id) { AndroidView(factory = { viewContext ->
             (activeTab.webView ?: WebView(viewContext).apply {
                 settings.javaScriptEnabled = javaScriptEnabled
@@ -4373,12 +4394,12 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 WebViewCompat.addWebMessageListener(this, "GalleryYtDlpBridge", setOf("*")) { view, message, sourceOrigin, isMainFrame, _ ->
                     val originHost = sourceOrigin.host?.lowercase().orEmpty()
                     val current = runCatching { Uri.parse(view.url ?: "") }.getOrNull() ?: return@addWebMessageListener
-                    if (!isMainFrame || sourceOrigin.scheme != "https" || originHost.isBlank() ||
-                        current.scheme != "https" || current.host?.lowercase() != originHost) return@addWebMessageListener
+                    if (!isMainFrame || sourceOrigin.scheme !in setOf("https", "http") || originHost.isBlank() ||
+                        current.scheme != sourceOrigin.scheme || current.host?.lowercase() != originHost) return@addWebMessageListener
                     val data = runCatching { JSONObject(message.data ?: "") }.getOrNull() ?: return@addWebMessageListener
                     if (data.optString("action") != "extract") return@addWebMessageListener
                     val requested = runCatching { Uri.parse(data.optString("url")) }.getOrNull()
-                    val url = requested?.takeIf { it.scheme == "https" && it.host?.lowercase() == originHost }?.toString()
+                    val url = requested?.takeIf { it.scheme == sourceOrigin.scheme && it.host?.lowercase() == originHost }?.toString()
                         ?: view.url ?: return@addWebMessageListener
                     val pageUrl = view.url ?: url
                     val title = data.optString("title").ifBlank { view.title ?: "Video" }.take(160)
@@ -4430,8 +4451,22 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                         return true
                     }
                     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-                        url?.let { activeTab.url = it; if (activeTabId == activeTab.id) { address = it; addressDraft = it } }
+                        url?.let { activeTab.url = it; if (activeTabId == activeTab.id) {
+                            address = it; addressDraft = it; detectedVideoCount = 0; detectedStreamCount = 0
+                            detectedMediaUrl = ""; detectedMediaTitle = ""
+                            mediaRequestDetected.set(false)
+                        } }
                         if (activeTabId == activeTab.id) { canGoBack = view.canGoBack(); canGoForward = view.canGoForward() }
+                    }
+                    override fun shouldInterceptRequest(view: WebView, request: android.webkit.WebResourceRequest): android.webkit.WebResourceResponse? {
+                        val path = request.url.encodedPath.orEmpty().lowercase()
+                        if (path.matches(Regex(".*\\.(mp4|webm|m3u8|mpd|m4a|mp3|aac|ogg|mov|mkv)$")) &&
+                            mediaRequestDetected.compareAndSet(false, true)) {
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                if (activeTabId == activeTab.id) detectedStreamCount = maxOf(detectedStreamCount, 1)
+                            }
+                        }
+                        return super.shouldInterceptRequest(view, request)
                     }
                     override fun onPageFinished(view: WebView, url: String?) {
                         url?.let { activeTab.url = it; activeTab.title = view.title ?: it; if (activeTabId == activeTab.id) { address = it; addressDraft = it }; preferences.edit().putString("last_url", it).apply() }
@@ -4444,10 +4479,21 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 }
                 loadUrl(activeTab.url)
             }).also { activeTab.webView = it; webView = it }
-        }, modifier = Modifier.weight(1f).fillMaxWidth(), update = { view ->
+        }, modifier = Modifier.fillMaxSize(), update = { view ->
             webView = view; activeTab.webView = view
             if (view.settings.javaScriptEnabled != javaScriptEnabled) view.settings.javaScriptEnabled = javaScriptEnabled
         }) }
+        if (!addressFocused && detectedVideoCount + detectedStreamCount > 0) {
+            androidx.compose.material3.ExtendedFloatingActionButton(
+                onClick = { inspectCurrentPageForDownload() },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp),
+                icon = { Icon(Icons.Default.ArrowDownward, contentDescription = null) },
+                text = { Text("Download media") },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary
+            )
+        }
+        }
         if (activeTab.url == "about:blank") Column(Modifier.fillMaxSize().padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             Text("Gallery", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface)
@@ -4463,12 +4509,21 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 }
             }
         }
+        LaunchedEffect(activeTab.id) {
+            detectedVideoCount = 0
+            detectedStreamCount = 0
+            detectedMediaUrl = ""
+            detectedMediaTitle = ""
+            mediaRequestDetected.set(false)
+        }
         LaunchedEffect(webView, address, javaScriptEnabled) {
             while (webView != null && javaScriptEnabled) {
                 webView?.evaluateJavascript(VIDEO_DETECTION_SCRIPT) { result ->
                     runCatching { org.json.JSONObject(result ?: "{}") }.getOrNull()?.let { state ->
                         detectedVideoCount = state.optInt("videos")
-                        detectedStreamCount = state.optInt("streams")
+                        detectedStreamCount = maxOf(detectedStreamCount, state.optInt("streams"))
+                        detectedMediaUrl = state.optString("target").ifBlank { address }
+                        detectedMediaTitle = state.optString("mediaTitle")
                     }
                 }
                 kotlinx.coroutines.delay(1200)
@@ -4777,6 +4832,18 @@ private val VIDEO_DETECTION_SCRIPT = """(function(){
   var xHosts=['x.com','www.x.com','twitter.com','www.twitter.com'];
   var redditHost=/^(?:[a-z0-9-]+\.)*reddit\.com$/i.test(location.hostname);
   var xHost=xHosts.indexOf(location.hostname)>=0;
+  function removeRedditSkipLink(){
+    if(!redditHost)return;
+    var roots=[document],label='vai al contenuto principale';
+    while(roots.length){var root=roots.pop(),nodes=[];
+      try{nodes=root.querySelectorAll('a,button,[role="button"],[data-testid]');}catch(e){continue;}
+      for(var i=0;i<nodes.length;i++){var el=nodes[i],text=(el.innerText||el.textContent||'').replace(/\s+/g,' ').trim().toLocaleLowerCase();
+        var aria=(el.getAttribute('aria-label')||'').replace(/\s+/g,' ').trim().toLocaleLowerCase();
+        if(text===label||aria===label){el.remove();continue;}
+        if(el.shadowRoot)roots.push(el.shadowRoot);
+      }
+    }
+  }
   if(!window.__galleryCandidates)window.__galleryCandidates={};
   if(!window.__galleryPendingLikes)window.__galleryPendingLikes={};
   if(!window.__gallerySentLikes)window.__gallerySentLikes={};
@@ -4830,6 +4897,7 @@ private val VIDEO_DETECTION_SCRIPT = """(function(){
     }).catch(function(){button.textContent='Could not extract';button.disabled=false;});
   }
   function scan(){
+    removeRedditSkipLink();
     document.querySelectorAll('video').forEach(function(v){
       var post=xHost?v.closest('article'):v.closest('shreddit-post, .thing, article')||v.parentElement;
       var host=v.parentElement;if(!host)return;
@@ -4866,8 +4934,11 @@ private val VIDEO_DETECTION_SCRIPT = """(function(){
     if(xHost&&sessionStorage.getItem('galleryCollectXLikes')==='1'&&location.pathname.indexOf('/likes')<0)sessionStorage.removeItem('galleryCollectXLikes');
   }
   scan();if(!window.__galleryVideoObserver){window.__galleryVideoObserver=new MutationObserver(scan);window.__galleryVideoObserver.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src','aria-label','aria-pressed','data-testid']});}
-  var media=performance.getEntriesByType('resource').map(function(e){return e.name;}).filter(function(u){return /\.(mp4|webm|m3u8|mpd)(\?|$)/i.test(u);});
-  return {videos:document.querySelectorAll('video').length,streams:Array.from(new Set(media)).length};
+  var media=performance.getEntriesByType('resource').map(function(e){return e.name;}).filter(function(u){return /\.(mp4|webm|m3u8|mpd|m4a|mp3|aac|ogg|mov|mkv)(\?|$)/i.test(u);});
+  var firstVideo=document.querySelector('video');var firstPost=firstVideo&&(xHost?firstVideo.closest('article'):firstVideo.closest('shreddit-post, .thing, article')||firstVideo.parentElement);
+  return {videos:document.querySelectorAll('video').length,streams:Array.from(new Set(media)).length,
+    target:firstVideo?postLink(firstPost||firstVideo.parentElement):location.href,
+    mediaTitle:firstPost?(firstPost.innerText||'').trim().slice(0,160):document.title};
 })()"""
 
 @Composable
