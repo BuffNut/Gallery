@@ -340,6 +340,24 @@ private object ThumbnailCache {
 
 class MainActivity : ComponentActivity() {
     private lateinit var database: GalleryDatabase
+    private var browserDownloadReceiverRegistered = false
+    private val browserDownloadReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: Intent) {
+            if (intent.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE || !::database.isInitialized) return
+            val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+            if (id < 0) return
+            val preferences = getSharedPreferences("gallery_browser", MODE_PRIVATE)
+            val isOurs = preferences.getString("download_ids", "").orEmpty().split(',').any { it.toLongOrNull() == id }
+            if (!isOurs) return
+            lifecycleScope.launch {
+                val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+                val successful = runCatching { manager.query(DownloadManager.Query().setFilterById(id)).use { cursor ->
+                    cursor.moveToFirst() && cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == DownloadManager.STATUS_SUCCESSFUL
+                } }.getOrDefault(false)
+                if (successful && hasAllFilesAccess) scanVideos()
+            }
+        }
+    }
     private var sources by mutableStateOf<List<FolderSource>>(emptyList())
     private var videoItems by mutableStateOf<List<VideoEntry>>(emptyList())
     private var duplicateGroups by mutableStateOf<List<DuplicateGroup>>(emptyList())
@@ -389,6 +407,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         database = GalleryDatabase.get(this)
+        val downloadFilter = android.content.IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(browserDownloadReceiver, downloadFilter, android.content.Context.RECEIVER_NOT_EXPORTED)
+        } else registerReceiver(browserDownloadReceiver, downloadFilter)
+        browserDownloadReceiverRegistered = true
         setContent {
             val accent = when (galleryPreferences.accentName) {
                 "Blue" -> Color(0xFF80C8FF)
@@ -553,6 +576,14 @@ class MainActivity : ComponentActivity() {
             hasAllFilesAccess = granted
             if (granted && ::database.isInitialized) scanVideos()
         }
+    }
+
+    override fun onDestroy() {
+        if (browserDownloadReceiverRegistered) {
+            runCatching { unregisterReceiver(browserDownloadReceiver) }
+            browserDownloadReceiverRegistered = false
+        }
+        super.onDestroy()
     }
 
     private fun allFilesAccessGranted(): Boolean =
@@ -4023,7 +4054,10 @@ private class GalleryBrowserTab(val id: Int, url: String) {
     var webView: WebView? = null
     var preview by mutableStateOf<Bitmap?>(null)
 }
-private data class BrowserDownload(val id: Long, val title: String, val status: Int, val progress: Int, val uri: String?, val postUrl: String?)
+private data class BrowserDownload(
+    val id: Long, val title: String, val source: String, val status: Int, val progress: Int,
+    val bytes: Long, val reason: Int, val uri: String?, val postUrl: String?
+)
 
 @Composable
 private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onImmersiveChange: (Boolean) -> Unit, onClose: () -> Unit) {
@@ -4065,6 +4099,76 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         activeTab.url = target
         preferences.edit().putString("last_url", target).apply()
         webView?.loadUrl(target)
+    }
+    fun enqueueResolvedDownload(
+        view: WebView, mediaText: String, postText: String, source: String,
+        titleText: String, postId: String, mediaId: String, automatic: Boolean
+    ): Boolean {
+        val media = runCatching { Uri.parse(mediaText) }.getOrNull() ?: return false
+        val post = runCatching { Uri.parse(postText) }.getOrNull() ?: return false
+        val postHost = post.host?.lowercase().orEmpty()
+        val mediaHost = media.host?.lowercase().orEmpty()
+        val isX = source == "x" && postHost in setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com")
+        val isReddit = source == "reddit" && (postHost == "reddit.com" || postHost.endsWith(".reddit.com"))
+        val mediaHostAllowed = when (source) {
+            "x" -> mediaHost == "twimg.com" || mediaHost.endsWith(".twimg.com")
+            "reddit" -> mediaHost == "reddit.com" || mediaHost.endsWith(".reddit.com") ||
+                mediaHost == "redd.it" || mediaHost.endsWith(".redd.it") || mediaHost.endsWith(".redditmedia.com")
+            else -> false
+        }
+        val extension = media.path?.substringAfterLast('.', "")?.lowercase().orEmpty()
+        if (media.scheme != "https" || post.scheme != "https" || !mediaHostAllowed ||
+            !(isX || isReddit) || extension !in setOf("mp4", "webm")) return false
+
+        val manager = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as DownloadManager
+        val ids = preferences.getString("download_ids", "").orEmpty().split(',').mapNotNull { it.toLongOrNull() }
+        val duplicateKey = mediaId.ifBlank { "$postId|${media.path}" }
+        val duplicate = ids.any { id ->
+            val savedMediaId = preferences.getString("download_media_id_$id", "").orEmpty()
+            val savedPost = preferences.getString("download_post_$id", "").orEmpty()
+            val same = if (mediaId.isNotBlank()) savedMediaId == duplicateKey
+                else savedPost == postText && preferences.getString("download_url_$id", null) == mediaText
+            same && runCatching { manager.query(DownloadManager.Query().setFilterById(id)).use { cursor ->
+                cursor.moveToFirst() && cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) in
+                    setOf(DownloadManager.STATUS_PENDING, DownloadManager.STATUS_RUNNING, DownloadManager.STATUS_PAUSED, DownloadManager.STATUS_SUCCESSFUL)
+            } }.getOrDefault(false)
+        }
+        if (duplicate && (!automatic || preferences.getBoolean("auto_skip_duplicates", true))) {
+            Toast.makeText(context, "This video is already downloaded or queued.", Toast.LENGTH_SHORT).show()
+            return true
+        }
+        if (automatic && preferences.getBoolean("auto_wifi_only", true)) {
+            val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            if (cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) {
+                Toast.makeText(context, "Auto-download skipped (Wi-Fi only).", Toast.LENGTH_SHORT).show()
+                return true
+            }
+        }
+        val safeTitle = titleText.ifBlank { media.lastPathSegment ?: "video.$extension" }
+            .replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().take(72).ifBlank { "video" }
+        val suffix = (postId.ifBlank { mediaId }).replace(Regex("[^A-Za-z0-9_-]"), "").takeLast(12)
+        val filename = "$safeTitle${if (suffix.isBlank()) "" else "_$suffix"}.$extension"
+        val request = DownloadManager.Request(media).setTitle(safeTitle)
+            .setDescription("${if (automatic) "Liked post" else "From $source"} · $postText")
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "GalleryDownloads/$filename")
+        CookieManager.getInstance().getCookie(media.toString())?.let { request.addRequestHeader("Cookie", it) }
+        request.addRequestHeader("User-Agent", view.settings.userAgentString)
+        request.addRequestHeader("Referer", postText)
+        runCatching { manager.enqueue(request) }.onSuccess { id ->
+            val updatedIds = ids.toMutableSet().apply { add(id) }
+            preferences.edit().putString("download_ids", updatedIds.joinToString(","))
+                .putString("download_url_$id", mediaText).putString("download_post_$id", postText)
+                .putString("download_referrer_$id", postText).putString("download_site_$id", source)
+                .putString("download_title_$id", safeTitle).putString("download_post_id_$id", postId)
+                .putString("download_media_id_$id", duplicateKey).putBoolean("download_auto_$id", automatic)
+                .putLong("download_requested_at_$id", System.currentTimeMillis()).apply()
+            Toast.makeText(context, "${if (automatic) "Liked video queued" else "Download started"}: $safeTitle", Toast.LENGTH_SHORT).show()
+        }.onFailure { error ->
+            Toast.makeText(context, "Could not start download: ${error.message}", Toast.LENGTH_LONG).show()
+            return false
+        }
+        return true
     }
     BackHandler(enabled = canGoBack) { webView?.goBack() }
     val activity = context as? ComponentActivity
@@ -4123,6 +4227,22 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                         webView = null; canGoBack = false; canGoForward = false
                     })
                     DropdownMenuItem(text = { Text("Downloads") }, onClick = { menu = false; showDownloads = true })
+                    DropdownMenuItem(text = { Text("Download videos from X Likes") }, onClick = {
+                        menu = false
+                        val view = webView ?: return@DropdownMenuItem
+                        val currentHost = Uri.parse(view.url ?: address).host?.lowercase().orEmpty()
+                        if (currentHost !in setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com")) {
+                            Toast.makeText(context, "Open X and sign in first.", Toast.LENGTH_SHORT).show()
+                        } else view.evaluateJavascript(
+                            "(function(){var a=document.querySelector('[data-testid=AppTabBar_Profile_Link]');return a&&a.getAttribute('href')||''})()"
+                        ) { raw ->
+                            val path = runCatching { org.json.JSONArray("[$raw]").optString(0) }.getOrNull().orEmpty()
+                            val profileUri = runCatching { Uri.parse(if (path.startsWith("http")) path else "https://x.com/$path") }.getOrNull()
+                            val username = profileUri?.pathSegments?.firstOrNull()?.takeIf { it.matches(Regex("[A-Za-z0-9_]{1,15}")) }
+                            if (username == null) Toast.makeText(context, "Couldn't find your X profile. Open your profile, then retry.", Toast.LENGTH_LONG).show()
+                            else view.evaluateJavascript("sessionStorage.setItem('galleryCollectXLikes','1');location.href='https://x.com/'+encodeURIComponent(${org.json.JSONObject.quote(username)})+'/likes';", null)
+                        }
+                    })
                     DropdownMenuItem(text = { Text(if (desktopSite) "Mobile site" else "Desktop site") }, onClick = {
                         menu = false; desktopSite = !desktopSite
                         webView?.settings?.apply { useWideViewPort = desktopSite; loadWithOverviewMode = desktopSite }
@@ -4146,37 +4266,22 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 settings.mediaPlaybackRequiresUserGesture = false
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                WebViewCompat.addWebMessageListener(this, "GalleryXBridge",
-                    setOf("https://x.com", "https://www.x.com", "https://twitter.com", "https://www.twitter.com")) { view, message, sourceOrigin, isMainFrame, _ ->
-                    if (!isMainFrame || sourceOrigin.host !in setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com") || !autoDownloadLiked) return@addWebMessageListener
+                WebViewCompat.addWebMessageListener(this, "GalleryDownloadBridge",
+                    setOf("https://x.com", "https://www.x.com", "https://twitter.com", "https://www.twitter.com",
+                        "https://reddit.com", "https://www.reddit.com", "https://old.reddit.com", "https://new.reddit.com",
+                        "https://m.reddit.com", "https://sh.reddit.com")) { view, message, sourceOrigin, isMainFrame, _ ->
+                    val host = sourceOrigin.host?.lowercase().orEmpty()
+                    if (!isMainFrame || host !in setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com",
+                            "reddit.com", "www.reddit.com", "old.reddit.com", "new.reddit.com", "m.reddit.com", "sh.reddit.com")) return@addWebMessageListener
                     val data = runCatching { org.json.JSONObject(message.data ?: "") }.getOrNull() ?: return@addWebMessageListener
+                    val source = data.optString("source").ifBlank { if (host.contains("reddit")) "reddit" else "x" }
+                    val automatic = data.optString("action") == "liked"
+                    if (automatic && (!preferences.getBoolean("auto_like_download", false) || source != "x")) return@addWebMessageListener
                     val post = data.optString("post")
-                    val mediaString = data.optString("media")
-                    val media = runCatching { Uri.parse(mediaString) }.getOrNull() ?: return@addWebMessageListener
-                    if (!post.startsWith("https://") || media.scheme !in setOf("https", "http") ||
-                        media.path?.substringAfterLast('.')?.lowercase() !in setOf("mp4", "webm")) return@addWebMessageListener
-                    if (autoWifiOnly) {
-                        val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-                        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
-                        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) return@addWebMessageListener
-                    }
-                    val alreadyQueued = preferences.getString("download_ids", "").orEmpty().split(',').mapNotNull { it.toLongOrNull() }
-                        .any { preferences.getString("download_post_$it", null) == post }
-                    if (autoSkipDuplicates && alreadyQueued) return@addWebMessageListener
-                    val fileName = (media.lastPathSegment ?: "video.mp4").replace(Regex("[^A-Za-z0-9._-]"), "_")
-                    val download = DownloadManager.Request(media).setTitle(fileName).setDescription("Liked post · $post")
-                        .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                        .setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "GalleryDownloads/$fileName")
-                    CookieManager.getInstance().getCookie(media.toString())?.let { download.addRequestHeader("Cookie", it) }
-                    download.addRequestHeader("User-Agent", view.settings.userAgentString)
-                    download.addRequestHeader("Referer", post)
-                    runCatching { (context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(download) }
-                        .onSuccess { id ->
-                            val ids = preferences.getString("download_ids", "").orEmpty().split(',').filter { it.isNotBlank() }.toMutableSet()
-                            ids.add(id.toString()); preferences.edit().putString("download_ids", ids.joinToString(","))
-                                .putString("download_url_$id", media.toString()).putString("download_post_$id", post).apply()
-                            Toast.makeText(context, "Liked video queued", Toast.LENGTH_SHORT).show()
-                        }
+                    val media = data.optString("media")
+                    if (post.isBlank() || media.isBlank()) return@addWebMessageListener
+                    enqueueResolvedDownload(view, media, post, source, data.optString("title"),
+                        data.optString("postId"), data.optString("mediaId"), automatic)
                 }
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
@@ -4339,8 +4444,12 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                     val status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
                     val total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
                     val soFar = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
-                    BrowserDownload(id, cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE)), status,
+                    val reasonColumn = cursor.getColumnIndex(DownloadManager.COLUMN_REASON)
+                    BrowserDownload(id, preferences.getString("download_title_$id", null)
+                        ?: cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE)),
+                        preferences.getString("download_site_$id", null) ?: "Browser", status,
                         if (total > 0) (soFar * 100 / total).toInt() else 0,
+                        soFar, if (reasonColumn >= 0) cursor.getInt(reasonColumn) else 0,
                         runCatching { manager.getUriForDownloadedFile(id)?.toString() }.getOrNull(),
                         preferences.getString("download_post_$id", null))
                 }
@@ -4364,13 +4473,29 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(status, style = MaterialTheme.typography.labelSmall)
+                        Text("${item.source} · $status${if (item.bytes > 0) " · ${formatBytes(item.bytes)}" else ""}",
+                            style = MaterialTheme.typography.labelSmall)
+                        if (item.status == DownloadManager.STATUS_FAILED) Text(
+                            when (item.reason) {
+                                DownloadManager.ERROR_INSUFFICIENT_SPACE -> "Not enough storage space"
+                                DownloadManager.ERROR_FILE_ERROR -> "Couldn't save this file"
+                                DownloadManager.ERROR_HTTP_DATA_ERROR -> "The server returned a download error"
+                                DownloadManager.ERROR_UNHANDLED_HTTP_CODE -> "Unsupported server response"
+                                DownloadManager.ERROR_CANNOT_RESUME -> "The download could not resume"
+                                DownloadManager.ERROR_DEVICE_NOT_FOUND -> "Storage is unavailable"
+                                DownloadManager.ERROR_FILE_ALREADY_EXISTS -> "A file with this name already exists"
+                                else -> "Download failed (code ${item.reason})"
+                            }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                         item.postUrl?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                     if (item.status == DownloadManager.STATUS_SUCCESSFUL) IconButton(onClick = {
                         item.uri?.let { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } }
                     }) { Icon(Icons.Default.PlayArrow, "Open") }
+                    if (item.postUrl != null) IconButton(onClick = {
+                        webView?.loadUrl(item.postUrl)
+                        showDownloads = false
+                    }) { Icon(Icons.Default.OpenInBrowser, "Open original post") }
                     if (item.status == DownloadManager.STATUS_FAILED) IconButton(onClick = {
                         runCatching { dm.remove(item.id) }
                         val retryUri = preferences.getString("download_url_${item.id}", null)?.let(Uri::parse)
@@ -4385,8 +4510,14 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                             preferences.getString("download_referrer_${item.id}", null)?.let { retry.addRequestHeader("Referer", it) }
                             runCatching { dm.enqueue(retry) }.onSuccess { newId ->
                                 val ids = preferences.getString("download_ids", "").orEmpty().split(',').filter { it.isNotBlank() }.toMutableSet()
-                                ids.add(newId.toString()); preferences.edit().putString("download_ids", ids.joinToString(",")).apply()
-                                preferences.edit().putString("download_url_$newId", retryUri.toString()).apply()
+                                ids.add(newId.toString())
+                                val editor = preferences.edit().putString("download_ids", ids.joinToString(","))
+                                    .putString("download_url_$newId", retryUri.toString())
+                                listOf("title", "site", "post", "post_id", "media_id", "referrer") .forEach { key ->
+                                    preferences.getString("download_${key}_${item.id}", null)?.let { editor.putString("download_${key}_$newId", it) }
+                                }
+                                editor.putBoolean("download_auto_$newId", preferences.getBoolean("download_auto_${item.id}", false))
+                                    .putLong("download_requested_at_$newId", System.currentTimeMillis()).apply()
                             }
                         }
                     }) { Icon(Icons.Default.Refresh, "Retry") }
@@ -4400,45 +4531,95 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
 }
 
 private val VIDEO_DETECTION_SCRIPT = """(function(){
+  var xHosts=['x.com','www.x.com','twitter.com','www.twitter.com'];
+  var redditHost=/^(?:[a-z0-9-]+\.)*reddit\.com$/i.test(location.hostname);
+  var xHost=xHosts.indexOf(location.hostname)>=0;
+  if(!window.__galleryCandidates)window.__galleryCandidates={};
+  if(!window.__galleryPendingLikes)window.__galleryPendingLikes={};
+  if(!window.__gallerySentLikes)window.__gallerySentLikes={};
+  if(!window.__galleryLikeStatesByPost)window.__galleryLikeStatesByPost={};
+  function idFromPost(post){var a=post&&post.querySelector('a[href*="/status/"],a[href*="/comments/"]');var m=a&&a.href.match(/(?:status|comments)\/(\d+)/);return m?m[1]:'';}
+  function postLink(post){var a=post&&post.querySelector('a[href*="/status/"],a[href*="/comments/"]');return a?a.href.split('?')[0]:location.href;}
+  function xMedia(payload,depth){
+    if(!payload||depth>32)return;
+    if(Array.isArray(payload)){payload.forEach(function(v){xMedia(v,depth+1);});return;}
+    if(typeof payload!=='object')return;
+    var legacy=payload.legacy||payload.tweet&&payload.tweet.legacy;
+    var id=String(payload.rest_id||payload.tweet_id||legacy&&legacy.id_str||'');
+    var media=legacy&&legacy.extended_entities&&legacy.extended_entities.media||legacy&&legacy.entities&&legacy.entities.media||[];
+    if(id&&media.length){media.forEach(function(item,index){
+      if(item.type!=='video'&&item.type!=='animated_gif')return;
+      var variants=item.video_info&&item.video_info.variants||[];
+      var best=variants.filter(function(v){return v.url&&(/video\/mp4/i.test(v.content_type||'')||/\.mp4(?:\?|$)/i.test(v.url));})
+        .sort(function(a,b){return (b.bitrate||0)-(a.bitrate||0);})[0];
+      if(best)window.__galleryCandidates[id]={media:best.url,postId:id,mediaId:String(item.id_str||id+'-'+index),title:(legacy.full_text||legacy.text||'').slice(0,100)};
+    });}
+    Object.keys(payload).forEach(function(k){var value=payload[k];if(value&&typeof value==='object')xMedia(value,depth+1);});
+  }
+  if(xHost&&!window.__galleryFetchWrapped&&window.fetch){
+    window.__galleryFetchWrapped=true;var originalFetch=window.fetch;
+    window.fetch=function(){var args=arguments;var requestUrl=typeof args[0]==='string'?args[0]:(args[0]&&args[0].url)||'';
+      var promise=originalFetch.apply(this,args);if(!/graphql|timeline|tweet/i.test(requestUrl))return promise;promise.then(function(response){
+      try{var type=response.headers.get('content-type')||'';if(/json/i.test(type))response.clone().json().then(function(data){xMedia(data,0);scan();}).catch(function(){});}catch(e){}
+    }).catch(function(){});return promise;};
+  }
+  function xPostId(post){return idFromPost(post);}
+  function resolveX(post){var id=xPostId(post),candidate=window.__galleryCandidates[id];if(candidate)return candidate;
+    var v=post.querySelector('video');var src=v&&(v.currentSrc||v.src||(v.querySelector('source[src]')||{}).src)||'';
+    return /\.mp4(?:\?|$)/i.test(src)?{media:src,postId:id,mediaId:id+'-video',title:(post.innerText||'').slice(0,100)}:null;}
+  function emit(candidate,post,url,action,source){if(!candidate||!candidate.media||!window.GalleryDownloadBridge)return false;
+    var key=(candidate.postId||idFromPost(post))+'|'+(candidate.mediaId||candidate.media);
+    if(action==='liked'&&window.__gallerySentLikes[key])return true;
+    if(action==='liked')window.__gallerySentLikes[key]=true;
+    window.GalleryDownloadBridge.postMessage(JSON.stringify({action:action,source:source,post:url||postLink(post),
+      media:candidate.media,postId:candidate.postId||idFromPost(post),mediaId:candidate.mediaId||'',title:candidate.title||''}));return true;}
+  function redditJsonUrl(url){var u=new URL(url,location.href);u.search='';u.hash='';u.pathname=u.pathname.replace(/\/$/,'')+'.json';return u.href+'?raw_json=1';}
+  function extractReddit(video,post,button){
+    var link=post.querySelector('a[href*="/comments/"]');var postUrl=link?link.href.split('?')[0]:location.href;
+    button.textContent='Extracting…';button.disabled=true;
+    fetch(redditJsonUrl(postUrl),{credentials:'include',headers:{'Accept':'application/json'}}).then(function(r){if(!r.ok)throw Error('post unavailable');return r.json();}).then(function(json){
+      var p=json&&json[0]&&json[0].data&&json[0].data.children&&json[0].data.children[0]&&json[0].data.children[0].data;
+      var rv=p&&(p.secure_media&&p.secure_media.reddit_video||p.media&&p.media.reddit_video);
+      var fallback=rv&&rv.fallback_url;var direct=video&& (video.currentSrc||video.src)||'';var media=fallback||(/\.mp4(?:\?|$)/i.test(direct)?direct:'');
+      if(!media){button.textContent=rv&&rv.dash_url?'Reddit DASH merge not available yet':'No direct video stream';button.disabled=false;return;}
+      emit({media:media,postId:String(p.id||post.getAttribute('id')||''),mediaId:String(p.id||'')+'-reddit-video',title:p.title||''},post,postUrl,'manual','reddit');
+      button.textContent='Queued';button.disabled=false;
+    }).catch(function(){button.textContent='Could not extract';button.disabled=false;});
+  }
   function scan(){
     document.querySelectorAll('video').forEach(function(v){
-      var source=function(){return v.currentSrc||v.src||(v.querySelector('source[src]')||{}).src||'';};
+      var post=xHost?v.closest('article'):v.closest('shreddit-post, .thing, article')||v.parentElement;
       var host=v.parentElement;if(!host)return;
       var root=v.__galleryDownloadControl;
-      if(!root){
-        var pos=getComputedStyle(host).position;if(pos==='static')host.style.position='relative';
+      if(!root){var pos=getComputedStyle(host).position;if(pos==='static')host.style.position='relative';
         root=document.createElement('span');root.style.cssText='position:absolute;right:10px;bottom:10px;z-index:2147483647;';
-        var shadow=root.attachShadow({mode:'closed'});var b=document.createElement('button');
+        var shadow=root.attachShadow({mode:'closed'}),b=document.createElement('button');
         b.style.cssText='background:#c5caff;color:#171923;border:0;border-radius:22px;padding:9px 13px;font:600 14px sans-serif;box-shadow:0 2px 8px #0008;';
-        b.onclick=function(e){e.preventDefault();e.stopPropagation();var src=source();if(!src)return;
-          var ext=(src.split('?')[0].split('.').pop()||'').toLowerCase();
-          if(!/^https?:/.test(src)||!['mp4','webm'].includes(ext)){b.textContent='Unsupported stream';return;}
-          var article=v.closest('article');var post=article&&article.querySelector('a[href*="/status/"],a[href*="/comments/"]');
-          var postUrl=post?post.href:location.href;b.textContent='Starting…';
-          location.href='galleryapp://download?url='+encodeURIComponent(src)+'&post='+encodeURIComponent(postUrl);
-        };
+        b.onclick=function(e){e.preventDefault();e.stopPropagation();if(redditHost){extractReddit(v,post||host,b);return;}
+          if(!xHost){var direct=v.currentSrc||v.src||(v.querySelector('source[src]')||{}).src||'';
+            if(/\.mp4(?:\?|$)|\.webm(?:\?|$)/i.test(direct)){var genericPost=postLink(post||host);
+              location.href='galleryapp://download?url='+encodeURIComponent(direct)+'&post='+encodeURIComponent(genericPost);b.textContent='Starting…';}
+            else b.textContent='Unsupported stream';return;}
+          var candidate=post&&resolveX(post);if(!candidate){b.textContent='Still extracting…';return;}
+          emit(candidate,post,postLink(post),'manual','x');b.textContent='Queued';};
         shadow.appendChild(b);root.__galleryButton=b;host.appendChild(root);v.__galleryDownloadControl=root;
-      } else if(root.parentElement!==host){host.appendChild(root);}
-      var button=root.__galleryButton;
-      if(button){var src=source();var ext=(src.split('?')[0].split('.').pop()||'').toLowerCase();
-        button.textContent=!src?'Finding video…':(/^https?:/.test(src)&&['mp4','webm'].includes(ext)?'↓ Download':'Unsupported stream');
-        button.disabled=!src||!(/^https?:/.test(src)&&['mp4','webm'].includes(ext));}
+      }else if(root.parentElement!==host)host.appendChild(root);
+      var button=root.__galleryButton,src=v.currentSrc||v.src||(v.querySelector('source[src]')||{}).src||'';
+      if(button&&!button.disabled){button.textContent=redditHost?'↓ Extract & download':(xHost?(resolveX(post||host)?'↓ Download':'Extracting…'):'↓ Download');}
+      if(xHost&&post){var like=post.querySelector('[data-testid="like"],[data-testid="unlike"],[aria-label="Like"],[aria-label="Unlike"]');
+        if(like){var id=xPostId(post);var liked=like.getAttribute('aria-label')==='Unlike'||like.getAttribute('data-testid')==='unlike'||like.getAttribute('aria-pressed')==='true';
+          var previous=window.__galleryLikeStatesByPost[id];
+          if(previous===false&&liked){var found=resolveX(post);if(found)emit(found,post,postLink(post),'liked','x');else window.__galleryPendingLikes[id]=true;}
+          if(liked&&sessionStorage.getItem('galleryCollectXLikes')==='1'&&!post.__galleryCollected){var found=resolveX(post);if(found&&emit(found,post,postLink(post),'manual','x'))post.__galleryCollected=true;}
+          if(id)window.__galleryLikeStatesByPost[id]=liked;
+        }
+      }
     });
+    if(xHost)document.querySelectorAll('article').forEach(function(post){var id=xPostId(post);if(id&&window.__galleryPendingLikes[id]){var candidate=resolveX(post);if(candidate&&emit(candidate,post,postLink(post),'liked','x'))delete window.__galleryPendingLikes[id];}});
+    if(xHost&&sessionStorage.getItem('galleryCollectXLikes')==='1'&&location.pathname.indexOf('/likes')<0)sessionStorage.removeItem('galleryCollectXLikes');
   }
-  scan();if(!window.__galleryVideoObserver){window.__galleryVideoObserver=new MutationObserver(scan);window.__galleryVideoObserver.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});}
-  if(!window.__galleryLikeStates)window.__galleryLikeStates=new WeakMap();
-  document.querySelectorAll('article').forEach(function(post){
-    var button=post.querySelector('[data-testid="like"],[data-testid="unlike"],[aria-label="Like"],[aria-label="Unlike"]');if(!button)return;
-    var liked=button.getAttribute('aria-label')==='Unlike'||button.getAttribute('data-testid')==='unlike'||button.getAttribute('aria-pressed')==='true';
-    var previous=window.__galleryLikeStates.get(button);
-    if(previous===false&&liked&&window.GalleryXBridge){
-      var video=post.querySelector('video');var src=video&&(video.currentSrc||video.src||(video.querySelector('source[src]')||{}).src);
-      var link=post.querySelector('a[href*="/status/"]');if(src&&link)window.GalleryXBridge.postMessage(JSON.stringify({post:link.href,media:src}));
-    }
-    window.__galleryLikeStates.set(button,liked);
-  });
-  var media=performance.getEntriesByType('resource').map(function(e){return e.name;})
-    .filter(function(u){return /\.(mp4|webm|m3u8|mpd)(\?|$)/i.test(u);});
+  scan();if(!window.__galleryVideoObserver){window.__galleryVideoObserver=new MutationObserver(scan);window.__galleryVideoObserver.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src','aria-label','aria-pressed','data-testid']});}
+  var media=performance.getEntriesByType('resource').map(function(e){return e.name;}).filter(function(u){return /\.(mp4|webm|m3u8|mpd)(\?|$)/i.test(u);});
   return {videos:document.querySelectorAll('video').length,streams:Array.from(new Set(media)).length};
 })()"""
 
