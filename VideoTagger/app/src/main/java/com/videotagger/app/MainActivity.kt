@@ -84,6 +84,9 @@ import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Tab
+import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Sort
@@ -101,6 +104,8 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.*
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -3860,6 +3865,7 @@ private class GalleryBrowserTab(val id: Int, url: String) {
     var url by mutableStateOf(url)
     var title by mutableStateOf("New tab")
     var webView: WebView? = null
+    var preview by mutableStateOf<Bitmap?>(null)
 }
 private data class BrowserDownload(val id: Long, val title: String, val status: Int, val progress: Int, val uri: String?, val postUrl: String?)
 
@@ -3875,6 +3881,9 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     var showBrowserSettings by remember { mutableStateOf(false) }
     var showDownloads by remember { mutableStateOf(false) }
     var showTabSwitcher by remember { mutableStateOf(false) }
+    var showFindInPage by remember { mutableStateOf(false) }
+    var findText by remember { mutableStateOf("") }
+    var desktopSite by remember { mutableStateOf(false) }
     var javaScriptEnabled by remember { mutableStateOf(preferences.getBoolean("javascript", true)) }
     var autoDownloadLiked by remember { mutableStateOf(preferences.getBoolean("auto_like_download", false)) }
     var autoWifiOnly by remember { mutableStateOf(preferences.getBoolean("auto_wifi_only", true)) }
@@ -3922,12 +3931,20 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
             IconButton(onClick = { webView?.goBack() }, enabled = canGoBack, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.ChevronLeft, "Back") }
             IconButton(onClick = { webView?.goForward() }, enabled = canGoForward, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.ChevronRight, "Forward") }
             OutlinedTextField(value = addressDraft, onValueChange = { addressDraft = it }, singleLine = true,
-                modifier = Modifier.weight(1f).height(48.dp), placeholder = { Text("Search or enter address") },
-                leadingIcon = { Icon(Icons.Default.Lock, "Secure connection", tint = MaterialTheme.colorScheme.tertiary) },
+                modifier = Modifier.weight(1f).height(46.dp), placeholder = { Text("Search or enter address") },
+                leadingIcon = { Icon(if (address.startsWith("https://")) Icons.Default.Lock else Icons.Default.Public,
+                    if (address.startsWith("https://")) "Secure connection" else "Connection", tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(19.dp)) },
+                trailingIcon = { if (addressDraft.isNotEmpty()) IconButton(onClick = { addressDraft = "" }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Clear address", modifier = Modifier.size(18.dp)) } },
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Go),
                 keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { navigate(addressDraft) }))
             IconButton(onClick = { if (webView?.url == null) navigate(addressDraft) else webView?.reload() }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Refresh, "Reload") }
-            Surface(onClick = { showTabSwitcher = true }, modifier = Modifier.padding(horizontal = 2.dp).size(width = 34.dp, height = 28.dp),
+            Surface(onClick = {
+                tabs.forEach { tab -> runCatching { tab.webView?.let { view ->
+                    val picture = view.capturePicture(); val bmp = Bitmap.createBitmap(picture.width.coerceAtLeast(1), picture.height.coerceAtLeast(1), Bitmap.Config.RGB_565)
+                    picture.draw(android.graphics.Canvas(bmp)); tab.preview = bmp
+                } } }
+                showTabSwitcher = true
+            }, modifier = Modifier.padding(horizontal = 2.dp).size(width = 34.dp, height = 28.dp),
                 shape = RoundedCornerShape(7.dp), color = Color.Transparent, border = androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant)) {
                 Box(contentAlignment = Alignment.Center) { Text(tabs.size.toString(), style = MaterialTheme.typography.labelMedium) }
             }
@@ -3939,11 +3956,17 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                     DropdownMenuItem(text = { Text("New tab") }, onClick = {
                         menu = false
                         val n = nextTabId++
-                        val tab = GalleryBrowserTab(n, "https://www.google.com")
+                        val tab = GalleryBrowserTab(n, "about:blank")
                         tabs.add(tab); activeTabId = n; address = tab.url; addressDraft = tab.url
                         webView = null; canGoBack = false; canGoForward = false
                     })
                     DropdownMenuItem(text = { Text("Downloads") }, onClick = { menu = false; showDownloads = true })
+                    DropdownMenuItem(text = { Text(if (desktopSite) "Mobile site" else "Desktop site") }, onClick = {
+                        menu = false; desktopSite = !desktopSite
+                        webView?.settings?.apply { useWideViewPort = desktopSite; loadWithOverviewMode = desktopSite }
+                        webView?.reload()
+                    })
+                    DropdownMenuItem(text = { Text("Find in page") }, onClick = { menu = false; showFindInPage = true })
                     DropdownMenuItem(text = { Text("Browser settings") }, onClick = { menu = false; showBrowserSettings = true })
                     DropdownMenuItem(text = { Text("Enter immersive mode") }, onClick = { menu = false; onImmersiveChange(true) })
                     if (immersive) DropdownMenuItem(text = { Text("Exit immersive mode") }, onClick = { menu = false; onImmersiveChange(false) })
@@ -4056,6 +4079,21 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
             webView = view; activeTab.webView = view
             if (view.settings.javaScriptEnabled != javaScriptEnabled) view.settings.javaScriptEnabled = javaScriptEnabled
         }) }
+        if (activeTab.url == "about:blank") Column(Modifier.fillMaxSize().padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Text("Gallery", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface)
+            Text("Search or enter a website", style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp, bottom = 22.dp))
+            OutlinedTextField(value = addressDraft, onValueChange = { addressDraft = it }, singleLine = true,
+                modifier = Modifier.fillMaxWidth(), placeholder = { Text("Search the web") },
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Go),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { navigate(addressDraft) }))
+            Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                listOf("Google" to "https://www.google.com", "Reddit" to "https://www.reddit.com", "X" to "https://x.com").forEach { (name, url) ->
+                    AssistChip(onClick = { navigate(url) }, label = { Text(name) })
+                }
+            }
+        }
         LaunchedEffect(webView, address, javaScriptEnabled) {
             while (webView != null && javaScriptEnabled) {
                 webView?.evaluateJavascript(VIDEO_DETECTION_SCRIPT) { result ->
@@ -4068,39 +4106,57 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
             }
         }
     }
-    if (showTabSwitcher) AlertDialog(onDismissRequest = { showTabSwitcher = false },
-        title = { Text("Tabs · ${tabs.size}") },
-        text = {
-            Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
-                tabs.toList().forEach { tab ->
-                    Row(Modifier.fillMaxWidth().clickable {
-                        activeTabId = tab.id; address = tab.url; addressDraft = tab.url; webView = tab.webView
-                        canGoBack = tab.webView?.canGoBack() == true; canGoForward = tab.webView?.canGoForward() == true
-                        progress = 0; showTabSwitcher = false
-                    }.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(tab.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(tab.url, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        IconButton(onClick = {
-                            tab.webView?.apply { stopLoading(); loadUrl("about:blank"); destroy() }
-                            tabs.remove(tab)
-                            if (tabs.isEmpty()) { val n = nextTabId++; tabs.add(GalleryBrowserTab(n, "https://www.google.com")) }
-                            if (activeTabId == tab.id) {
-                                activeTabId = tabs.first().id; address = tabs.first().url; addressDraft = address; webView = tabs.first().webView
-                            }
-                        }) { Icon(Icons.Default.Close, "Close tab") }
+    if (showTabSwitcher) Dialog(onDismissRequest = { showTabSwitcher = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize().padding(top = 28.dp), color = MaterialTheme.colorScheme.background,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Tabs · ${tabs.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    IconButton(onClick = { val n = nextTabId++; val tab = GalleryBrowserTab(n, "about:blank"); tabs.add(tab); activeTabId=n; address=""; addressDraft=""; webView=null; showTabSwitcher=false }) {
+                        Icon(Icons.Default.Add, "New tab")
                     }
-                    HorizontalDivider()
+                    IconButton(onClick = { showTabSwitcher = false }) { Icon(Icons.Default.Close, "Close overview") }
+                }
+                androidx.compose.animation.AnimatedVisibility(showTabSwitcher, enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut()) {
+                    androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                        columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(155.dp),
+                        modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(tabs.toList(), key = { it.id }) { tab ->
+                            Surface(onClick = {
+                                activeTabId = tab.id; address = tab.url; addressDraft = if (tab.url == "about:blank") "" else tab.url
+                                webView = tab.webView; canGoBack = tab.webView?.canGoBack() == true
+                                canGoForward = tab.webView?.canGoForward() == true; progress = 0; showTabSwitcher = false
+                            }, shape = RoundedCornerShape(16.dp), color = if (tab.id == activeTabId) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
+                                Column {
+                                    Box(Modifier.fillMaxWidth().height(170.dp).background(Color(0xFF17181E)), contentAlignment = Alignment.Center) {
+                                        tab.preview?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                                            ?: Icon(Icons.Default.Public, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        IconButton(onClick = {
+                                            tab.webView?.apply { stopLoading(); loadUrl("about:blank"); destroy() }; tabs.remove(tab)
+                                            if (tabs.isEmpty()) { val n=nextTabId++; tabs.add(GalleryBrowserTab(n,"about:blank")) }
+                                            if (activeTabId==tab.id) { activeTabId=tabs.first().id; address=tabs.first().url; addressDraft=""; webView=tabs.first().webView }
+                                        }, modifier = Modifier.align(Alignment.TopEnd)) { Icon(Icons.Default.Close, "Close tab") }
+                                        if (tab.id == activeTabId) Surface(Modifier.align(Alignment.BottomStart).padding(7.dp), shape = RoundedCornerShape(9.dp), color = MaterialTheme.colorScheme.primary) {
+                                            Text("Active", Modifier.padding(horizontal = 8.dp, vertical = 3.dp), style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                    Column(Modifier.padding(horizontal = 11.dp, vertical = 9.dp)) {
+                                        Text(tab.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                                        Text(Uri.parse(tab.url).host ?: "New tab", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
-        }, confirmButton = { TextButton(onClick = {
-            val n = nextTabId++; val tab = GalleryBrowserTab(n, "https://www.google.com")
-            tabs.add(tab); activeTabId = n; address = tab.url; addressDraft = tab.url; webView = null
-            canGoBack = false; canGoForward = false; showTabSwitcher = false
-        }) { Icon(Icons.Default.Add, null); Text("New tab") } },
-        dismissButton = { TextButton(onClick = { showTabSwitcher = false }) { Text("Done") } })
+        }
+    }
+    if (showFindInPage) AlertDialog(onDismissRequest = { showFindInPage = false }, title = { Text("Find in page") },
+        text = { OutlinedTextField(findText, { findText=it; webView?.findAllAsync(it) }, label={Text("Text")}, singleLine=true) },
+        confirmButton = { TextButton(onClick={webView?.clearMatches();showFindInPage=false}) { Text("Done") } })
     if (showBrowserSettings) AlertDialog(onDismissRequest = { showBrowserSettings = false },
         title = { Text("Browser settings") },
         text = { PreferenceSwitch("JavaScript", javaScriptEnabled) {
