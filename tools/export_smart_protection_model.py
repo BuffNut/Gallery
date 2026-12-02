@@ -46,8 +46,8 @@ def main():
         raise SystemExit(f"Unexpected model input shape: {input_meta.shape}")
     outputs = session.run(None, {input_meta.name: np.zeros((1, 3, 640, 640), dtype=np.float32)})
     output_shapes = [list(value.shape) for value in outputs]
-    if not output_shapes or len(output_shapes[0]) != 3 or output_shapes[0][1] != 9:
-        raise SystemExit(f"Expected YOLO output [1,9,N] (4 boxes + 5 classes), got {output_shapes}")
+    if not output_shapes or output_shapes[0] != [1, 9, 8400]:
+        raise SystemExit(f"Expected YOLO output [1,9,8400] (4 boxes + 5 classes), got {output_shapes}")
 
     metadata = {
         "model": "EraX Anti-NSFW YOLO11n v1.1",

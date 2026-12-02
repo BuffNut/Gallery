@@ -2998,11 +2998,13 @@ private fun SmartProtectionOverlay(
     var detections by remember { mutableStateOf<List<SmartProtectionDetector.Detection>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var analyzed by remember { mutableStateOf(false) }
+    var inferenceTimeMs by remember { mutableLongStateOf(0L) }
     DisposableEffect(detector) { onDispose { detector.close() } }
     LaunchedEffect(texture, enabled, confidence, videoKey) {
         detections = emptyList()
         error = null
         analyzed = false
+        inferenceTimeMs = 0L
         if (!enabled) return@LaunchedEffect
         while (isActive) {
             val surface = texture
@@ -3013,7 +3015,9 @@ private fun SmartProtectionOverlay(
                 val frame = runCatching { surface.getBitmap(frameWidth, frameHeight) }.getOrNull()
                 if (frame != null) {
                     try {
-                        detections = detector.detect(frame, confidence).detections
+                        val result = detector.detect(frame, confidence)
+                        detections = result.detections
+                        inferenceTimeMs = result.elapsedMs
                         error = null
                         analyzed = true
                     } catch (failure: Exception) {
@@ -3025,7 +3029,7 @@ private fun SmartProtectionOverlay(
                     } finally { frame.recycle() }
                 }
             }
-            delay(550)
+            delay(400)
         }
     }
     if (enabled) {
@@ -3049,7 +3053,7 @@ private fun SmartProtectionOverlay(
             if (showStatus) {
                 val message = when {
                     error != null -> "Smart Protection: ${error!!.take(80)}"
-                    detections.isNotEmpty() -> "Protected · ${detections.size} region${if (detections.size == 1) "" else "s"}"
+                    detections.isNotEmpty() -> "Protected · ${detections.size} region${if (detections.size == 1) "" else "s"} · ${inferenceTimeMs}ms"
                     analyzed -> "Smart Protection active · no regions detected"
                     else -> "Analyzing video locally…"
                 }
@@ -5309,7 +5313,7 @@ private fun ShortsFeed(
             )
             SmartProtectionOverlay(
                 texture = shortsTextureView,
-                enabled = playerPreferences.smartProtectionEnabled,
+                enabled = playerPreferences.smartProtectionEnabled && isActive,
                 confidence = playerPreferences.smartProtectionConfidence,
                 videoKey = shortsQueue.getOrNull(activeIndex)?.uri?.toString().orEmpty(),
                 zoom = shortsZoom,
