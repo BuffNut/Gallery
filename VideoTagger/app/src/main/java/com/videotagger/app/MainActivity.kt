@@ -4663,7 +4663,12 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 }
                 Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(work.inputData.getString(YtDlpDownloadWorker.KEY_TITLE).orEmpty().ifBlank { "Video" },
+                        val workTitle = when (state) {
+                            androidx.work.WorkInfo.State.SUCCEEDED -> work.outputData.getString("output_title")
+                            androidx.work.WorkInfo.State.FAILED -> work.outputData.getString(YtDlpDownloadWorker.KEY_TITLE)
+                            else -> work.progress.getString(YtDlpDownloadWorker.KEY_TITLE)
+                        }.orEmpty().ifBlank { "Video" }
+                        Text(workTitle,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("yt-dlp · $status${if (state == androidx.work.WorkInfo.State.RUNNING && downloaded > 0) " · ${formatBytes(downloaded)}" else ""}",
                             style = MaterialTheme.typography.labelSmall)
@@ -4685,8 +4690,16 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                         else Toast.makeText(context, "The media library did not return an openable file.", Toast.LENGTH_SHORT).show()
                     }) { Icon(Icons.Default.PlayArrow, "Open") }
                     if (state == androidx.work.WorkInfo.State.FAILED) IconButton(onClick = {
+                        val retryInput = androidx.work.Data.Builder()
+                            .putString(YtDlpDownloadWorker.KEY_URL, work.outputData.getString(YtDlpDownloadWorker.KEY_URL))
+                            .putString(YtDlpDownloadWorker.KEY_FORMAT, work.outputData.getString(YtDlpDownloadWorker.KEY_FORMAT))
+                            .putString(YtDlpDownloadWorker.KEY_TITLE, work.outputData.getString(YtDlpDownloadWorker.KEY_TITLE))
+                            .putString(YtDlpDownloadWorker.KEY_USER_AGENT, work.outputData.getString(YtDlpDownloadWorker.KEY_USER_AGENT))
+                            .putString(YtDlpDownloadWorker.KEY_COOKIE_FILE, work.outputData.getString(YtDlpDownloadWorker.KEY_COOKIE_FILE))
+                            .putString(YtDlpDownloadWorker.KEY_KIND, work.outputData.getString(YtDlpDownloadWorker.KEY_KIND))
+                            .build()
                         val retry = androidx.work.OneTimeWorkRequestBuilder<YtDlpDownloadWorker>()
-                            .setInputData(work.inputData)
+                            .setInputData(retryInput)
                             .setConstraints(androidx.work.Constraints.Builder()
                                 .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build())
                             .addTag(YtDlpDownloadWorker.TAG).build()
@@ -4743,7 +4756,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                             Text("${format.kind}$sizeLabel", style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
-                                        Icon(Icons.Default.FileDownload, contentDescription = "Download format",
+                                        Icon(Icons.Default.ArrowDownward, contentDescription = "Download format",
                                             tint = MaterialTheme.colorScheme.primary)
                                     }
                                 }

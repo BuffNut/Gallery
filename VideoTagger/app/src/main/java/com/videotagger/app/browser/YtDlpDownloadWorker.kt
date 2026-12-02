@@ -38,7 +38,8 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
         staging.mkdirs()
         createNotificationChannel()
         setForeground(foregroundInfo(title, "Preparing download", 0, false))
-        setProgress(Data.Builder().putString("status_text", "Extracting").putInt("progress", 0).build())
+        setProgress(Data.Builder().putString("status_text", "Extracting").putInt("progress", 0)
+            .putString(KEY_TITLE, title).build())
         return try {
             val resultText = withContext(Dispatchers.IO) {
                 YtDlpEngine.ensureStarted(applicationContext)
@@ -110,7 +111,7 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
             val completed = Data.Builder().putString("output_name", filename)
                 .putString("output_uri", mediaUri?.toString())
                 .putString("output_mime", mime)
-                .putString("output_title", safeTitle).putString("output_source", "yt-dlp")
+                .putString("output_title", safeTitle).putString(KEY_TITLE, safeTitle).putString("output_source", "yt-dlp")
                 .putString("output_url", url).putString("output_format", formatId)
                 .putString("output_kind", inputData.getString(KEY_KIND).orEmpty())
                 .putLong("output_size", sourceSize).build()
@@ -126,9 +127,13 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
         }
     }
 
-    private fun failure(message: String): Result = Result.failure(
-        Data.Builder().putString(KEY_ERROR, message.take(800)).build()
-    )
+    private fun failure(message: String): Result {
+        val result = Data.Builder().putString(KEY_ERROR, message.take(800))
+        listOf(KEY_URL, KEY_FORMAT, KEY_TITLE, KEY_USER_AGENT, KEY_COOKIE_FILE, KEY_KIND).forEach { key ->
+            inputData.getString(key)?.let { result.putString(key, it) }
+        }
+        return Result.failure(result.build())
+    }
 
     private fun sanitizeFileName(value: String): String = value
         .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
@@ -178,7 +183,8 @@ class YtDlpProgressReporter(
         val statusText = if (status == "finished") "Processing file" else "${progress}%$speedText"
         worker.setProgressAsync(Data.Builder().putString("status_text", statusText)
             .putInt("progress", progress).putLong("downloaded", downloaded).putLong("total", total)
-            .putDouble("speed", speed).putLong("eta", eta).build())
+            .putDouble("speed", speed).putLong("eta", eta)
+            .putString(YtDlpDownloadWorker.KEY_TITLE, title).build())
         val context = worker.applicationContext
         val notification = NotificationCompat.Builder(context, "gallery_video_downloads")
             .setSmallIcon(com.videotagger.app.R.mipmap.ic_launcher)
