@@ -155,6 +155,10 @@ import com.videotagger.app.data.ShortsWatchedEntity
 import com.videotagger.app.data.TagEntity
 import com.videotagger.app.data.VideoEntity
 import com.videotagger.app.data.GalleryPreferencesEntity
+import com.videotagger.app.browser.YtDlpDownloadWorker
+import com.videotagger.app.browser.YtDlpEngine
+import com.videotagger.app.browser.YtDlpExtraction
+import com.videotagger.app.browser.YtDlpFormat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
@@ -343,7 +347,12 @@ class MainActivity : ComponentActivity() {
     private var browserDownloadReceiverRegistered = false
     private val browserDownloadReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context, intent: Intent) {
-            if (intent.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE || !::database.isInitialized) return
+            if (!::database.isInitialized) return
+            if (intent.action == YtDlpDownloadWorker.ACTION_GALLERY_YTDLP_COMPLETE) {
+                if (hasAllFilesAccess) scanVideos()
+                return
+            }
+            if (intent.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
             val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
             if (id < 0) return
             val preferences = getSharedPreferences("gallery_browser", MODE_PRIVATE)
@@ -407,7 +416,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         database = GalleryDatabase.get(this)
-        val downloadFilter = android.content.IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+        val downloadFilter = android.content.IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE).apply {
+            addAction(YtDlpDownloadWorker.ACTION_GALLERY_YTDLP_COMPLETE)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(browserDownloadReceiver, downloadFilter, android.content.Context.RECEIVER_NOT_EXPORTED)
         } else registerReceiver(browserDownloadReceiver, downloadFilter)
@@ -4054,6 +4065,10 @@ private class GalleryBrowserTab(val id: Int, url: String) {
     var webView: WebView? = null
     var preview by mutableStateOf<Bitmap?>(null)
 }
+private data class YtDlpTarget(
+    val id: String, val url: String, val pageUrl: String, val title: String,
+    val userAgent: String, val cookieFile: String?
+)
 private data class BrowserDownload(
     val id: Long, val title: String, val source: String, val status: Int, val progress: Int,
     val bytes: Long, val reason: Int, val uri: String?, val postUrl: String?
@@ -4084,6 +4099,11 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     var detectedVideoCount by remember { mutableIntStateOf(0) }
     var detectedStreamCount by remember { mutableIntStateOf(0) }
     var downloads by remember { mutableStateOf<List<BrowserDownload>>(emptyList()) }
+    var ytDlpTarget by remember { mutableStateOf<YtDlpTarget?>(null) }
+    var ytDlpExtraction by remember { mutableStateOf<YtDlpExtraction?>(null) }
+    var ytDlpExtracting by remember { mutableStateOf(false) }
+    var ytDlpError by remember { mutableStateOf<String?>(null) }
+    var ytDlpWorkInfos by remember { mutableStateOf<List<androidx.work.WorkInfo>>(emptyList()) }
     val tabs = remember { mutableStateListOf(GalleryBrowserTab(0, preferences.getString("last_url", "https://www.google.com") ?: "https://www.google.com")) }
     var activeTabId by remember { mutableIntStateOf(0) }
     var nextTabId by remember { mutableIntStateOf(1) }
@@ -4099,6 +4119,73 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         activeTab.url = target
         preferences.edit().putString("last_url", target).apply()
         webView?.loadUrl(target)
+    }
+    fun exportCookies(pageUrl: String): String? = runCatching {
+        val host = Uri.parse(pageUrl).host?.lowercase()?.takeIf { it.isNotBlank() } ?: return@runCatching null
+        val cookieLine = CookieManager.getInstance().getCookie(pageUrl)?.takeIf { it.isNotBlank() } ?: return@runCatching null
+        val directory = File(context.filesDir, "yt-dlp-cookies")
+        if (!directory.exists() && !directory.mkdirs()) return@runCatching null
+        val file = File(directory, "${java.util.UUID.randomUUID()}.txt")
+        file.bufferedWriter().use { writer ->
+            writer.appendLine("# Netscape HTTP Cookie File")
+            cookieLine.split(';').forEach { pair ->
+                val separator = pair.indexOf('=')
+                if (separator <= 0) return@forEach
+                val name = pair.substring(0, separator).trim()
+                val value = pair.substring(separator + 1).trim()
+                if (name.isNotBlank() && !name.contains('\t') && !value.contains('\t') &&
+                    !value.contains('\n') && !value.contains('\r')) {
+                    writer.appendLine("$host\tFALSE\t/\tTRUE\t0\t$name\t$value")
+                }
+            }
+        }
+        file.absolutePath
+    }.getOrNull()
+    fun dismissYtDlpDialog() {
+        ytDlpTarget?.cookieFile?.let { File(it).delete() }
+        ytDlpTarget = null
+        ytDlpExtraction = null
+        ytDlpError = null
+        ytDlpExtracting = false
+    }
+    fun enqueueYtDlpDownload(format: YtDlpFormat) {
+        val target = ytDlpTarget ?: return
+        val extraction = ytDlpExtraction
+        val input = androidx.work.Data.Builder()
+            .putString(YtDlpDownloadWorker.KEY_URL, target.url)
+            .putString(YtDlpDownloadWorker.KEY_FORMAT, format.formatId)
+            .putString(YtDlpDownloadWorker.KEY_TITLE, extraction?.title ?: target.title)
+            .putString(YtDlpDownloadWorker.KEY_USER_AGENT, target.userAgent)
+            .putString(YtDlpDownloadWorker.KEY_COOKIE_FILE, target.cookieFile)
+            .putString(YtDlpDownloadWorker.KEY_KIND, format.kind)
+            .build()
+        val request = androidx.work.OneTimeWorkRequestBuilder<YtDlpDownloadWorker>()
+            .setInputData(input)
+            .setConstraints(androidx.work.Constraints.Builder()
+                .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build())
+            .addTag(YtDlpDownloadWorker.TAG)
+            .build()
+        androidx.work.WorkManager.getInstance(context).enqueue(request)
+        ytDlpTarget = null
+        ytDlpExtraction = null
+        ytDlpError = null
+        ytDlpExtracting = false
+        Toast.makeText(context, "yt-dlp download queued", Toast.LENGTH_SHORT).show()
+    }
+    LaunchedEffect(ytDlpTarget?.id) {
+        val target = ytDlpTarget ?: return@LaunchedEffect
+        ytDlpExtraction = null
+        ytDlpError = null
+        ytDlpExtracting = true
+        try {
+            ytDlpExtraction = withContext(Dispatchers.IO) {
+                YtDlpEngine.inspect(context.applicationContext, target.url, target.userAgent, target.cookieFile)
+            }
+        } catch (error: Throwable) {
+            if (error !is CancellationException) ytDlpError = error.message ?: "Could not inspect this page with yt-dlp."
+        } finally {
+            ytDlpExtracting = false
+        }
     }
     fun enqueueResolvedDownload(
         view: WebView, mediaText: String, postText: String, source: String,
@@ -4283,6 +4370,21 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                     enqueueResolvedDownload(view, media, post, source, data.optString("title"),
                         data.optString("postId"), data.optString("mediaId"), automatic)
                 }
+                WebViewCompat.addWebMessageListener(this, "GalleryYtDlpBridge", setOf("*")) { view, message, sourceOrigin, isMainFrame, _ ->
+                    val originHost = sourceOrigin.host?.lowercase().orEmpty()
+                    val current = runCatching { Uri.parse(view.url ?: "") }.getOrNull() ?: return@addWebMessageListener
+                    if (!isMainFrame || sourceOrigin.scheme != "https" || originHost.isBlank() ||
+                        current.scheme != "https" || current.host?.lowercase() != originHost) return@addWebMessageListener
+                    val data = runCatching { JSONObject(message.data ?: "") }.getOrNull() ?: return@addWebMessageListener
+                    if (data.optString("action") != "extract") return@addWebMessageListener
+                    val requested = runCatching { Uri.parse(data.optString("url")) }.getOrNull()
+                    val url = requested?.takeIf { it.scheme == "https" && it.host?.lowercase() == originHost }?.toString()
+                        ?: view.url ?: return@addWebMessageListener
+                    val pageUrl = view.url ?: url
+                    val title = data.optString("title").ifBlank { view.title ?: "Video" }.take(160)
+                    ytDlpTarget = YtDlpTarget(java.util.UUID.randomUUID().toString(), url, pageUrl, title,
+                        view.settings.userAgentString.orEmpty(), exportCookies(pageUrl))
+                }
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
                         val action = request.url
@@ -4454,12 +4556,18 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                         preferences.getString("download_post_$id", null))
                 }
             }.getOrNull() }
+            ytDlpWorkInfos = runCatching {
+                withContext(Dispatchers.IO) {
+                    androidx.work.WorkManager.getInstance(context)
+                        .getWorkInfosByTag(YtDlpDownloadWorker.TAG).get()
+                }
+            }.getOrDefault(emptyList())
             kotlinx.coroutines.delay(1000)
         }
     }
     if (showDownloads) AlertDialog(onDismissRequest = { showDownloads = false }, title = { Text("Downloads") },
         text = { Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
-            if (downloads.isEmpty()) Text("No browser downloads yet.")
+            if (downloads.isEmpty() && ytDlpWorkInfos.isEmpty()) Text("No browser downloads yet.")
             downloads.forEach { item ->
                 val dm = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as DownloadManager
                 val status = when (item.status) {
@@ -4526,8 +4634,127 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                     }
                 }
             }
+            if (ytDlpWorkInfos.isNotEmpty()) {
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Text("yt-dlp downloads", style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.padding(bottom = 4.dp))
+            }
+            ytDlpWorkInfos.forEach { work ->
+                val workManager = androidx.work.WorkManager.getInstance(context)
+                val state = work.state
+                val progress = work.progress.getInt("progress", 0)
+                val downloaded = work.progress.getLong("downloaded", 0L)
+                val total = work.progress.getLong("total", 0L)
+                val speed = work.progress.getDouble("speed", 0.0)
+                val speedLabel = when {
+                    speed >= 1024.0 * 1024 -> " · %.1f MB/s".format(speed / (1024.0 * 1024))
+                    speed >= 1024.0 -> " · %.0f KB/s".format(speed / 1024.0)
+                    speed > 0 -> " · %.0f B/s".format(speed)
+                    else -> ""
+                }
+                val status = when (state) {
+                    androidx.work.WorkInfo.State.ENQUEUED -> "Waiting for network"
+                    androidx.work.WorkInfo.State.BLOCKED -> "Queued"
+                    androidx.work.WorkInfo.State.RUNNING -> work.progress.getString("status_text")
+                        ?: if (total > 0) "Downloading · $progress%$speedLabel" else "Extracting formats…"
+                    androidx.work.WorkInfo.State.SUCCEEDED -> "Completed · ${formatBytes(work.outputData.getLong("output_size", 0L))}"
+                    androidx.work.WorkInfo.State.FAILED -> "Failed"
+                    androidx.work.WorkInfo.State.CANCELLED -> "Canceled"
+                }
+                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(work.inputData.getString(YtDlpDownloadWorker.KEY_TITLE).orEmpty().ifBlank { "Video" },
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("yt-dlp · $status${if (state == androidx.work.WorkInfo.State.RUNNING && downloaded > 0) " · ${formatBytes(downloaded)}" else ""}",
+                            style = MaterialTheme.typography.labelSmall)
+                        if (state == androidx.work.WorkInfo.State.RUNNING) {
+                            LinearProgressIndicator(progress = { progress.coerceIn(0, 100) / 100f }, Modifier.fillMaxWidth().padding(top = 4.dp))
+                        }
+                        if (state == androidx.work.WorkInfo.State.FAILED) Text(
+                            work.outputData.getString(YtDlpDownloadWorker.KEY_ERROR) ?: "Download failed.",
+                            maxLines = 3, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    if (state == androidx.work.WorkInfo.State.SUCCEEDED) IconButton(onClick = {
+                        val uri = work.outputData.getString("output_uri")?.let(Uri::parse)
+                        if (uri != null) runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(
+                                uri, work.outputData.getString("output_mime") ?: "video/*"
+                            ).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                        }.onFailure { Toast.makeText(context, "No app can open this downloaded format.", Toast.LENGTH_SHORT).show() }
+                        else Toast.makeText(context, "The media library did not return an openable file.", Toast.LENGTH_SHORT).show()
+                    }) { Icon(Icons.Default.PlayArrow, "Open") }
+                    if (state == androidx.work.WorkInfo.State.FAILED) IconButton(onClick = {
+                        val retry = androidx.work.OneTimeWorkRequestBuilder<YtDlpDownloadWorker>()
+                            .setInputData(work.inputData)
+                            .setConstraints(androidx.work.Constraints.Builder()
+                                .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build())
+                            .addTag(YtDlpDownloadWorker.TAG).build()
+                        workManager.enqueue(retry)
+                    }) { Icon(Icons.Default.Refresh, "Retry") }
+                    if (state == androidx.work.WorkInfo.State.RUNNING || state == androidx.work.WorkInfo.State.ENQUEUED ||
+                        state == androidx.work.WorkInfo.State.BLOCKED) IconButton(onClick = { workManager.cancelWorkById(work.id) }) {
+                        Icon(Icons.Default.Close, "Cancel")
+                    }
+                }
+            }
         } },
         confirmButton = { TextButton(onClick = { showDownloads = false }) { Text("Done") } })
+    ytDlpTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { dismissYtDlpDialog() },
+            title = { Text(ytDlpExtraction?.title ?: target.title.ifBlank { "Download video" }, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                    Text(target.url, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(12.dp))
+                    when {
+                        ytDlpExtracting -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Text("  Checking formats with yt-dlp…", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        ytDlpError != null -> Column {
+                            Text(ytDlpError.orEmpty(), color = MaterialTheme.colorScheme.error)
+                            Text("This site may require a sign-in or a supported extractor.",
+                                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+                            TextButton(onClick = {
+                                ytDlpTarget = target.copy(id = java.util.UUID.randomUUID().toString())
+                            }) { Text("Try again") }
+                        }
+                        ytDlpExtraction?.formats.isNullOrEmpty() -> Text("No downloadable audio or video formats were returned.")
+                        else -> {
+                            Text("Choose a format", style = MaterialTheme.typography.titleSmall)
+                            Text("Some sites provide separate video-only and audio-only tracks. Those downloads remain separate unless the site provides a combined format.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+                            ytDlpExtraction!!.formats.forEach { format ->
+                                val sizeLabel = format.fileSize?.let { " · ${formatBytes(it)}" }.orEmpty()
+                                val qualityLabel = format.quality.ifBlank { format.formatNote }.ifBlank { format.kind }
+                                Surface(
+                                    onClick = { enqueueYtDlpDownload(format) },
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = MaterialTheme.shapes.medium,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                                ) {
+                                    Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("$qualityLabel · ${format.extension.uppercase()}", style = MaterialTheme.typography.titleSmall)
+                                            Text("${format.kind}$sizeLabel", style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Icon(Icons.Default.FileDownload, contentDescription = "Download format",
+                                            tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { dismissYtDlpDialog() }) { Text("Close") } }
+        )
+    }
 }
 
 private val VIDEO_DETECTION_SCRIPT = """(function(){
@@ -4595,7 +4822,11 @@ private val VIDEO_DETECTION_SCRIPT = """(function(){
         root=document.createElement('span');root.style.cssText='position:absolute;right:10px;bottom:10px;z-index:2147483647;';
         var shadow=root.attachShadow({mode:'closed'}),b=document.createElement('button');
         b.style.cssText='background:#c5caff;color:#171923;border:0;border-radius:22px;padding:9px 13px;font:600 14px sans-serif;box-shadow:0 2px 8px #0008;';
-        b.onclick=function(e){e.preventDefault();e.stopPropagation();if(redditHost){extractReddit(v,post||host,b);return;}
+        b.onclick=function(e){e.preventDefault();e.stopPropagation();
+          if(window.GalleryYtDlpBridge){var targetUrl=postLink(post||host);var title=(post&&post.innerText||document.title||'Video').trim().slice(0,160);
+            window.GalleryYtDlpBridge.postMessage(JSON.stringify({action:'extract',url:targetUrl,title:title}));
+            b.textContent='Checking available formats…';b.disabled=true;setTimeout(function(){b.disabled=false;b.textContent='↓ Try format selection';},12000);return;}
+          if(redditHost){extractReddit(v,post||host,b);return;}
           if(!xHost){var direct=v.currentSrc||v.src||(v.querySelector('source[src]')||{}).src||'';
             if(/\.mp4(?:\?|$)|\.webm(?:\?|$)/i.test(direct)){var genericPost=postLink(post||host);
               location.href='galleryapp://download?url='+encodeURIComponent(direct)+'&post='+encodeURIComponent(genericPost);b.textContent='Starting…';}
@@ -4605,7 +4836,7 @@ private val VIDEO_DETECTION_SCRIPT = """(function(){
         shadow.appendChild(b);root.__galleryButton=b;host.appendChild(root);v.__galleryDownloadControl=root;
       }else if(root.parentElement!==host)host.appendChild(root);
       var button=root.__galleryButton,src=v.currentSrc||v.src||(v.querySelector('source[src]')||{}).src||'';
-      if(button&&!button.disabled){button.textContent=redditHost?'↓ Extract & download':(xHost?(resolveX(post||host)?'↓ Download':'Extracting…'):'↓ Download');}
+      if(button&&!button.disabled){button.textContent=window.GalleryYtDlpBridge?'↓ Download with yt-dlp':(redditHost?'↓ Extract & download':(xHost?(resolveX(post||host)?'↓ Download':'Extracting…'):'↓ Download'));}
       if(xHost&&post){var like=post.querySelector('[data-testid="like"],[data-testid="unlike"],[aria-label="Like"],[aria-label="Unlike"]');
         if(like){var id=xPostId(post);var liked=like.getAttribute('aria-label')==='Unlike'||like.getAttribute('data-testid')==='unlike'||like.getAttribute('aria-pressed')==='true';
           var previous=window.__galleryLikeStatesByPost[id];
