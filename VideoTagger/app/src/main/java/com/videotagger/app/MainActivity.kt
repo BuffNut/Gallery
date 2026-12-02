@@ -3846,7 +3846,7 @@ private class GalleryBrowserTab(val id: Int, url: String) {
     var title by mutableStateOf("New tab")
     var webView: WebView? = null
 }
-private data class BrowserDownload(val id: Long, val title: String, val status: Int, val progress: Int, val uri: String?)
+private data class BrowserDownload(val id: Long, val title: String, val status: Int, val progress: Int, val uri: String?, val postUrl: String?)
 
 @Composable
 private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onImmersiveChange: (Boolean) -> Unit) {
@@ -3970,13 +3970,15 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                         if (action.scheme != "galleryapp") return false
                         if (!request.hasGesture() || action.host != "download") return true
                         val media = Uri.parse(action.getQueryParameter("url") ?: return true)
+                        val postUrl = action.getQueryParameter("post")?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
                         if (media.scheme !in setOf("http", "https") || media.path?.substringAfterLast('.')?.lowercase() !in setOf("mp4", "webm")) {
                             Toast.makeText(context, "Only direct MP4 and WebM files can be downloaded currently.", Toast.LENGTH_LONG).show()
                             return true
                         }
                         val filename = (media.lastPathSegment ?: "video.mp4").replace(Regex("[^A-Za-z0-9._-]"), "_")
+                        val site = Uri.parse(view.url ?: address).host ?: "web"
                         val requestDownload = DownloadManager.Request(media).setTitle(filename)
-                            .setDescription("Gallery browser download")
+                            .setDescription("From $site${postUrl?.let { " · $it" }.orEmpty()}")
                             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                             .setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "GalleryDownloads/$filename")
                         CookieManager.getInstance().getCookie(media.toString())?.let { requestDownload.addRequestHeader("Cookie", it) }
@@ -3986,7 +3988,8 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                             .onSuccess { id ->
                                 val ids = preferences.getString("download_ids", "").orEmpty().split(',').filter { it.isNotBlank() }.toMutableSet()
                                 ids.add(id.toString()); preferences.edit().putString("download_ids", ids.joinToString(",")).apply()
-                                preferences.edit().putString("download_url_$id", media.toString()).putString("download_referrer_$id", view.url ?: address).apply()
+                                preferences.edit().putString("download_url_$id", media.toString()).putString("download_referrer_$id", view.url ?: address)
+                                    .putString("download_post_$id", postUrl).putString("download_site_$id", site).apply()
                                 Toast.makeText(context, "Download started: $filename", Toast.LENGTH_SHORT).show()
                             }
                             .onFailure { Toast.makeText(context, "Could not start download: ${it.message}", Toast.LENGTH_LONG).show() }
@@ -4040,7 +4043,8 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                     val soFar = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
                     BrowserDownload(id, cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE)), status,
                         if (total > 0) (soFar * 100 / total).toInt() else 0,
-                        runCatching { manager.getUriForDownloadedFile(id)?.toString() }.getOrNull())
+                        runCatching { manager.getUriForDownloadedFile(id)?.toString() }.getOrNull(),
+                        preferences.getString("download_post_$id", null))
                 }
             }.getOrNull() }
             kotlinx.coroutines.delay(1000)
@@ -4060,7 +4064,12 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                     else -> "Queued"
                 }
                 Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(status, style = MaterialTheme.typography.labelSmall) }
+                    Column(Modifier.weight(1f)) {
+                        Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(status, style = MaterialTheme.typography.labelSmall)
+                        item.postUrl?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
                     if (item.status == DownloadManager.STATUS_SUCCESSFUL) IconButton(onClick = {
                         item.uri?.let { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } }
                     }) { Icon(Icons.Default.PlayArrow, "Open") }
@@ -4106,7 +4115,9 @@ private val VIDEO_DETECTION_SCRIPT = """(function(){
         b.onclick=function(e){e.preventDefault();e.stopPropagation();var src=source();if(!src)return;
           var ext=(src.split('?')[0].split('.').pop()||'').toLowerCase();
           if(!/^https?:/.test(src)||!['mp4','webm'].includes(ext)){b.textContent='Unsupported stream';return;}
-          b.textContent='Starting…';location.href='galleryapp://download?url='+encodeURIComponent(src);
+          var article=v.closest('article');var post=article&&article.querySelector('a[href*="/status/"],a[href*="/comments/"]');
+          var postUrl=post?post.href:location.href;b.textContent='Starting…';
+          location.href='galleryapp://download?url='+encodeURIComponent(src)+'&post='+encodeURIComponent(postUrl);
         };
         shadow.appendChild(b);root.__galleryButton=b;host.appendChild(root);v.__galleryDownloadControl=root;
       } else if(root.parentElement!==host){host.appendChild(root);}
