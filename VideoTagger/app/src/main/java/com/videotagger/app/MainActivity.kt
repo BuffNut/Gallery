@@ -4468,7 +4468,7 @@ private fun ShortsFeed(
     val player = remember { ExoPlayer.Builder(context).build() }
     LaunchedEffect(isActive) { if (!isActive) player.pause() }
     val animationScope = rememberCoroutineScope()
-    val shortsDragOffset = remember { Animatable(0f) }
+    var shortsDragOffset by remember { mutableFloatStateOf(0f) }
     var transitioningShort by remember { mutableStateOf(false) }
     var transitionPreviewIndex by remember { mutableIntStateOf(-1) }
     var pinnedTransitionPreview by remember { mutableStateOf(false) }
@@ -4622,7 +4622,7 @@ private fun ShortsFeed(
             modifier = Modifier.fillMaxSize().graphicsLayer {
                 scaleX = shortsZoom; scaleY = shortsZoom
                 translationX = shortsPan.x
-                translationY = shortsPan.y + shortsDragOffset.value
+                translationY = shortsPan.y + shortsDragOffset
             },
                 factory = { viewContext -> (android.view.LayoutInflater.from(viewContext)
                     .inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
@@ -4640,15 +4640,15 @@ private fun ShortsFeed(
             )
             val dragPreviewIndex = when {
                 pinnedTransitionPreview -> transitionPreviewIndex
-                shortsDragOffset.value < 0f -> activeIndex + 1
-                shortsDragOffset.value > 0f -> activeIndex - 1
+                shortsDragOffset < 0f -> activeIndex + 1
+                shortsDragOffset > 0f -> activeIndex - 1
                 !shortsVideoReady -> activeIndex
                 else -> -1
             }.takeIf { it in shortsQueue.indices } ?: -1
             if (dragPreviewIndex >= 0) {
                 val previewTranslation = if (pinnedTransitionPreview || dragPreviewIndex == activeIndex) 0f
-                    else if (shortsDragOffset.value < 0f) shortsViewportHeight + shortsDragOffset.value
-                    else -shortsViewportHeight + shortsDragOffset.value
+                    else if (shortsDragOffset < 0f) shortsViewportHeight + shortsDragOffset
+                    else -shortsViewportHeight + shortsDragOffset
                 Box(Modifier.fillMaxSize().graphicsLayer { translationY = previewTranslation }
                     .background(Color.Black)) {
                     VideoThumbnail(shortsQueue[dragPreviewIndex], Modifier.fillMaxSize(),
@@ -4701,7 +4701,7 @@ private fun ShortsFeed(
                                             transitionPreviewIndex = next.takeIf { it in shortsQueue.indices } ?: -1
                                             val offset = if (next in shortsQueue.indices) dragTotal
                                                 else (dragTotal * 0.16f).coerceIn(-size.height * 0.16f, size.height * 0.16f)
-                                            shortsDragOffset.snapTo(offset)
+                                            shortsDragOffset = offset
                                             change.consume()
                                         }
                                     }
@@ -4715,7 +4715,8 @@ private fun ShortsFeed(
                         if (hadMultiplePointers || shortsZoom > 1.001f || showVolumeWarning || transitioningShort ||
                             !dragStarted || kotlin.math.abs(dragTotal) < threshold || next !in shortsQueue.indices) {
                             animationScope.launch {
-                                shortsDragOffset.animateTo(0f, tween(200))
+                                Animatable(shortsDragOffset).animateTo(0f, tween(200)) { shortsDragOffset = value }
+                                shortsDragOffset = 0f
                                 if (!hadMultiplePointers && dragStarted && next !in shortsQueue.indices && dragTotal < -threshold) showExhausted = true
                                 if (shortsVideoReady) {
                                     pinnedTransitionPreview = false
@@ -4730,10 +4731,11 @@ private fun ShortsFeed(
                                 transitioningShort = true
                                 transitionPreviewIndex = next
                                 pinnedTransitionPreview = false
-                                shortsDragOffset.animateTo(if (dragTotal < 0f) -shortsViewportHeight else shortsViewportHeight, tween(210))
+                                val outgoingOffset = if (dragTotal < 0f) -shortsViewportHeight else shortsViewportHeight
+                                Animatable(shortsDragOffset).animateTo(outgoingOffset, tween(210)) { shortsDragOffset = value }
                                 activeIndex = next
                                 pinnedTransitionPreview = true
-                                shortsDragOffset.snapTo(0f)
+                                shortsDragOffset = 0f
                                 transitioningShort = false
                             }
                         }
