@@ -2959,8 +2959,12 @@ private fun InAppVideoPlayer(
     val queueState = remember { mutableStateOf(videos) }
     val customQueueState = rememberUpdatedState(isCustomQueue)
     LaunchedEffect(videos) { queueState.value = videos }
-    val videoFade = remember { Animatable(1f) }
     var transitioningVideo by remember { mutableStateOf(false) }
+    var playerDragOffset by remember { mutableFloatStateOf(0f) }
+    var playerViewportWidth by remember { mutableFloatStateOf(1f) }
+    var playerTransitionPreviewIndex by remember { mutableIntStateOf(-1) }
+    var pinnedPlayerPreview by remember { mutableStateOf(false) }
+    var playerFrameReady by remember { mutableStateOf(false) }
     val originalScreenBrightness = remember { activity?.window?.attributes?.screenBrightness ?: -1f }
     var currentIndex by remember { mutableIntStateOf(startIndex) }
     var videoZoom by remember(currentIndex) { mutableFloatStateOf(1f) }
@@ -3004,6 +3008,7 @@ private fun InAppVideoPlayer(
             onSavePosition(currentUri, currentPosition)
         }
         currentIndex = index
+        playerFrameReady = false
         val video = queueState.value[index]
         player.setMediaItem(MediaItem.fromUri(video.uri))
         player.prepare()
@@ -3043,6 +3048,11 @@ private fun InAppVideoPlayer(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    playerFrameReady = true
+                    pinnedPlayerPreview = false
+                    playerTransitionPreviewIndex = -1
+                }
                 if (playbackState == Player.STATE_ENDED) {
                     val video = queueState.value.getOrNull(currentIndex) ?: return
                     val mode = if (repeatCurrentState.value) "REPEAT" else "NEXT"
@@ -3138,10 +3148,14 @@ private fun InAppVideoPlayer(
     }
 
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
+        listOf(currentIndex - 1, currentIndex + 1).filter { it in queueState.value.indices }.forEach { index ->
+            VideoThumbnail(queueState.value[index], Modifier.size(1.dp).alpha(0f))
+        }
         AndroidView(
             modifier = Modifier.fillMaxSize().graphicsLayer {
                 scaleX = videoZoom; scaleY = videoZoom
-                translationX = videoPan.x; translationY = videoPan.y
+                translationX = videoPan.x + if (videoZoom <= 1.001f) playerDragOffset else 0f
+                translationY = videoPan.y
             },
             factory = { viewContext -> (android.view.LayoutInflater.from(viewContext)
                 .inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
@@ -3155,8 +3169,16 @@ private fun InAppVideoPlayer(
                 it.resizeMode = if (fillMode) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
             }
         )
-        if (videoFade.value < 0.999f) Box(Modifier.fillMaxSize()
-            .background(Color.Black.copy(alpha = (1f - videoFade.value).coerceIn(0f, 0.9f))))
+        val transitionPreview = playerTransitionPreviewIndex.takeIf { it in queueState.value.indices }
+        if (transitionPreview != null && (playerDragOffset != 0f || pinnedPlayerPreview && !playerFrameReady)) {
+            val previewTranslation = if (pinnedPlayerPreview) 0f
+                else if (playerDragOffset < 0f) playerViewportWidth + playerDragOffset
+                else -playerViewportWidth + playerDragOffset
+            Box(Modifier.fillMaxSize().graphicsLayer { translationX = previewTranslation }
+                .background(Color.Black)) {
+                VideoThumbnail(queueState.value[transitionPreview], Modifier.fillMaxSize(), ContentScale.Fit)
+            }
+        }
         Box(Modifier.fillMaxSize()
             .pointerInput(currentIndex, preferences, controlsLocked, transitioningVideo) {
                 awaitEachGesture {
@@ -3165,6 +3187,7 @@ private fun InAppVideoPlayer(
                     var dragStarted = false
                     var totalMovement = Offset.Zero
                     var volumeRemainder = 0f
+                    playerViewportWidth = size.width.toFloat()
                     while (true) {
                         val event = awaitPointerEvent()
                         val pressedCount = event.changes.count { it.pressed }
@@ -3191,6 +3214,12 @@ private fun InAppVideoPlayer(
                                     totalMovement += delta
                                     if (totalMovement.getDistance() > viewConfiguration.touchSlop) dragStarted = true
                                     if (dragStarted && !controlsLocked && !hadMultiplePointers) {
+                                        if (preferences.horizontalSeek && kotlin.math.abs(totalMovement.x) > kotlin.math.abs(totalMovement.y)) {
+                                            val next = if (totalMovement.x < 0f) currentIndex + 1 else currentIndex - 1
+                                            playerTransitionPreviewIndex = next.takeIf { it in queueState.value.indices } ?: -1
+                                            playerDragOffset = if (next in queueState.value.indices) totalMovement.x
+                                                else (totalMovement.x * 0.16f).coerceIn(-size.width * 0.16f, size.width * 0.16f)
+                                        }
                                         if (kotlin.math.abs(totalMovement.x) <= kotlin.math.abs(totalMovement.y)) {
                                             if (change.position.x < size.width / 2f && preferences.brightnessSwipe) {
                                                 activity?.window?.let { window ->
@@ -3224,11 +3253,19 @@ private fun InAppVideoPlayer(
                         val target = if (totalHorizontal < 0f) currentIndex + 1 else currentIndex - 1
                         if (target in queueState.value.indices) animationScope.launch {
                             transitioningVideo = true
-                            videoFade.animateTo(0.12f, tween(150))
+                            Animatable(playerDragOffset).animateTo(
+                                if (totalHorizontal < 0f) -playerViewportWidth else playerViewportWidth,
+                                tween(190)
+                            ) { playerDragOffset = value }
+                            pinnedPlayerPreview = true
                             loadVideo(target)
-                            delay(55)
-                            videoFade.animateTo(1f, tween(300))
+                            playerDragOffset = 0f
                             transitioningVideo = false
+                        }
+                    } else if (playerDragOffset != 0f) {
+                        animationScope.launch {
+                            Animatable(playerDragOffset).animateTo(0f, tween(210)) { playerDragOffset = value }
+                            playerTransitionPreviewIndex = -1
                         }
                     }
                 }
