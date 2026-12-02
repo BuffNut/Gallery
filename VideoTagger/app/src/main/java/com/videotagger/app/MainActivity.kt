@@ -4005,6 +4005,19 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                             return true
                         }
                         val filename = (media.lastPathSegment ?: "video.mp4").replace(Regex("[^A-Za-z0-9._-]"), "_")
+                        val downloadManager = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as DownloadManager
+                        val knownIds = preferences.getString("download_ids", "").orEmpty().split(',').mapNotNull { it.toLongOrNull() }
+                        val duplicate = knownIds.any { id ->
+                            if (preferences.getString("download_url_$id", null) != media.toString()) false
+                            else runCatching { downloadManager.query(DownloadManager.Query().setFilterById(id)).use { cursor ->
+                                cursor.moveToFirst() && cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) in
+                                    setOf(DownloadManager.STATUS_PENDING, DownloadManager.STATUS_RUNNING, DownloadManager.STATUS_PAUSED, DownloadManager.STATUS_SUCCESSFUL)
+                            } }.getOrDefault(false)
+                        }
+                        if (duplicate) {
+                            Toast.makeText(context, "This video is already downloaded or queued.", Toast.LENGTH_SHORT).show()
+                            return true
+                        }
                         val site = Uri.parse(view.url ?: address).host ?: "web"
                         val requestDownload = DownloadManager.Request(media).setTitle(filename)
                             .setDescription("From $site${postUrl?.let { " · $it" }.orEmpty()}")
@@ -4013,7 +4026,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                         CookieManager.getInstance().getCookie(media.toString())?.let { requestDownload.addRequestHeader("Cookie", it) }
                         requestDownload.addRequestHeader("User-Agent", view.settings.userAgentString)
                         requestDownload.addRequestHeader("Referer", view.url ?: address)
-                        runCatching { (context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(requestDownload) }
+                        runCatching { downloadManager.enqueue(requestDownload) }
                             .onSuccess { id ->
                                 val ids = preferences.getString("download_ids", "").orEmpty().split(',').filter { it.isNotBlank() }.toMutableSet()
                                 ids.add(id.toString()); preferences.edit().putString("download_ids", ids.joinToString(",")).apply()
