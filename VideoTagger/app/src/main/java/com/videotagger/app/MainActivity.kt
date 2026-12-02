@@ -1680,7 +1680,7 @@ private fun LibraryScreen(
     var orientationFilters by remember { mutableStateOf<Set<OrientationFilter>>(emptySet()) }
     var audioFilter by remember { mutableStateOf(AudioFilter.ANY) }
     var resolutionFilters by remember { mutableStateOf<Set<ResolutionFilter>>(emptySet()) }
-    var aspectFilter by remember { mutableStateOf(AspectFilter.ANY) }
+    var aspectFilters by remember { mutableStateOf<Set<AspectFilter>>(emptySet()) }
     var durationSliderRange by remember { mutableStateOf(0f..1f) }
     var newTagName by remember { mutableStateOf("") }
     var tagError by remember { mutableStateOf<String?>(null) }
@@ -1699,14 +1699,14 @@ private fun LibraryScreen(
     }
     val selectedFilterCount = listOf(
         orientationFilters.isNotEmpty(),
-        aspectFilter != AspectFilter.ANY,
+        aspectFilters.isNotEmpty(),
         audioFilter != AudioFilter.ANY,
         resolutionFilters.isNotEmpty(),
         durationSliderRange.start > 0.0001f || durationSliderRange.endInclusive < 0.9999f
     ).count { it } + activeTagFilter.size
 
     val displayedVideos = remember(videos, selectedSource, searchQuery, sort, activeTagFilter, requireAllTags,
-        orientationFilters, audioFilter, resolutionFilters, aspectFilter, durationSliderRange) {
+        orientationFilters, audioFilter, resolutionFilters, aspectFilters, durationSliderRange) {
         val query = searchQuery.trim()
         val durationMinimumSeconds = durationFilterSeconds(durationSliderRange.start)
         val durationMaximumSeconds = durationFilterSeconds(durationSliderRange.endInclusive)
@@ -1744,12 +1744,12 @@ private fun LibraryScreen(
             }
             .filter { video ->
                 val ratio = video.aspectRatio
-                aspectFilter == AspectFilter.ANY || (ratio != null && when (aspectFilter) {
+                aspectFilters.isEmpty() || (ratio != null && aspectFilters.any { filter -> when (filter) {
                     AspectFilter.ANY -> true
                     AspectFilter.WIDE -> ratio >= 1.8f
                     AspectFilter.STANDARD -> ratio in 1.2f..1.8f
                     AspectFilter.TALL -> ratio < 0.9f
-                })
+                } })
             }
             .let { sequence -> when (sort) {
                 LibrarySort.NAME_ASC -> sequence.sortedBy { it.name.lowercase() }
@@ -2278,7 +2278,7 @@ private fun LibraryScreen(
                 Text("Video properties", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                 TextButton(onClick = {
                     orientationFilters = emptySet(); audioFilter = AudioFilter.ANY
-                    resolutionFilters = emptySet(); aspectFilter = AspectFilter.ANY
+                    resolutionFilters = emptySet(); aspectFilters = emptySet()
                     durationSliderRange = 0f..1f; selectedTagIds = emptySet(); requireAllTags = false
                 }) { Text("Clear all") }
             }
@@ -2293,9 +2293,10 @@ private fun LibraryScreen(
             QuickFilterRow("Audio", AudioFilter.entries.map { it to when (it) {
                 AudioFilter.ANY -> "Any"; AudioFilter.WITH_AUDIO -> "With audio"; AudioFilter.WITHOUT_AUDIO -> "No audio"
             } }, audioFilter) { audioFilter = it }
-            QuickFilterRow("Aspect ratio", AspectFilter.entries.map { it to when (it) {
-                AspectFilter.ANY -> "Any"; AspectFilter.WIDE -> "Wide"; AspectFilter.STANDARD -> "Standard"; AspectFilter.TALL -> "Tall"
-            } }, aspectFilter) { aspectFilter = it }
+            MultiFilterRow("Aspect ratio", listOf(AspectFilter.WIDE to "Wide", AspectFilter.STANDARD to "Standard",
+                AspectFilter.TALL to "Tall"), aspectFilters) { filter ->
+                aspectFilters = if (filter in aspectFilters) aspectFilters - filter else aspectFilters + filter
+            }
             Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Duration", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
