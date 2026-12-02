@@ -4028,20 +4028,31 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
 }
 
 private val VIDEO_DETECTION_SCRIPT = """(function(){
-  function scan(){ document.querySelectorAll('video').forEach(function(v){
-    var src=v.currentSrc||v.src||(v.querySelector('source[src]')||{}).src||'';
-    if(!src||v.dataset.galleryButton==='1') return;
-    v.dataset.galleryButton='1';
-    var host=v.parentElement;if(!host)return;
-    var pos=getComputedStyle(host).position;if(pos==='static')host.style.position='relative';
-    var root=document.createElement('span');root.style.cssText='position:absolute;right:10px;bottom:10px;z-index:2147483647;';
-    var shadow=root.attachShadow({mode:'closed'});var b=document.createElement('button');
-    b.textContent='↓ Download';b.style.cssText='background:#c5caff;color:#171923;border:0;border-radius:22px;padding:10px 14px;font:600 14px sans-serif;box-shadow:0 2px 8px #0008;';
-    b.onclick=function(e){e.preventDefault();e.stopPropagation();b.textContent='Downloading…';location.href='galleryapp://download?url='+encodeURIComponent(src);};
-    shadow.appendChild(b);host.appendChild(root);v.dataset.galleryButton='1';
-  }); }
+  function scan(){
+    document.querySelectorAll('video').forEach(function(v){
+      var source=function(){return v.currentSrc||v.src||(v.querySelector('source[src]')||{}).src||'';};
+      var host=v.parentElement;if(!host)return;
+      var root=v.__galleryDownloadControl;
+      if(!root){
+        var pos=getComputedStyle(host).position;if(pos==='static')host.style.position='relative';
+        root=document.createElement('span');root.style.cssText='position:absolute;right:10px;bottom:10px;z-index:2147483647;';
+        var shadow=root.attachShadow({mode:'closed'});var b=document.createElement('button');
+        b.style.cssText='background:#c5caff;color:#171923;border:0;border-radius:22px;padding:9px 13px;font:600 14px sans-serif;box-shadow:0 2px 8px #0008;';
+        b.onclick=function(e){e.preventDefault();e.stopPropagation();var src=source();if(!src)return;
+          var ext=(src.split('?')[0].split('.').pop()||'').toLowerCase();
+          if(!/^https?:/.test(src)||!['mp4','webm'].includes(ext)){b.textContent='Unsupported stream';return;}
+          b.textContent='Starting…';location.href='galleryapp://download?url='+encodeURIComponent(src);
+        };
+        shadow.appendChild(b);root.__galleryButton=b;host.appendChild(root);v.__galleryDownloadControl=root;
+      } else if(root.parentElement!==host){host.appendChild(root);}
+      var button=root.__galleryButton;
+      if(button){var src=source();var ext=(src.split('?')[0].split('.').pop()||'').toLowerCase();
+        button.textContent=!src?'Finding video…':(/^https?:/.test(src)&&['mp4','webm'].includes(ext)?'↓ Download':'Unsupported stream');
+        button.disabled=!src||!(/^https?:/.test(src)&&['mp4','webm'].includes(ext));}
+    });
+  }
   scan();if(!window.__galleryVideoObserver){window.__galleryVideoObserver=new MutationObserver(scan);window.__galleryVideoObserver.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});}
-  return Array.from(document.querySelectorAll('video')).filter(function(v){return !!(v.currentSrc||v.src||(v.querySelector('source[src]')||{}).src);}).length;
+  return document.querySelectorAll('video').length;
 })()"""
 
 @Composable
