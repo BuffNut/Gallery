@@ -115,8 +115,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
+import androidx.compose.animation.animateContentSize
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
@@ -3872,9 +3875,11 @@ private data class BrowserDownload(val id: Long, val title: String, val status: 
 @Composable
 private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onImmersiveChange: (Boolean) -> Unit) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val preferences = remember { context.getSharedPreferences("gallery_browser", android.content.Context.MODE_PRIVATE) }
     var address by remember { mutableStateOf(preferences.getString("last_url", "https://www.google.com") ?: "https://www.google.com") }
     var addressDraft by remember { mutableStateOf(address) }
+    var addressFocused by remember { mutableStateOf(false) }
     var progress by remember { mutableIntStateOf(0) }
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
@@ -3927,18 +3932,22 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     Column(modifier.background(MaterialTheme.colorScheme.background)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(0.dp)) {
-            IconButton(onClick = { webView?.stopLoading(); onImmersiveChange(false) }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Close, "Close browser") }
-            IconButton(onClick = { webView?.goBack() }, enabled = canGoBack, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.ChevronLeft, "Back") }
-            IconButton(onClick = { webView?.goForward() }, enabled = canGoForward, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.ChevronRight, "Forward") }
+            if (addressFocused) IconButton(onClick = { focusManager.clearFocus(); addressFocused = false; webView?.clearFocus() }, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Default.ArrowBack, "Finish editing address")
+            } else {
+                IconButton(onClick = { webView?.stopLoading(); onImmersiveChange(false) }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Close, "Close browser") }
+                IconButton(onClick = { webView?.goBack() }, enabled = canGoBack, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.ChevronLeft, "Back") }
+                IconButton(onClick = { webView?.goForward() }, enabled = canGoForward, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.ChevronRight, "Forward") }
+            }
             OutlinedTextField(value = addressDraft, onValueChange = { addressDraft = it }, singleLine = true,
-                modifier = Modifier.weight(1f).height(46.dp), placeholder = { Text("Search or enter address") },
+                modifier = Modifier.weight(1f).height(46.dp).animateContentSize().onFocusChanged { addressFocused = it.isFocused }, placeholder = { Text("Search or enter address") },
                 leadingIcon = { Icon(if (address.startsWith("https://")) Icons.Default.Lock else Icons.Default.Public,
                     if (address.startsWith("https://")) "Secure connection" else "Connection", tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(19.dp)) },
                 trailingIcon = { if (addressDraft.isNotEmpty()) IconButton(onClick = { addressDraft = "" }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Clear address", modifier = Modifier.size(18.dp)) } },
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Go),
                 keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { navigate(addressDraft) }))
-            IconButton(onClick = { if (webView?.url == null) navigate(addressDraft) else webView?.reload() }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Refresh, "Reload") }
-            Surface(onClick = {
+            if (!addressFocused) IconButton(onClick = { if (webView?.url == null) navigate(addressDraft) else webView?.reload() }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Refresh, "Reload") }
+            if (!addressFocused) Surface(onClick = {
                 tabs.forEach { tab -> runCatching { tab.webView?.let { view ->
                     val picture = view.capturePicture(); val bmp = Bitmap.createBitmap(picture.width.coerceAtLeast(1), picture.height.coerceAtLeast(1), Bitmap.Config.RGB_565)
                     picture.draw(android.graphics.Canvas(bmp)); tab.preview = bmp
@@ -3948,7 +3957,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 shape = RoundedCornerShape(7.dp), color = Color.Transparent, border = androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant)) {
                 Box(contentAlignment = Alignment.Center) { Text(tabs.size.toString(), style = MaterialTheme.typography.labelMedium) }
             }
-            Box {
+            if (!addressFocused) Box {
                 var menu by remember { mutableStateOf(false) }
                 IconButton(onClick = { menu = true }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.MoreVert, "Browser menu") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -3956,7 +3965,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                     DropdownMenuItem(text = { Text("New tab") }, onClick = {
                         menu = false
                         val n = nextTabId++
-                        val tab = GalleryBrowserTab(n, "about:blank")
+                        val tab = GalleryBrowserTab(n, "https://www.google.com")
                         tabs.add(tab); activeTabId = n; address = tab.url; addressDraft = tab.url
                         webView = null; canGoBack = false; canGoForward = false
                     })
@@ -4112,7 +4121,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
             Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Tabs · ${tabs.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    IconButton(onClick = { val n = nextTabId++; val tab = GalleryBrowserTab(n, "about:blank"); tabs.add(tab); activeTabId=n; address=""; addressDraft=""; webView=null; showTabSwitcher=false }) {
+                    IconButton(onClick = { val n = nextTabId++; val tab = GalleryBrowserTab(n, "https://www.google.com"); tabs.add(tab); activeTabId=n; address=tab.url; addressDraft=tab.url; webView=null; showTabSwitcher=false }) {
                         Icon(Icons.Default.Add, "New tab")
                     }
                     IconButton(onClick = { showTabSwitcher = false }) { Icon(Icons.Default.Close, "Close overview") }
@@ -4127,19 +4136,18 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                 activeTabId = tab.id; address = tab.url; addressDraft = if (tab.url == "about:blank") "" else tab.url
                                 webView = tab.webView; canGoBack = tab.webView?.canGoBack() == true
                                 canGoForward = tab.webView?.canGoForward() == true; progress = 0; showTabSwitcher = false
-                            }, shape = RoundedCornerShape(16.dp), color = if (tab.id == activeTabId) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
+                            }, shape = RoundedCornerShape(16.dp),
+                                border = if (tab.id == activeTabId) androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                                color = if (tab.id == activeTabId) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
                                 Column {
                                     Box(Modifier.fillMaxWidth().height(170.dp).background(Color(0xFF17181E)), contentAlignment = Alignment.Center) {
                                         tab.preview?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                                             ?: Icon(Icons.Default.Public, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                         IconButton(onClick = {
                                             tab.webView?.apply { stopLoading(); loadUrl("about:blank"); destroy() }; tabs.remove(tab)
-                                            if (tabs.isEmpty()) { val n=nextTabId++; tabs.add(GalleryBrowserTab(n,"about:blank")) }
-                                            if (activeTabId==tab.id) { activeTabId=tabs.first().id; address=tabs.first().url; addressDraft=""; webView=tabs.first().webView }
+                                            if (tabs.isEmpty()) { val n=nextTabId++; tabs.add(GalleryBrowserTab(n,"https://www.google.com")) }
+                                            if (activeTabId==tab.id) { activeTabId=tabs.first().id; address=tabs.first().url; addressDraft=tabs.first().url; webView=tabs.first().webView }
                                         }, modifier = Modifier.align(Alignment.TopEnd)) { Icon(Icons.Default.Close, "Close tab") }
-                                        if (tab.id == activeTabId) Surface(Modifier.align(Alignment.BottomStart).padding(7.dp), shape = RoundedCornerShape(9.dp), color = MaterialTheme.colorScheme.primary) {
-                                            Text("Active", Modifier.padding(horizontal = 8.dp, vertical = 3.dp), style = MaterialTheme.typography.labelSmall)
-                                        }
                                     }
                                     Column(Modifier.padding(horizontal = 11.dp, vertical = 9.dp)) {
                                         Text(tab.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
