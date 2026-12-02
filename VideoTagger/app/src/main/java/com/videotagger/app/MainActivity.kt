@@ -3842,6 +3842,13 @@ private fun PlayerInfoChip(label: String) {
 }
 
 @Composable
+private class GalleryBrowserTab(val id: Int, url: String) {
+    var url by mutableStateOf(url)
+    var title by mutableStateOf("New tab")
+    var webView: WebView? = null
+}
+
+@Composable
 private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onImmersiveChange: (Boolean) -> Unit) {
     val context = LocalContext.current
     val preferences = remember { context.getSharedPreferences("gallery_browser", android.content.Context.MODE_PRIVATE) }
@@ -3855,6 +3862,10 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     var javaScriptEnabled by remember { mutableStateOf(preferences.getBoolean("javascript", true)) }
     var webView by remember { mutableStateOf<WebView?>(null) }
     var detectedVideoCount by remember { mutableIntStateOf(0) }
+    val tabs = remember { mutableStateListOf(GalleryBrowserTab(0, preferences.getString("last_url", "https://www.google.com") ?: "https://www.google.com")) }
+    var activeTabId by remember { mutableIntStateOf(0) }
+    var nextTabId by remember { mutableIntStateOf(1) }
+    val activeTab = tabs.first { it.id == activeTabId }
     fun navigate(value: String) {
         val target = value.trim().let { input ->
             if (input.startsWith("https://") || input.startsWith("http://")) input
@@ -3863,6 +3874,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         }
         address = target
         addressDraft = target
+        activeTab.url = target
         preferences.edit().putString("last_url", target).apply()
         webView?.loadUrl(target)
     }
@@ -3883,6 +3895,41 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     }
     DisposableEffect(Unit) { onDispose { activity?.window?.let { WindowCompat.setDecorFitsSystemWindows(it, true); WindowInsetsControllerCompat(it, it.decorView).show(WindowInsetsCompat.Type.systemBars()) } } }
     Column(modifier.background(MaterialTheme.colorScheme.background)) {
+        if (!immersive) Row(Modifier.fillMaxWidth().height(46.dp).horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically) {
+            tabs.forEach { tab ->
+                Surface(onClick = {
+                    activeTabId = tab.id
+                    address = tab.url
+                    addressDraft = tab.url
+                    webView = tab.webView
+                    canGoBack = tab.webView?.canGoBack() == true
+                    canGoForward = tab.webView?.canGoForward() == true
+                    progress = 0
+                }, color = if (tab.id == activeTabId) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                    shape = RoundedCornerShape(12.dp), modifier = Modifier.padding(horizontal = 3.dp)) {
+                    Row(Modifier.widthIn(min = 90.dp, max = 180.dp).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(tab.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelMedium)
+                        IconButton(onClick = {
+                            tab.webView?.apply { stopLoading(); loadUrl("about:blank"); destroy() }
+                            tabs.remove(tab)
+                            if (tabs.isEmpty()) { val n = nextTabId++; tabs.add(GalleryBrowserTab(n, "https://www.google.com")) }
+                            if (activeTabId == tab.id) {
+                                activeTabId = tabs.first().id
+                                address = tabs.first().url; addressDraft = address; webView = tabs.first().webView
+                            }
+                        }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Close, "Close tab", modifier = Modifier.size(16.dp)) }
+                    }
+                }
+            }
+            IconButton(onClick = {
+                val n = nextTabId++
+                val tab = GalleryBrowserTab(n, "https://www.google.com")
+                tabs.add(tab); activeTabId = n; address = tab.url; addressDraft = tab.url
+                webView = null; canGoBack = false; canGoForward = false
+            }) { Icon(Icons.Default.Add, "New tab") }
+        }
         if (!immersive) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { webView?.goBack() }, enabled = canGoBack) { Icon(Icons.Default.ChevronLeft, "Back") }
             IconButton(onClick = { webView?.goForward() }, enabled = canGoForward) { Icon(Icons.Default.ChevronRight, "Forward") }
@@ -3909,8 +3956,8 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         if (detectedVideoCount > 0) Text("$detectedVideoCount video element${if (detectedVideoCount == 1) "" else "s"} detected · streams are not verified yet",
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        AndroidView(factory = { viewContext ->
-            WebView(viewContext).apply {
+        key(activeTab.id) { AndroidView(factory = { viewContext ->
+            (activeTab.webView ?: WebView(viewContext).apply {
                 settings.javaScriptEnabled = javaScriptEnabled
                 settings.domStorageEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false
@@ -3940,25 +3987,24 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                         return true
                     }
                     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-                        url?.let { address = it; addressDraft = it }
-                        canGoBack = view.canGoBack(); canGoForward = view.canGoForward()
+                        url?.let { activeTab.url = it; if (activeTabId == activeTab.id) { address = it; addressDraft = it } }
+                        if (activeTabId == activeTab.id) { canGoBack = view.canGoBack(); canGoForward = view.canGoForward() }
                     }
                     override fun onPageFinished(view: WebView, url: String?) {
-                        url?.let { address = it; addressDraft = it; preferences.edit().putString("last_url", it).apply() }
-                        canGoBack = view.canGoBack(); canGoForward = view.canGoForward()
+                        url?.let { activeTab.url = it; activeTab.title = view.title ?: it; if (activeTabId == activeTab.id) { address = it; addressDraft = it }; preferences.edit().putString("last_url", it).apply() }
+                        if (activeTabId == activeTab.id) { canGoBack = view.canGoBack(); canGoForward = view.canGoForward() }
                         view.evaluateJavascript(VIDEO_DETECTION_SCRIPT, null)
                     }
                 }
                 webChromeClient = object : WebChromeClient() {
-                    override fun onProgressChanged(view: WebView, newProgress: Int) { progress = newProgress }
+                    override fun onProgressChanged(view: WebView, newProgress: Int) { if (activeTabId == activeTab.id) progress = newProgress }
                 }
-                webView = this
-                loadUrl(address)
-            }
+                loadUrl(activeTab.url)
+            }).also { activeTab.webView = it; webView = it }
         }, modifier = Modifier.weight(1f).fillMaxWidth(), update = { view ->
-            webView = view
+            webView = view; activeTab.webView = view
             if (view.settings.javaScriptEnabled != javaScriptEnabled) view.settings.javaScriptEnabled = javaScriptEnabled
-        })
+        }) }
         LaunchedEffect(webView, address, javaScriptEnabled) {
             while (webView != null && javaScriptEnabled) {
                 webView?.evaluateJavascript(VIDEO_DETECTION_SCRIPT) { result ->
