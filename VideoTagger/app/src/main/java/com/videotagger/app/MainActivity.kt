@@ -1726,7 +1726,7 @@ private fun LibraryScreen(
 
     Box(Modifier.fillMaxSize().statusBarsPadding().alpha(if (visible) 1f else 0f)) {
       Column(Modifier.fillMaxSize()) {
-        if (currentTab != LibraryTab.SHORTS) Row(
+        if (currentTab != LibraryTab.SHORTS && currentTab != LibraryTab.BROWSER) Row(
             Modifier.fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
@@ -2181,7 +2181,7 @@ private fun LibraryScreen(
             }
         }
 
-        if (currentTab != LibraryTab.SHORTS && !(currentTab == LibraryTab.BROWSER && browserImmersive)) NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
+        if (currentTab != LibraryTab.SHORTS && currentTab != LibraryTab.BROWSER) NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
             NavigationBarItem(selected = currentTab == LibraryTab.FOLDERS,
                 onClick = { currentTab = LibraryTab.FOLDERS; folderContentsOpen = false; selectionMode = false; selectedVideoUris = emptySet() },
                 icon = { Icon(Icons.Default.Folder, contentDescription = null) },
@@ -3904,18 +3904,18 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         activity?.window?.let { window ->
             val controller = WindowInsetsControllerCompat(window, window.decorView)
             if (immersive) {
-                WindowCompat.setDecorFitsSystemWindows(window, false)
-                controller.hide(WindowInsetsCompat.Type.systemBars())
+                WindowCompat.setDecorFitsSystemWindows(window, true)
+                controller.hide(WindowInsetsCompat.Type.statusBars())
                 controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             } else {
-                controller.show(WindowInsetsCompat.Type.systemBars())
+                controller.show(WindowInsetsCompat.Type.statusBars())
                 WindowCompat.setDecorFitsSystemWindows(window, true)
             }
         }
     }
     DisposableEffect(Unit) { onDispose { activity?.window?.let { WindowCompat.setDecorFitsSystemWindows(it, true); WindowInsetsControllerCompat(it, it.decorView).show(WindowInsetsCompat.Type.systemBars()) } } }
     Column(modifier.background(MaterialTheme.colorScheme.background)) {
-        if (!immersive) Row(Modifier.fillMaxWidth().height(46.dp).horizontalScroll(rememberScrollState()),
+        Row(Modifier.fillMaxWidth().height(46.dp).horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically) {
             tabs.forEach { tab ->
                 Surface(onClick = {
@@ -3950,11 +3950,13 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 webView = null; canGoBack = false; canGoForward = false
             }) { Icon(Icons.Default.Add, "New tab") }
         }
-        if (!immersive) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { webView?.stopLoading(); onImmersiveChange(false) }) { Icon(Icons.Default.Close, "Close browser") }
             IconButton(onClick = { webView?.goBack() }, enabled = canGoBack) { Icon(Icons.Default.ChevronLeft, "Back") }
             IconButton(onClick = { webView?.goForward() }, enabled = canGoForward) { Icon(Icons.Default.ChevronRight, "Forward") }
             OutlinedTextField(value = addressDraft, onValueChange = { addressDraft = it }, singleLine = true,
                 modifier = Modifier.weight(1f), placeholder = { Text("Search or enter address") },
+                leadingIcon = { Icon(Icons.Default.Lock, "Secure connection", tint = MaterialTheme.colorScheme.tertiary) },
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Go),
                 keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { navigate(addressDraft) }))
             IconButton(onClick = { if (webView?.url == null) navigate(addressDraft) else webView?.reload() }) { Icon(Icons.Default.Refresh, "Reload") }
@@ -3966,11 +3968,9 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                     DropdownMenuItem(text = { Text("Downloads") }, onClick = { menu = false; showDownloads = true })
                     DropdownMenuItem(text = { Text("Browser settings") }, onClick = { menu = false; showBrowserSettings = true })
                     DropdownMenuItem(text = { Text("Enter immersive mode") }, onClick = { menu = false; onImmersiveChange(true) })
+                    if (immersive) DropdownMenuItem(text = { Text("Exit immersive mode") }, onClick = { menu = false; onImmersiveChange(false) })
                 }
             }
-        }
-        if (immersive) Row(Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.4f)), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = { onImmersiveChange(false) }) { Text("Exit fullscreen", color = Color.White) }
         }
         if (progress in 1..99) LinearProgressIndicator(progress = { progress / 100f }, Modifier.fillMaxWidth())
         if (detectedVideoCount + detectedStreamCount > 0) Text("$detectedVideoCount video element${if (detectedVideoCount == 1) "" else "s"} · $detectedStreamCount media request${if (detectedStreamCount == 1) "" else "s"} · streams are not verified yet",
