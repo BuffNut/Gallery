@@ -25,6 +25,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.provider.DocumentsContract
 import android.util.LruCache
+import android.view.TextureView
 import java.security.MessageDigest
 import java.io.File
 import java.util.Date
@@ -36,6 +37,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -102,6 +104,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.SkipNext
@@ -159,6 +162,7 @@ import com.videotagger.app.browser.YtDlpDownloadWorker
 import com.videotagger.app.browser.YtDlpEngine
 import com.videotagger.app.browser.YtDlpExtraction
 import com.videotagger.app.browser.YtDlpFormat
+import com.videotagger.app.protection.SmartProtectionDetector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
@@ -166,6 +170,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
 import kotlin.coroutines.coroutineContext
@@ -898,6 +903,8 @@ class MainActivity : ComponentActivity() {
             .put("volumeWarning", player.volumeWarning)
             .put("volumeWarningThreshold", player.volumeWarningThreshold)
             .put("disableWarningWhenHeadphones", player.disableWarningWhenHeadphones)
+            .put("smartProtectionEnabled", player.smartProtectionEnabled)
+            .put("smartProtectionConfidence", player.smartProtectionConfidence.toDouble())
             .put("playerControlVisibility", player.playerControlVisibility)
             .put("showPlayerFileName", player.showPlayerFileName)
             .put("showPlayerSourceFolder", player.showPlayerSourceFolder)
@@ -936,6 +943,7 @@ class MainActivity : ComponentActivity() {
         fun JSONObject.bool(key: String, current: Boolean) = if (has(key)) optBoolean(key, current) else current
         fun JSONObject.int(key: String, current: Int) = if (has(key)) optInt(key, current) else current
         fun JSONObject.long(key: String, current: Long) = if (has(key)) optLong(key, current) else current
+        fun JSONObject.float(key: String, current: Float) = if (has(key)) optDouble(key, current.toDouble()).toFloat() else current
         fun JSONObject.string(key: String, current: String) = if (has(key)) optString(key, current) else current
 
         val oldGallery = galleryPreferences
@@ -975,6 +983,8 @@ class MainActivity : ComponentActivity() {
             volumeWarning = json.bool("volumeWarning", oldPlayer.volumeWarning),
             volumeWarningThreshold = json.int("volumeWarningThreshold", oldPlayer.volumeWarningThreshold).coerceIn(1, 99),
             disableWarningWhenHeadphones = json.bool("disableWarningWhenHeadphones", oldPlayer.disableWarningWhenHeadphones),
+            smartProtectionEnabled = json.bool("smartProtectionEnabled", oldPlayer.smartProtectionEnabled),
+            smartProtectionConfidence = json.float("smartProtectionConfidence", oldPlayer.smartProtectionConfidence).coerceIn(0.15f, 0.85f),
             playerControlVisibility = json.string("playerControlVisibility", oldPlayer.playerControlVisibility).take(10000),
             showPlayerFileName = json.bool("showPlayerFileName", oldPlayer.showPlayerFileName),
             showPlayerSourceFolder = json.bool("showPlayerSourceFolder", oldPlayer.showPlayerSourceFolder),
@@ -1994,6 +2004,7 @@ private fun LibraryScreen(
                 sources = sources, videos = videos, tags = tags,
                 preferences = shortsPreferences, filterRules = shortsFilterRules,
                 playerPreferences = playerPreferences,
+                onSavePlayerPreferences = onSavePlayerPreferences,
                 pendingQueue = pendingQueue,
                 onSetPendingQueue = onSetPendingQueue,
                 galleryPreferences = galleryPreferences,
@@ -2972,6 +2983,86 @@ private fun formatBytes(bytes: Long): String = when {
 }
 
 @Composable
+private fun SmartProtectionOverlay(
+    texture: TextureView?,
+    enabled: Boolean,
+    confidence: Float,
+    videoKey: String,
+    zoom: Float,
+    pan: Offset,
+    dragOffset: Float = 0f,
+    showStatus: Boolean
+) {
+    val context = LocalContext.current
+    val detector = remember(context) { SmartProtectionDetector(context) }
+    var detections by remember { mutableStateOf<List<SmartProtectionDetector.Detection>>(emptyList()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var analyzed by remember { mutableStateOf(false) }
+    DisposableEffect(detector) { onDispose { detector.close() } }
+    LaunchedEffect(texture, enabled, confidence, videoKey) {
+        detections = emptyList()
+        error = null
+        analyzed = false
+        if (!enabled) return@LaunchedEffect
+        while (isActive) {
+            val surface = texture
+            if (surface != null && surface.isAvailable && surface.width > 0 && surface.height > 0) {
+                val ratio = minOf(1f, 960f / max(surface.width, surface.height).toFloat())
+                val frameWidth = (surface.width * ratio).roundToInt().coerceAtLeast(1)
+                val frameHeight = (surface.height * ratio).roundToInt().coerceAtLeast(1)
+                val frame = runCatching { surface.getBitmap(frameWidth, frameHeight) }.getOrNull()
+                if (frame != null) {
+                    try {
+                        detections = detector.detect(frame, confidence).detections
+                        error = null
+                        analyzed = true
+                    } catch (failure: Exception) {
+                        if (failure is kotlinx.coroutines.CancellationException) throw failure
+                        error = failure.message ?: "Detector could not analyze this frame"
+                        detections = emptyList()
+                        analyzed = true
+                        delay(1200)
+                    } finally { frame.recycle() }
+                }
+            }
+            delay(550)
+        }
+    }
+    if (enabled) {
+        Box(Modifier.fillMaxSize()) {
+            if (detections.isNotEmpty()) Canvas(Modifier.fillMaxSize().graphicsLayer {
+                scaleX = zoom; scaleY = zoom
+                translationX = pan.x
+                translationY = pan.y + dragOffset
+            }) {
+                detections.forEach { region ->
+                    drawRect(
+                        color = Color.Black,
+                        topLeft = Offset(region.left * size.width, region.top * size.height),
+                        size = androidx.compose.ui.geometry.Size(
+                            (region.right - region.left) * size.width,
+                            (region.bottom - region.top) * size.height
+                        )
+                    )
+                }
+            }
+            if (showStatus) {
+                val message = when {
+                    error != null -> "Smart Protection: ${error!!.take(80)}"
+                    detections.isNotEmpty() -> "Protected · ${detections.size} region${if (detections.size == 1) "" else "s"}"
+                    analyzed -> "Smart Protection active · no regions detected"
+                    else -> "Analyzing video locally…"
+                }
+                if (message != null) Surface(
+                    Modifier.align(Alignment.TopCenter).padding(top = 54.dp),
+                    shape = RoundedCornerShape(14.dp), color = Color.Black.copy(alpha = 0.75f)
+                ) { Text(message, Modifier.padding(horizontal = 12.dp, vertical = 7.dp), color = Color.White, style = MaterialTheme.typography.labelSmall) }
+            }
+        }
+    }
+}
+
+@Composable
 private fun InAppVideoPlayer(
     videos: List<VideoEntry>,
     allVideos: List<VideoEntry>,
@@ -3019,6 +3110,7 @@ private fun InAppVideoPlayer(
     var seekValue by remember { mutableFloatStateOf(0f) }
     var isSeeking by remember { mutableStateOf(false) }
     var controlsLocked by remember { mutableStateOf(false) }
+    var playerTextureView by remember { mutableStateOf<TextureView?>(null) }
     var fillMode by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
     var repeatCurrent by remember { mutableStateOf(false) }
@@ -3205,11 +3297,22 @@ private fun InAppVideoPlayer(
                 resizeMode = if (fillMode) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
                 setPlayer(player)
                 setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                playerTextureView = videoSurfaceView as? TextureView
             } },
                 update = {
                 it.player = player
                 it.resizeMode = if (fillMode) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                playerTextureView = it.videoSurfaceView as? TextureView
             }
+        )
+        SmartProtectionOverlay(
+            texture = playerTextureView,
+            enabled = preferences.smartProtectionEnabled,
+            confidence = preferences.smartProtectionConfidence,
+            videoKey = queueState.value.getOrNull(currentIndex)?.uri?.toString().orEmpty(),
+            zoom = videoZoom,
+            pan = Offset(videoPan.x + if (videoZoom <= 1.001f) playerDragOffset else 0f, videoPan.y),
+            showStatus = controlsVisible && !controlsLocked
         )
         val transitionPreview = playerTransitionPreviewIndex.takeIf { it in queueState.value.indices }
         if (transitionPreview != null && (playerDragOffset != 0f || pinnedPlayerPreview && !playerFrameReady)) {
@@ -3345,6 +3448,10 @@ private fun InAppVideoPlayer(
                 IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White) }
                 Text("Video ${currentIndex + 1} of ${queueState.value.size}", color = Color.White.copy(alpha = 0.88f),
                     style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                IconButton(onClick = {
+                    onSavePlayerPreferences(preferences.copy(smartProtectionEnabled = !preferences.smartProtectionEnabled))
+                }) { Icon(Icons.Default.Shield, contentDescription = if (preferences.smartProtectionEnabled) "Disable Smart Protection" else "Enable Smart Protection",
+                    tint = if (preferences.smartProtectionEnabled) MaterialTheme.colorScheme.primary else Color.White) }
             }
             Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().navigationBarsPadding()
                 .padding(end = 64.dp)
@@ -3811,6 +3918,7 @@ private fun GallerySettingsDialog(
     onOpenShorts: () -> Unit
 ) {
     val pageTitles = mapOf("library" to "Library & Folder Appearance", "appearance" to "Appearance", "player" to "Player",
+        "protection" to "Smart Protection",
         "shorts" to "Shorts", "tags" to "Backup", "duplicates" to "Duplicates")
     BackHandler(enabled = page != null) { onPageChange(null) }
     AlertDialog(onDismissRequest = onDismiss,
@@ -3830,6 +3938,7 @@ private fun GallerySettingsDialog(
                 SettingsCategoryCard("Library & folders", "Grid, list, previews, and fast scroll", Icons.Default.Folder) { onPageChange("library") }
                 SettingsCategoryCard("Appearance", "Accent, contrast, and interface density", Icons.Default.Settings) { onPageChange("appearance") }
                 SettingsCategoryCard("Player", "Video details, gestures, and volume warning", Icons.Default.PlayArrow) { onPageChange("player") }
+                SettingsCategoryCard("Smart Protection", "Detect and cover sensitive regions locally", Icons.Default.Shield) { onPageChange("protection") }
                 SettingsCategoryCard("Shorts", "Feed duration, orientation, and resolution", Icons.Default.Shuffle) { onPageChange("shorts") }
                 SettingsCategoryCard("Backup", "Export and restore tags, assignments, and settings", Icons.Default.Label) { onPageChange("tags") }
                 SettingsCategoryCard("Duplicates", "Review duplicate and hidden videos", Icons.Default.ContentCopy) { onPageChange("duplicates") }
@@ -3977,6 +4086,25 @@ private fun GallerySettingsDialog(
                         Slider(value = playerPreferences.volumeWarningThreshold.toFloat(), onValueChange = {
                             onSavePlayerPreferences(playerPreferences.copy(volumeWarningThreshold = it.roundToInt().coerceIn(1, 99)))
                         }, valueRange = 1f..99f, steps = 97)
+                    }
+                    "protection" -> {
+                        SettingsSectionTitle("On-device detector", "Video frames stay on this device. Detection runs while regular video playback or Shorts is active.")
+                        SettingsSwitchCard("Protect video frames", "Cover sensitive regions detected in the playing video.", Icons.Default.Shield,
+                            playerPreferences.smartProtectionEnabled) {
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionEnabled = it))
+                        }
+                        SettingsSectionTitle("Detection sensitivity · ${"%.2f".format(playerPreferences.smartProtectionConfidence)}")
+                        Slider(value = playerPreferences.smartProtectionConfidence, onValueChange = { value ->
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionConfidence = value.coerceIn(0.15f, 0.85f)))
+                        }, valueRange = 0.15f..0.85f)
+                        Text("Lower values cover more detections and may include false positives. Higher values are more selective and can miss some regions.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        SettingsSectionTitle("Model coverage")
+                        Text("${SmartProtectionDetector.MODEL_NAME} · ${SmartProtectionDetector.MODEL_LICENSE}\n${SmartProtectionDetector.LABELS.joinToString(" · ")}",
+                            style = MaterialTheme.typography.bodyMedium)
+                        Text("This model detects these five categories only. It does not identify faces or general nudity. Protection is an automated aid and can miss content or cover unrelated regions.",
+                            Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     "shorts" -> {
                         SettingsSectionTitle("Feed")
@@ -4983,6 +5111,7 @@ private fun ShortsFeed(
     tags: List<TagEntity>,
     preferences: ShortsPreferencesEntity,
     playerPreferences: PlayerPreferencesEntity,
+    onSavePlayerPreferences: (PlayerPreferencesEntity) -> Unit,
     pendingQueue: List<VideoEntry>,
     onSetPendingQueue: (List<VideoEntry>) -> Unit,
     galleryPreferences: GalleryPreferencesEntity,
@@ -5012,6 +5141,7 @@ private fun ShortsFeed(
     var shortsVideoReady by remember { mutableStateOf(false) }
     var shortsViewportHeight by remember { mutableFloatStateOf(1f) }
     var activeIndex by remember { mutableIntStateOf(0) }
+    var shortsTextureView by remember { mutableStateOf<TextureView?>(null) }
     var shortsZoom by remember(activeIndex) { mutableFloatStateOf(1f) }
     var shortsPan by remember(activeIndex) { mutableStateOf(Offset.Zero) }
     var controlsVisible by remember { mutableStateOf(false) }
@@ -5168,12 +5298,24 @@ private fun ShortsFeed(
                         else AspectRatioFrameLayout.RESIZE_MODE_FIT
                     setPlayer(player)
                     setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                    shortsTextureView = videoSurfaceView as? TextureView
                 } },
                 update = {
                     it.player = player
                     it.resizeMode = if (preferences.scaling == "STRETCH") AspectRatioFrameLayout.RESIZE_MODE_FILL
                         else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    shortsTextureView = it.videoSurfaceView as? TextureView
                 }
+            )
+            SmartProtectionOverlay(
+                texture = shortsTextureView,
+                enabled = playerPreferences.smartProtectionEnabled,
+                confidence = playerPreferences.smartProtectionConfidence,
+                videoKey = shortsQueue.getOrNull(activeIndex)?.uri?.toString().orEmpty(),
+                zoom = shortsZoom,
+                pan = shortsPan,
+                dragOffset = shortsDragOffset,
+                showStatus = controlsVisible
             )
             val dragPreviewIndex = when {
                 pinnedTransitionPreview -> transitionPreviewIndex
@@ -5289,6 +5431,11 @@ private fun ShortsFeed(
                         Text("${activeIndex + 1} of ${shortsQueue.size}", color = Color.White.copy(alpha = 0.75f),
                             style = MaterialTheme.typography.labelSmall)
                     }
+                    IconButton(onClick = {
+                        onSavePlayerPreferences(playerPreferences.copy(smartProtectionEnabled = !playerPreferences.smartProtectionEnabled))
+                    }) { Icon(Icons.Default.Shield,
+                        contentDescription = if (playerPreferences.smartProtectionEnabled) "Disable Smart Protection" else "Enable Smart Protection",
+                        tint = if (playerPreferences.smartProtectionEnabled) MaterialTheme.colorScheme.primary else Color.White) }
                     IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, contentDescription = "Shorts settings", tint = Color.White) }
                 }
                 val current = shortsQueue.getOrNull(activeIndex) ?: shortsQueue.first()
