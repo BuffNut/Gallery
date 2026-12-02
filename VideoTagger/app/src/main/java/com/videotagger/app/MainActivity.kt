@@ -3841,7 +3841,6 @@ private fun PlayerInfoChip(label: String) {
     }
 }
 
-@Composable
 private class GalleryBrowserTab(val id: Int, url: String) {
     var url by mutableStateOf(url)
     var title by mutableStateOf("New tab")
