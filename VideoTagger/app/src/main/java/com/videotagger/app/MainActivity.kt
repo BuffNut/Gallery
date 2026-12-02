@@ -43,8 +43,11 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -110,6 +113,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.asImageBitmap
@@ -162,6 +166,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
 import kotlin.coroutines.coroutineContext
 import kotlin.math.max
+import kotlin.math.roundToLong
 import kotlin.math.roundToInt
 
 private data class FolderSource(val uri: Uri, val name: String)
@@ -204,7 +209,8 @@ private enum class OrientationFilter { ANY, PORTRAIT, LANDSCAPE, SQUARE }
 private enum class AudioFilter { ANY, WITH_AUDIO, WITHOUT_AUDIO }
 private enum class ResolutionFilter(val minHeight: Int) { ANY(0), HD(720), FULL_HD(1080), UHD(2160) }
 private fun videoMatchesResolution(video: VideoEntry, filters: Set<ResolutionFilter>): Boolean {
-    if (filters.isEmpty() || video.width == null || video.height == null) return true
+    if (filters.isEmpty()) return true
+    if (video.width == null || video.height == null) return false
     val shortSide = minOf(video.width, video.height)
     val longSide = max(video.width, video.height)
     return filters.any { filter -> when (filter) {
@@ -219,6 +225,21 @@ private fun videoResolutionLabel(video: VideoEntry): String? = video.width?.let 
 private fun resolutionFilterSet(serialized: String): Set<ResolutionFilter> = serialized.split('|')
     .mapNotNull { value -> ResolutionFilter.entries.firstOrNull { it.name == value } }.toSet()
 private enum class AspectFilter { ANY, WIDE, STANDARD, TALL }
+private const val MAX_DURATION_FILTER_SECONDS = 60 * 60L
+private fun durationFilterSeconds(position: Float): Long = kotlin.math.exp(
+    kotlin.math.ln(MAX_DURATION_FILTER_SECONDS.toDouble()) * position.coerceIn(0f, 1f)
+).roundToLong().coerceIn(1L, MAX_DURATION_FILTER_SECONDS)
+private fun formatFilterDuration(seconds: Long, isMaximum: Boolean = false): String = when {
+    isMaximum && seconds >= MAX_DURATION_FILTER_SECONDS -> "60m+"
+    seconds < 60 -> "${seconds}s"
+    seconds % 60L == 0L -> "${seconds / 60L}m"
+    else -> "%dm %02ds".format(seconds / 60L, seconds % 60L)
+}
+private fun constrainVideoPan(offset: Offset, scale: Float, width: Float, height: Float): Offset {
+    val maxX = (width * (scale - 1f) / 2f).coerceAtLeast(0f)
+    val maxY = (height * (scale - 1f) / 2f).coerceAtLeast(0f)
+    return Offset(offset.x.coerceIn(-maxX, maxX), offset.y.coerceIn(-maxY, maxY))
+}
 
 private enum class LibrarySort(val label: String) {
     NAME_ASC("Name · A to Z"), NAME_DESC("Name · Z to A"),
@@ -1656,10 +1677,11 @@ private fun LibraryScreen(
     val scrollScope = rememberCoroutineScope()
     var selectedTagIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var requireAllTags by remember { mutableStateOf(false) }
-    var orientationFilter by remember { mutableStateOf(OrientationFilter.ANY) }
+    var orientationFilters by remember { mutableStateOf<Set<OrientationFilter>>(emptySet()) }
     var audioFilter by remember { mutableStateOf(AudioFilter.ANY) }
-    var resolutionFilter by remember { mutableStateOf(ResolutionFilter.ANY) }
+    var resolutionFilters by remember { mutableStateOf<Set<ResolutionFilter>>(emptySet()) }
     var aspectFilter by remember { mutableStateOf(AspectFilter.ANY) }
+    var durationSliderRange by remember { mutableStateOf(0f..1f) }
     var newTagName by remember { mutableStateOf("") }
     var tagError by remember { mutableStateOf<String?>(null) }
     var renameTagTarget by remember { mutableStateOf<TagEntity?>(null) }
@@ -1676,42 +1698,58 @@ private fun LibraryScreen(
         else -> emptyList()
     }
     val selectedFilterCount = listOf(
-        orientationFilter != OrientationFilter.ANY,
+        orientationFilters.isNotEmpty(),
         aspectFilter != AspectFilter.ANY,
         audioFilter != AudioFilter.ANY,
-        resolutionFilter != ResolutionFilter.ANY
-    ).count { it }
+        resolutionFilters.isNotEmpty(),
+        durationSliderRange.start > 0.0001f || durationSliderRange.endInclusive < 0.9999f
+    ).count { it } + activeTagFilter.size
 
     val displayedVideos = remember(videos, selectedSource, searchQuery, sort, activeTagFilter, requireAllTags,
-        orientationFilter, audioFilter, resolutionFilter, aspectFilter) {
+        orientationFilters, audioFilter, resolutionFilters, aspectFilter, durationSliderRange) {
         val query = searchQuery.trim()
+        val durationMinimumSeconds = durationFilterSeconds(durationSliderRange.start)
+        val durationMaximumSeconds = durationFilterSeconds(durationSliderRange.endInclusive)
+        val durationFilterActive = durationSliderRange.start > 0.0001f || durationSliderRange.endInclusive < 0.9999f
         visibleVideos.asSequence()
             .filter { selectedSource == null || it.sourceUri == selectedSource }
             .filter { query.isEmpty() || it.name.contains(query, ignoreCase = true) }
             .filter { activeTagFilter.isEmpty() || if (requireAllTags) it.tagIds.containsAll(activeTagFilter)
                 else it.tagIds.any(activeTagFilter::contains) }
-            .filter { video -> when (orientationFilter) {
-                OrientationFilter.ANY -> true
-                OrientationFilter.PORTRAIT -> video.height == null || video.height > (video.width ?: 0)
-                OrientationFilter.LANDSCAPE -> video.width == null || video.width > (video.height ?: 0)
-                OrientationFilter.SQUARE -> video.width == null || video.height == null || video.width == video.height
-            } }
+            .filter { video ->
+                val width = video.width
+                val height = video.height
+                orientationFilters.isEmpty() || (width != null && height != null && orientationFilters.any { filter -> when (filter) {
+                    OrientationFilter.ANY -> true
+                    OrientationFilter.PORTRAIT -> height > width
+                    OrientationFilter.LANDSCAPE -> width > height
+                    OrientationFilter.SQUARE -> width == height
+                } })
+            }
             .filter { video -> when (audioFilter) {
                 AudioFilter.ANY -> true
-                AudioFilter.WITH_AUDIO -> video.hasAudio != false
-                AudioFilter.WITHOUT_AUDIO -> video.hasAudio != true
+                AudioFilter.WITH_AUDIO -> video.hasAudio == true
+                AudioFilter.WITHOUT_AUDIO -> video.hasAudio == false
             } }
             .filter { video ->
-                videoMatchesResolution(video, setOf(resolutionFilter))
+                videoMatchesResolution(video, resolutionFilters)
+            }
+            .filter { video ->
+                if (!durationFilterActive) true
+                else video.durationMs?.let { duration ->
+                    val seconds = duration / 1000.0
+                    seconds >= durationMinimumSeconds &&
+                        (durationSliderRange.endInclusive >= 0.9999f || seconds <= durationMaximumSeconds)
+                } ?: false
             }
             .filter { video ->
                 val ratio = video.aspectRatio
-                ratio == null || when (aspectFilter) {
+                aspectFilter == AspectFilter.ANY || (ratio != null && when (aspectFilter) {
                     AspectFilter.ANY -> true
                     AspectFilter.WIDE -> ratio >= 1.8f
                     AspectFilter.STANDARD -> ratio in 1.2f..1.8f
                     AspectFilter.TALL -> ratio < 0.9f
-                }
+                })
             }
             .let { sequence -> when (sort) {
                 LibrarySort.NAME_ASC -> sequence.sortedBy { it.name.lowercase() }
@@ -1989,7 +2027,7 @@ private fun LibraryScreen(
                     Text("${displayedVideos.size}", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     IconButton(onClick = { showFilterPanel = true }) {
-                        BadgedBox(badge = { if (selectedFilterCount + activeTagFilter.size > 0) Badge { Text("${selectedFilterCount + activeTagFilter.size}") } }) {
+                        BadgedBox(badge = { if (selectedFilterCount > 0) Badge { Text("$selectedFilterCount") } }) {
                             Icon(Icons.Default.Tune, contentDescription = "Filters")
                         }
                     }
@@ -2239,24 +2277,42 @@ private fun LibraryScreen(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Video properties", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                 TextButton(onClick = {
-                    orientationFilter = OrientationFilter.ANY; audioFilter = AudioFilter.ANY
-                    resolutionFilter = ResolutionFilter.ANY; aspectFilter = AspectFilter.ANY
-                }) { Text("Clear") }
+                    orientationFilters = emptySet(); audioFilter = AudioFilter.ANY
+                    resolutionFilters = emptySet(); aspectFilter = AspectFilter.ANY
+                    durationSliderRange = 0f..1f; selectedTagIds = emptySet(); requireAllTags = false
+                }) { Text("Clear all") }
             }
-            QuickFilterRow("Orientation", OrientationFilter.entries.map { it to when (it) {
-                OrientationFilter.ANY -> "Any"; OrientationFilter.PORTRAIT -> "Portrait"
-                OrientationFilter.LANDSCAPE -> "Landscape"; OrientationFilter.SQUARE -> "Square"
-            } }, orientationFilter) { orientationFilter = it }
-            QuickFilterRow("Resolution", ResolutionFilter.entries.map { it to when (it) {
-                ResolutionFilter.ANY -> "Any"; ResolutionFilter.HD -> "HD 720p+"
-                ResolutionFilter.FULL_HD -> "1080p+"; ResolutionFilter.UHD -> "UHD 2160p+"
-            } }, resolutionFilter) { resolutionFilter = it }
+            MultiFilterRow("Orientation", listOf(OrientationFilter.PORTRAIT to "Portrait",
+                OrientationFilter.LANDSCAPE to "Landscape", OrientationFilter.SQUARE to "Square"), orientationFilters) { filter ->
+                orientationFilters = if (filter in orientationFilters) orientationFilters - filter else orientationFilters + filter
+            }
+            MultiFilterRow("Resolution", listOf(ResolutionFilter.HD to "HD 720p+",
+                ResolutionFilter.FULL_HD to "1080p+", ResolutionFilter.UHD to "UHD 2160p+"), resolutionFilters) { filter ->
+                resolutionFilters = if (filter in resolutionFilters) resolutionFilters - filter else resolutionFilters + filter
+            }
             QuickFilterRow("Audio", AudioFilter.entries.map { it to when (it) {
                 AudioFilter.ANY -> "Any"; AudioFilter.WITH_AUDIO -> "With audio"; AudioFilter.WITHOUT_AUDIO -> "No audio"
             } }, audioFilter) { audioFilter = it }
             QuickFilterRow("Aspect ratio", AspectFilter.entries.map { it to when (it) {
                 AspectFilter.ANY -> "Any"; AspectFilter.WIDE -> "Wide"; AspectFilter.STANDARD -> "Standard"; AspectFilter.TALL -> "Tall"
             } }, aspectFilter) { aspectFilter = it }
+            Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Duration", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${formatFilterDuration(durationFilterSeconds(durationSliderRange.start))} – ${formatFilterDuration(durationFilterSeconds(durationSliderRange.endInclusive), true)}",
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    if (durationSliderRange.start > 0.0001f || durationSliderRange.endInclusive < 0.9999f) {
+                        TextButton(onClick = { durationSliderRange = 0f..1f }) { Text("Reset") }
+                    }
+                }
+                RangeSlider(value = durationSliderRange, onValueChange = { durationSliderRange = it },
+                    valueRange = 0f..1f, modifier = Modifier.fillMaxWidth())
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("1s", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("60m+", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             if (tags.isNotEmpty()) {
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
                 Text("Tags", style = MaterialTheme.typography.titleSmall)
@@ -2793,7 +2849,11 @@ private fun VideoMetadataLabel(video: VideoEntry, preferences: GalleryPreference
 }
 
 @Composable
-private fun VideoThumbnail(video: VideoEntry, modifier: Modifier = Modifier) {
+private fun VideoThumbnail(
+    video: VideoEntry,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop
+) {
     val context = LocalContext.current
     val key = "${video.uri}:${video.modified}:${video.size}"
     val bitmap by produceState<Bitmap?>(initialValue = ThumbnailCache.get(key), key1 = key) {
@@ -2818,7 +2878,7 @@ private fun VideoThumbnail(video: VideoEntry, modifier: Modifier = Modifier) {
     Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
         if (bitmap != null) {
             Image(bitmap!!.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop)
+                contentScale = contentScale)
         } else {
             Icon(Icons.Default.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(32.dp))
@@ -2903,6 +2963,7 @@ private fun InAppVideoPlayer(
     val originalScreenBrightness = remember { activity?.window?.attributes?.screenBrightness ?: -1f }
     var currentIndex by remember { mutableIntStateOf(startIndex) }
     var videoZoom by remember(currentIndex) { mutableFloatStateOf(1f) }
+    var videoPan by remember(currentIndex) { mutableStateOf(Offset.Zero) }
     var controlsVisible by remember { mutableStateOf(true) }
     var controlsExpanded by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(true) }
@@ -3077,8 +3138,12 @@ private fun InAppVideoPlayer(
 
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(
-            modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = videoZoom; scaleY = videoZoom },
-            factory = { viewContext -> PlayerView(viewContext).apply {
+            modifier = Modifier.fillMaxSize().graphicsLayer {
+                scaleX = videoZoom; scaleY = videoZoom
+                translationX = videoPan.x; translationY = videoPan.y
+            },
+            factory = { viewContext -> (android.view.LayoutInflater.from(viewContext)
+                .inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
                 useController = false
                 resizeMode = if (fillMode) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
                 setPlayer(player)
@@ -3092,8 +3157,80 @@ private fun InAppVideoPlayer(
         if (videoFade.value < 0.999f) Box(Modifier.fillMaxSize()
             .background(Color.Black.copy(alpha = (1f - videoFade.value).coerceIn(0f, 0.9f))))
         Box(Modifier.fillMaxSize()
-            .pointerInput(currentIndex) {
-                detectTransformGestures { _, _, zoomChange, _ -> videoZoom = (videoZoom * zoomChange).coerceIn(1f, 5f) }
+            .pointerInput(currentIndex, preferences, controlsLocked, transitioningVideo) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var hadMultiplePointers = false
+                    var dragStarted = false
+                    var totalMovement = Offset.Zero
+                    var volumeRemainder = 0f
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+                        if (pressedCount > 1) hadMultiplePointers = true
+                        if (hadMultiplePointers && pressedCount > 0) {
+                            val centroid = event.calculateCentroid()
+                            val oldScale = videoZoom
+                            val newScale = (oldScale * event.calculateZoom()).coerceIn(1f, 5f)
+                            val factor = newScale / oldScale
+                            val fromCenter = centroid - Offset(size.width / 2f, size.height / 2f)
+                            videoPan = if (newScale <= 1.001f) Offset.Zero else constrainVideoPan(
+                                videoPan + event.calculatePan() + (fromCenter - videoPan) * (1f - factor),
+                                newScale, size.width.toFloat(), size.height.toFloat())
+                            videoZoom = newScale
+                            event.changes.filter { it.pressed || it.previousPressed }.forEach { it.consume() }
+                        } else {
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (change != null) {
+                                val delta = change.position - change.previousPosition
+                                if (videoZoom > 1.001f) {
+                                    videoPan = constrainVideoPan(videoPan + delta, videoZoom, size.width.toFloat(), size.height.toFloat())
+                                    change.consume()
+                                } else {
+                                    totalMovement += delta
+                                    if (totalMovement.getDistance() > viewConfiguration.touchSlop) dragStarted = true
+                                    if (dragStarted && !controlsLocked && !hadMultiplePointers) {
+                                        if (kotlin.math.abs(totalMovement.x) <= kotlin.math.abs(totalMovement.y)) {
+                                            if (change.position.x < size.width / 2f && preferences.brightnessSwipe) {
+                                                activity?.window?.let { window ->
+                                                    val attributes = window.attributes
+                                                    val brightness = if (attributes.screenBrightness < 0f) 0.5f else attributes.screenBrightness
+                                                    attributes.screenBrightness = (brightness - delta.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                                    window.attributes = attributes
+                                                }
+                                            } else if (change.position.x >= size.width / 2f && preferences.volumeSwipe) {
+                                                volumeRemainder -= delta.y
+                                                if (kotlin.math.abs(volumeRemainder) >= 36f) {
+                                                    val audio = context.getSystemService(AudioManager::class.java)
+                                                    val step = if (volumeRemainder > 0) 1 else -1
+                                                    val target = (audio.getStreamVolume(AudioManager.STREAM_MUSIC) + step)
+                                                        .coerceIn(0, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+                                                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                                                    volumeRemainder = 0f
+                                                }
+                                            }
+                                        }
+                                        change.consume()
+                                    }
+                                }
+                            }
+                        }
+                        if (pressedCount == 0) break
+                    }
+                    val totalHorizontal = totalMovement.x
+                    if (!hadMultiplePointers && dragStarted && !controlsLocked && videoZoom <= 1.001f &&
+                        !transitioningVideo && preferences.horizontalSeek && kotlin.math.abs(totalHorizontal) > size.width * 0.14f) {
+                        val target = if (totalHorizontal < 0f) currentIndex + 1 else currentIndex - 1
+                        if (target in queueState.value.indices) animationScope.launch {
+                            transitioningVideo = true
+                            videoFade.animateTo(0.12f, tween(150))
+                            loadVideo(target)
+                            delay(55)
+                            videoFade.animateTo(1f, tween(300))
+                            transitioningVideo = false
+                        }
+                    }
+                }
             }
             .pointerInput(currentIndex, preferences, controlsLocked, transitioningVideo) {
                 detectTapGestures(onTap = {
@@ -3108,54 +3245,7 @@ private fun InAppVideoPlayer(
                     }
                 })
             }
-            .pointerInput(currentIndex, preferences, controlsLocked, transitioningVideo) {
-                var totalHorizontal = 0f
-                var volumeRemainder = 0f
-                detectDragGestures(
-                    onDragStart = { totalHorizontal = 0f; volumeRemainder = 0f },
-                    onDragEnd = {
-                        if (!controlsLocked && !transitioningVideo && preferences.horizontalSeek && kotlin.math.abs(totalHorizontal) > size.width * 0.14f) {
-                            val target = if (totalHorizontal < 0f) currentIndex + 1 else currentIndex - 1
-                            if (target in queueState.value.indices) {
-                                animationScope.launch {
-                                    transitioningVideo = true
-                                    videoFade.animateTo(0.12f, tween(150))
-                                    loadVideo(target)
-                                    delay(55)
-                                    videoFade.animateTo(1f, tween(300))
-                                    transitioningVideo = false
-                                }
-                            }
-                        }
-                    }
-                ) { change, amount ->
-                    if (!controlsLocked) {
-                        if (kotlin.math.abs(amount.x) > kotlin.math.abs(amount.y)) {
-                            totalHorizontal += amount.x
-                        } else if (kotlin.math.abs(amount.y) > kotlin.math.abs(amount.x)) {
-                            if (change.position.x < size.width / 2f && preferences.brightnessSwipe) {
-                                activity?.window?.let { window ->
-                                    val attributes = window.attributes
-                                    val brightness = if (attributes.screenBrightness < 0f) 0.5f else attributes.screenBrightness
-                                    attributes.screenBrightness = (brightness - amount.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    window.attributes = attributes
-                                }
-                            } else if (change.position.x >= size.width / 2f && preferences.volumeSwipe) {
-                                volumeRemainder -= amount.y
-                                if (kotlin.math.abs(volumeRemainder) >= 36f) {
-                                    val audio = context.getSystemService(AudioManager::class.java)
-                                    val delta = if (volumeRemainder > 0) 1 else -1
-                                    val target = (audio.getStreamVolume(AudioManager.STREAM_MUSIC) + delta)
-                                        .coerceIn(0, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
-                                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
-                                    volumeRemainder = 0f
-                                }
-                            }
-                        }
-                    }
-                    change.consume()
-                }
-            })
+            )
         if (seekFeedback.isNotEmpty()) {
             val feedbackAlpha by animateFloatAsState(1f, animationSpec = tween(120), label = "seekFeedback")
             Surface(Modifier.align(if (seekFeedbackForward) Alignment.CenterEnd else Alignment.CenterStart)
@@ -3481,6 +3571,30 @@ private fun <T> QuickFilterRow(label: String, options: List<Pair<T, String>>, se
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             options.forEach { (value, title) ->
                 FilterChip(selected = selected == value, onClick = { onSelected(value) }, label = { Text(title) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T> MultiFilterRow(
+    label: String,
+    options: List<Pair<T, String>>,
+    selected: Set<T>,
+    onToggle: (T) -> Unit
+) {
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (selected.isEmpty()) "Any" else "${selected.size} selected",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (selected.isNotEmpty()) TextButton(onClick = { selected.forEach(onToggle) }) { Text("Clear") }
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            options.forEach { (value, title) ->
+                FilterChip(selected = value in selected, onClick = { onToggle(value) }, label = { Text(title) })
             }
         }
     }
@@ -4354,10 +4468,15 @@ private fun ShortsFeed(
     val player = remember { ExoPlayer.Builder(context).build() }
     LaunchedEffect(isActive) { if (!isActive) player.pause() }
     val animationScope = rememberCoroutineScope()
-    val shortsVideoFade = remember { Animatable(1f) }
+    val shortsDragOffset = remember { Animatable(0f) }
     var transitioningShort by remember { mutableStateOf(false) }
+    var transitionPreviewIndex by remember { mutableIntStateOf(-1) }
+    var pinnedTransitionPreview by remember { mutableStateOf(false) }
+    var shortsVideoReady by remember { mutableStateOf(false) }
+    var shortsViewportHeight by remember { mutableFloatStateOf(1f) }
     var activeIndex by remember { mutableIntStateOf(0) }
     var shortsZoom by remember(activeIndex) { mutableFloatStateOf(1f) }
+    var shortsPan by remember(activeIndex) { mutableStateOf(Offset.Zero) }
     var controlsVisible by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showExhausted by remember { mutableStateOf(false) }
@@ -4412,6 +4531,12 @@ private fun ShortsFeed(
                 if (playing) latestQueue.value.getOrNull(latestIndex.value)?.let(onMarkWatched)
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY &&
+                    player.currentMediaItem?.localConfiguration?.uri == latestQueue.value.getOrNull(latestIndex.value)?.uri) {
+                    shortsVideoReady = true
+                    pinnedTransitionPreview = false
+                    transitionPreviewIndex = -1
+                }
                 if (playbackState == Player.STATE_ENDED) {
                     player.pause()
                     controlsVisible = true
@@ -4431,6 +4556,7 @@ private fun ShortsFeed(
         if (shortsQueue.isNotEmpty()) {
             activeIndex = activeIndex.coerceIn(0, shortsQueue.lastIndex)
             val video = shortsQueue[activeIndex]
+            shortsVideoReady = false
             player.setMediaItem(MediaItem.fromUri(video.uri))
             player.prepare()
             player.seekTo(playbackPositions[video.uri.toString()] ?: 0L)
@@ -4489,9 +4615,17 @@ private fun ShortsFeed(
 
     Box(modifier.fillMaxSize().background(Color.Black)) {
         if (shortsQueue.isNotEmpty()) {
+        listOf(activeIndex - 1, activeIndex + 1).filter { it in shortsQueue.indices }.forEach { index ->
+            VideoThumbnail(shortsQueue[index], Modifier.size(1.dp).alpha(0f))
+        }
         AndroidView(
-            modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = shortsZoom; scaleY = shortsZoom },
-                factory = { viewContext -> PlayerView(viewContext).apply {
+            modifier = Modifier.fillMaxSize().graphicsLayer {
+                scaleX = shortsZoom; scaleY = shortsZoom
+                translationX = shortsPan.x
+                translationY = shortsPan.y + shortsDragOffset.value
+            },
+                factory = { viewContext -> (android.view.LayoutInflater.from(viewContext)
+                    .inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
                     useController = false
                     resizeMode = if (preferences.scaling == "STRETCH") AspectRatioFrameLayout.RESIZE_MODE_FILL
                         else AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -4504,32 +4638,105 @@ private fun ShortsFeed(
                         else AspectRatioFrameLayout.RESIZE_MODE_FIT
                 }
             )
-            if (shortsVideoFade.value < 0.999f) Box(Modifier.fillMaxSize()
-                .background(Color.Black.copy(alpha = (1f - shortsVideoFade.value).coerceIn(0f, 0.9f))))
-            Box(Modifier.fillMaxSize()
-                .pointerInput(shortsQueue, activeIndex) {
-                    detectTransformGestures { _, _, zoomChange, _ -> shortsZoom = (shortsZoom * zoomChange).coerceIn(1f, 5f) }
+            val dragPreviewIndex = when {
+                pinnedTransitionPreview -> transitionPreviewIndex
+                shortsDragOffset.value < 0f -> activeIndex + 1
+                shortsDragOffset.value > 0f -> activeIndex - 1
+                !shortsVideoReady -> activeIndex
+                else -> -1
+            }.takeIf { it in shortsQueue.indices } ?: -1
+            if (dragPreviewIndex >= 0) {
+                val previewTranslation = if (pinnedTransitionPreview || dragPreviewIndex == activeIndex) 0f
+                    else if (shortsDragOffset.value < 0f) shortsViewportHeight + shortsDragOffset.value
+                    else -shortsViewportHeight + shortsDragOffset.value
+                Box(Modifier.fillMaxSize().graphicsLayer { translationY = previewTranslation }
+                    .background(Color.Black)) {
+                    VideoThumbnail(shortsQueue[dragPreviewIndex], Modifier.fillMaxSize(),
+                        if (preferences.scaling == "STRETCH") ContentScale.FillBounds else ContentScale.Fit)
                 }
+            }
+            Box(Modifier.fillMaxSize()
                 .pointerInput(shortsQueue, activeIndex) { detectTapGestures(onTap = { controlsVisible = !controlsVisible }) }
-                .pointerInput(shortsQueue, activeIndex, transitioningShort) {
-                    var dragTotal = 0f
-                    detectVerticalDragGestures(onDragStart = { dragTotal = 0f }, onDragEnd = {
-                        if (!showVolumeWarning && !transitioningShort && kotlin.math.abs(dragTotal) > 64f) {
-                            val next = if (dragTotal < 0) activeIndex + 1 else activeIndex - 1
-                            if (next in shortsQueue.indices) {
-                                animationScope.launch {
-                                    transitioningShort = true
-                                    shortsVideoFade.animateTo(0.12f, tween(150))
-                                    activeIndex = next
-                                    delay(55)
-                                    shortsVideoFade.animateTo(1f, tween(300))
-                                    transitioningShort = false
+                .pointerInput(shortsQueue, activeIndex, transitioningShort, showVolumeWarning) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var hadMultiplePointers = false
+                        var dragStarted = false
+                        var totalMovement = Offset.Zero
+                        var dragTotal = 0f
+                        shortsViewportHeight = size.height.toFloat()
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount > 1) hadMultiplePointers = true
+                            if (hadMultiplePointers && pressedCount > 0) {
+                                val centroid = event.calculateCentroid()
+                                val oldScale = shortsZoom
+                                val newScale = (oldScale * event.calculateZoom()).coerceIn(1f, 5f)
+                                val factor = newScale / oldScale
+                                val fromCenter = centroid - Offset(size.width / 2f, size.height / 2f)
+                                shortsPan = if (newScale <= 1.001f) Offset.Zero else constrainVideoPan(
+                                    shortsPan + event.calculatePan() + (fromCenter - shortsPan) * (1f - factor),
+                                    newScale, size.width.toFloat(), size.height.toFloat())
+                                shortsZoom = newScale
+                                event.changes.filter { it.pressed || it.previousPressed }.forEach { it.consume() }
+                            } else {
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change != null) {
+                                    val delta = change.position - change.previousPosition
+                                    if (shortsZoom > 1.001f) {
+                                        shortsPan = constrainVideoPan(shortsPan + delta, shortsZoom,
+                                            size.width.toFloat(), size.height.toFloat())
+                                        change.consume()
+                                    } else {
+                                        totalMovement += delta
+                                        if (!dragStarted && totalMovement.getDistance() > viewConfiguration.touchSlop &&
+                                            kotlin.math.abs(totalMovement.y) > kotlin.math.abs(totalMovement.x)) {
+                                            dragStarted = true
+                                            pinnedTransitionPreview = false
+                                        }
+                                        if (dragStarted && !transitioningShort && !showVolumeWarning && !hadMultiplePointers) {
+                                            dragTotal = totalMovement.y
+                                            val next = if (dragTotal < 0f) activeIndex + 1 else activeIndex - 1
+                                            transitionPreviewIndex = next.takeIf { it in shortsQueue.indices } ?: -1
+                                            val offset = if (next in shortsQueue.indices) dragTotal
+                                                else (dragTotal * 0.16f).coerceIn(-size.height * 0.16f, size.height * 0.16f)
+                                            shortsDragOffset.snapTo(offset)
+                                            change.consume()
+                                        }
+                                    }
                                 }
-                            } else if (next >= shortsQueue.size) showExhausted = true
+                            }
+                            if (pressedCount == 0) break
                         }
-                    }) { change, dragAmount ->
-                        dragTotal += dragAmount
-                        change.consume()
+
+                        val threshold = (shortsViewportHeight * 0.18f).coerceAtLeast(72f)
+                        val next = if (dragTotal < 0f) activeIndex + 1 else activeIndex - 1
+                        if (hadMultiplePointers || shortsZoom > 1.001f || showVolumeWarning || transitioningShort ||
+                            !dragStarted || kotlin.math.abs(dragTotal) < threshold || next !in shortsQueue.indices) {
+                            animationScope.launch {
+                                shortsDragOffset.animateTo(0f, tween(200))
+                                if (!hadMultiplePointers && dragStarted && next !in shortsQueue.indices && dragTotal < -threshold) showExhausted = true
+                                if (shortsVideoReady) {
+                                    pinnedTransitionPreview = false
+                                    transitionPreviewIndex = -1
+                                } else {
+                                    pinnedTransitionPreview = true
+                                    transitionPreviewIndex = activeIndex
+                                }
+                            }
+                        } else {
+                            animationScope.launch {
+                                transitioningShort = true
+                                transitionPreviewIndex = next
+                                pinnedTransitionPreview = false
+                                shortsDragOffset.animateTo(if (dragTotal < 0f) -shortsViewportHeight else shortsViewportHeight, tween(210))
+                                activeIndex = next
+                                pinnedTransitionPreview = true
+                                shortsDragOffset.snapTo(0f)
+                                transitioningShort = false
+                            }
+                        }
                     }
                 })
             if (controlsVisible) {
