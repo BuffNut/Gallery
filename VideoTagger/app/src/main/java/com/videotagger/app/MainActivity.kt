@@ -1907,7 +1907,8 @@ private fun LibraryScreen(
             }
         } else if (currentTab == LibraryTab.BROWSER) {
             BrowserScreen(Modifier.weight(1f).fillMaxWidth(), immersive = browserImmersive,
-                onImmersiveChange = { browserImmersive = it })
+                onImmersiveChange = { browserImmersive = it },
+                onClose = { browserImmersive = false; currentTab = LibraryTab.FOLDERS })
         } else if (currentTab == LibraryTab.SHORTS) {
             ShortsFeed(
                 sources = sources, videos = videos, tags = tags,
@@ -3873,7 +3874,7 @@ private class GalleryBrowserTab(val id: Int, url: String) {
 private data class BrowserDownload(val id: Long, val title: String, val status: Int, val progress: Int, val uri: String?, val postUrl: String?)
 
 @Composable
-private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onImmersiveChange: (Boolean) -> Unit) {
+private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onImmersiveChange: (Boolean) -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val preferences = remember { context.getSharedPreferences("gallery_browser", android.content.Context.MODE_PRIVATE) }
@@ -3935,7 +3936,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
             if (addressFocused) IconButton(onClick = { focusManager.clearFocus(); addressFocused = false; webView?.clearFocus() }, modifier = Modifier.size(40.dp)) {
                 Icon(Icons.Default.ArrowBack, "Finish editing address")
             } else {
-                IconButton(onClick = { webView?.stopLoading(); onImmersiveChange(false) }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Close, "Close browser") }
+                IconButton(onClick = { webView?.stopLoading(); onClose() }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Close, "Return to Gallery") }
                 IconButton(onClick = { webView?.goBack() }, enabled = canGoBack, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.ChevronLeft, "Back") }
                 IconButton(onClick = { webView?.goForward() }, enabled = canGoForward, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.ChevronRight, "Forward") }
             }
