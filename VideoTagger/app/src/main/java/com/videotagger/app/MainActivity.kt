@@ -3847,6 +3847,7 @@ private class GalleryBrowserTab(val id: Int, url: String) {
     var title by mutableStateOf("New tab")
     var webView: WebView? = null
 }
+private data class BrowserDownload(val id: Long, val title: String, val status: Int, val progress: Int, val uri: String?)
 
 @Composable
 private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onImmersiveChange: (Boolean) -> Unit) {
@@ -3862,6 +3863,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     var javaScriptEnabled by remember { mutableStateOf(preferences.getBoolean("javascript", true)) }
     var webView by remember { mutableStateOf<WebView?>(null) }
     var detectedVideoCount by remember { mutableIntStateOf(0) }
+    var downloads by remember { mutableStateOf<List<BrowserDownload>>(emptyList()) }
     val tabs = remember { mutableStateListOf(GalleryBrowserTab(0, preferences.getString("last_url", "https://www.google.com") ?: "https://www.google.com")) }
     var activeTabId by remember { mutableIntStateOf(0) }
     var nextTabId by remember { mutableIntStateOf(1) }
@@ -3982,7 +3984,12 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                         requestDownload.addRequestHeader("User-Agent", view.settings.userAgentString)
                         requestDownload.addRequestHeader("Referer", view.url ?: address)
                         runCatching { (context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(requestDownload) }
-                            .onSuccess { Toast.makeText(context, "Download started: $filename", Toast.LENGTH_SHORT).show() }
+                            .onSuccess { id ->
+                                val ids = preferences.getString("download_ids", "").orEmpty().split(',').filter { it.isNotBlank() }.toMutableSet()
+                                ids.add(id.toString()); preferences.edit().putString("download_ids", ids.joinToString(",")).apply()
+                                preferences.edit().putString("download_url_$id", media.toString()).putString("download_referrer_$id", view.url ?: address).apply()
+                                Toast.makeText(context, "Download started: $filename", Toast.LENGTH_SHORT).show()
+                            }
                             .onFailure { Toast.makeText(context, "Could not start download: ${it.message}", Toast.LENGTH_LONG).show() }
                         return true
                     }
@@ -4022,8 +4029,67 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
             webView?.settings?.javaScriptEnabled = it
         } },
         confirmButton = { TextButton(onClick = { showBrowserSettings = false }) { Text("Done") } })
+    LaunchedEffect(showDownloads) {
+        while (showDownloads) {
+            val manager = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as DownloadManager
+            val ids = preferences.getString("download_ids", "").orEmpty().split(',').mapNotNull { it.toLongOrNull() }
+            downloads = ids.mapNotNull { id -> runCatching {
+                manager.query(DownloadManager.Query().setFilterById(id)).use { cursor ->
+                    if (!cursor.moveToFirst()) return@use null
+                    val status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                    val total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                    val soFar = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                    BrowserDownload(id, cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE)), status,
+                        if (total > 0) (soFar * 100 / total).toInt() else 0,
+                        runCatching { manager.getUriForDownloadedFile(id)?.toString() }.getOrNull())
+                }
+            }.getOrNull() }
+            kotlinx.coroutines.delay(1000)
+        }
+    }
     if (showDownloads) AlertDialog(onDismissRequest = { showDownloads = false }, title = { Text("Downloads") },
-        text = { Text("Browser downloads will appear here when downloading is available.") },
+        text = { Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
+            if (downloads.isEmpty()) Text("No browser downloads yet.")
+            downloads.forEach { item ->
+                val dm = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as DownloadManager
+                val status = when (item.status) {
+                    DownloadManager.STATUS_PENDING -> "Waiting"
+                    DownloadManager.STATUS_RUNNING -> "Downloading · ${item.progress}%"
+                    DownloadManager.STATUS_PAUSED -> "Paused"
+                    DownloadManager.STATUS_SUCCESSFUL -> "Completed"
+                    DownloadManager.STATUS_FAILED -> "Failed"
+                    else -> "Queued"
+                }
+                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(status, style = MaterialTheme.typography.labelSmall) }
+                    if (item.status == DownloadManager.STATUS_SUCCESSFUL) IconButton(onClick = {
+                        item.uri?.let { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } }
+                    }) { Icon(Icons.Default.PlayArrow, "Open") }
+                    if (item.status == DownloadManager.STATUS_FAILED) IconButton(onClick = {
+                        runCatching { dm.remove(item.id) }
+                        val retryUri = preferences.getString("download_url_${item.id}", null)?.let(Uri::parse)
+                        if (retryUri != null) {
+                            val retryName = (retryUri.lastPathSegment ?: item.title).replace(Regex("[^A-Za-z0-9._-]"), "_")
+                            val retry = DownloadManager.Request(retryUri).setTitle(retryName)
+                                .setDescription("Gallery browser download retry")
+                                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                .setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "GalleryDownloads/$retryName")
+                            CookieManager.getInstance().getCookie(retryUri.toString())?.let { retry.addRequestHeader("Cookie", it) }
+                            webView?.settings?.userAgentString?.let { retry.addRequestHeader("User-Agent", it) }
+                            preferences.getString("download_referrer_${item.id}", null)?.let { retry.addRequestHeader("Referer", it) }
+                            runCatching { dm.enqueue(retry) }.onSuccess { newId ->
+                                val ids = preferences.getString("download_ids", "").orEmpty().split(',').filter { it.isNotBlank() }.toMutableSet()
+                                ids.add(newId.toString()); preferences.edit().putString("download_ids", ids.joinToString(",")).apply()
+                                preferences.edit().putString("download_url_$newId", retryUri.toString()).apply()
+                            }
+                        }
+                    }) { Icon(Icons.Default.Refresh, "Retry") }
+                    if (item.status == DownloadManager.STATUS_RUNNING || item.status == DownloadManager.STATUS_PENDING || item.status == DownloadManager.STATUS_PAUSED) IconButton(onClick = { dm.remove(item.id) }) {
+                        Icon(Icons.Default.Close, "Cancel")
+                    }
+                }
+            }
+        } },
         confirmButton = { TextButton(onClick = { showDownloads = false }) { Text("Done") } })
 }
 
