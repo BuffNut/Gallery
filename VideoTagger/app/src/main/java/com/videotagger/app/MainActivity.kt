@@ -1612,6 +1612,7 @@ private fun LibraryScreen(
     var tagsSection by remember { mutableStateOf("MANUAL") }
     var showHiddenVideos by remember { mutableStateOf(false) }
     var currentTab by remember { mutableStateOf(LibraryTab.FOLDERS) }
+    var browserImmersive by remember { mutableStateOf(false) }
     var folderContentsOpen by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var showTagFilter by remember { mutableStateOf(false) }
@@ -1882,7 +1883,8 @@ private fun LibraryScreen(
                 }
             }
         } else if (currentTab == LibraryTab.BROWSER) {
-            BrowserScreen(Modifier.weight(1f).fillMaxWidth())
+            BrowserScreen(Modifier.weight(1f).fillMaxWidth(), immersive = browserImmersive,
+                onImmersiveChange = { browserImmersive = it })
         } else if (currentTab == LibraryTab.SHORTS) {
             ShortsFeed(
                 sources = sources, videos = videos, tags = tags,
@@ -2164,7 +2166,7 @@ private fun LibraryScreen(
             }
         }
 
-        if (currentTab != LibraryTab.SHORTS) NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
+        if (currentTab != LibraryTab.SHORTS && !(currentTab == LibraryTab.BROWSER && browserImmersive)) NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
             NavigationBarItem(selected = currentTab == LibraryTab.FOLDERS,
                 onClick = { currentTab = LibraryTab.FOLDERS; folderContentsOpen = false; selectionMode = false; selectedVideoUris = emptySet() },
                 icon = { Icon(Icons.Default.Folder, contentDescription = null) },
@@ -3840,7 +3842,7 @@ private fun PlayerInfoChip(label: String) {
 }
 
 @Composable
-private fun BrowserScreen(modifier: Modifier = Modifier) {
+private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onImmersiveChange: (Boolean) -> Unit) {
     val context = LocalContext.current
     val preferences = remember { context.getSharedPreferences("gallery_browser", android.content.Context.MODE_PRIVATE) }
     var address by remember { mutableStateOf(preferences.getString("last_url", "https://www.google.com") ?: "https://www.google.com") }
@@ -3865,8 +3867,23 @@ private fun BrowserScreen(modifier: Modifier = Modifier) {
         webView?.loadUrl(target)
     }
     BackHandler(enabled = canGoBack) { webView?.goBack() }
+    val activity = context as? ComponentActivity
+    SideEffect {
+        activity?.window?.let { window ->
+            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            if (immersive) {
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                WindowCompat.setDecorFitsSystemWindows(window, true)
+            }
+        }
+    }
+    DisposableEffect(Unit) { onDispose { activity?.window?.let { WindowCompat.setDecorFitsSystemWindows(it, true); WindowInsetsControllerCompat(it, it.decorView).show(WindowInsetsCompat.Type.systemBars()) } } }
     Column(modifier.background(MaterialTheme.colorScheme.background)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (!immersive) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { webView?.goBack() }, enabled = canGoBack) { Icon(Icons.Default.ChevronLeft, "Back") }
             IconButton(onClick = { webView?.goForward() }, enabled = canGoForward) { Icon(Icons.Default.ChevronRight, "Forward") }
             OutlinedTextField(value = addressDraft, onValueChange = { addressDraft = it }, singleLine = true,
@@ -3881,8 +3898,12 @@ private fun BrowserScreen(modifier: Modifier = Modifier) {
                     DropdownMenuItem(text = { Text("Home") }, onClick = { menu = false; navigate("https://www.google.com") })
                     DropdownMenuItem(text = { Text("Downloads") }, onClick = { menu = false; showDownloads = true })
                     DropdownMenuItem(text = { Text("Browser settings") }, onClick = { menu = false; showBrowserSettings = true })
+                    DropdownMenuItem(text = { Text("Enter immersive mode") }, onClick = { menu = false; onImmersiveChange(true) })
                 }
             }
+        }
+        if (immersive) Row(Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.4f)), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = { onImmersiveChange(false) }) { Text("Exit fullscreen", color = Color.White) }
         }
         if (progress in 1..99) LinearProgressIndicator(progress = { progress / 100f }, Modifier.fillMaxWidth())
         if (detectedVideoCount > 0) Text("$detectedVideoCount video element${if (detectedVideoCount == 1) "" else "s"} detected · streams are not verified yet",
