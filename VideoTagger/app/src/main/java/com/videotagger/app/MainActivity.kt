@@ -26,9 +26,11 @@ import android.provider.Settings
 import android.provider.DocumentsContract
 import android.util.LruCache
 import android.view.TextureView
+import android.view.Window
 import java.security.MessageDigest
 import java.io.File
 import java.util.Date
+import java.util.WeakHashMap
 import java.text.DateFormat
 import org.json.JSONArray
 import org.json.JSONObject
@@ -299,6 +301,40 @@ private fun hasExternalAudioOutput(context: android.content.Context): Boolean = 
         )
     }
 }.getOrDefault(false)
+
+private object PlaybackScreenOnRequests {
+    private data class Request(val wasAlreadySet: Boolean, val owners: MutableSet<Any> = mutableSetOf())
+    private val requests = WeakHashMap<Window, Request>()
+
+    fun update(window: Window, owner: Any, active: Boolean) = synchronized(requests) {
+        if (active) {
+            val request = requests.getOrPut(window) {
+                Request(window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0)
+            }
+            request.owners.add(owner)
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            val request = requests[window] ?: return@synchronized
+            request.owners.remove(owner)
+            if (request.owners.isEmpty()) {
+                if (request.wasAlreadySet) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                requests.remove(window)
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeepScreenAwakeDuringPlayback(active: Boolean) {
+    val activity = LocalContext.current as? ComponentActivity
+    val window = activity?.window
+    val owner = remember(window) { Any() }
+    SideEffect { window?.let { PlaybackScreenOnRequests.update(it, owner, active) } }
+    DisposableEffect(window, owner) {
+        onDispose { window?.let { PlaybackScreenOnRequests.update(it, owner, false) } }
+    }
+}
 
 @Composable
 private fun rememberExternalAudioOutputConnected(): Boolean {
@@ -3114,6 +3150,7 @@ private fun InAppVideoPlayer(
     var seekValue by remember { mutableFloatStateOf(0f) }
     var isSeeking by remember { mutableStateOf(false) }
     var controlsLocked by remember { mutableStateOf(false) }
+    KeepScreenAwakeDuringPlayback(isPlaying)
     var playerTextureView by remember { mutableStateOf<TextureView?>(null) }
     var fillMode by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
@@ -5154,6 +5191,7 @@ private fun ShortsFeed(
     var showVolumeWarning by remember { mutableStateOf(false) }
     var volumeWarningShown by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(true) }
+    KeepScreenAwakeDuringPlayback(isPlaying && isActive)
     var shortsPosition by remember { mutableLongStateOf(0L) }
     var shortsProgress by remember { mutableFloatStateOf(0f) }
     var isShortSeeking by remember { mutableStateOf(false) }
