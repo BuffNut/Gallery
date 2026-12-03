@@ -5043,6 +5043,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                     workManager.enqueue(retry)
                                 },
                                 onRemove = {
+                                    if (active) workManager.cancelWorkById(work.id)
                                     val hidden = preferences.getString("hidden_ytdlp_work_ids", "").orEmpty().split(',').filter { it.isNotBlank() }.toMutableSet()
                                     hidden.add(work.id.toString())
                                     preferences.edit().putString("hidden_ytdlp_work_ids", hidden.joinToString(",")).apply()
