@@ -3393,9 +3393,9 @@ private fun createSegmentationCensorPatch(
                     val fit = minOf(width * multiplier / image.width, height * multiplier / image.height)
                     val drawWidth = (image.width * fit).roundToInt().coerceAtLeast(1)
                     val drawHeight = (image.height * fit).roundToInt().coerceAtLeast(1)
-                    Canvas(bitmap).drawBitmap(image, null, android.graphics.Rect(
+                    android.graphics.Canvas(bitmap).drawBitmap(image, null, android.graphics.Rect(
                         (width - drawWidth) / 2, (height - drawHeight) / 2,
-                        (width + drawWidth) / 2, (height + drawHeight) / 2), Paint(Paint.FILTER_BITMAP_FLAG))
+                        (width + drawWidth) / 2, (height + drawHeight) / 2), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
                 }
             }
             else -> Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { it.eraseColor(color) }
