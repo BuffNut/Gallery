@@ -173,6 +173,7 @@ import com.videotagger.app.browser.YtDlpEngine
 import com.videotagger.app.browser.YtDlpExtraction
 import com.videotagger.app.browser.YtDlpFormat
 import com.videotagger.app.protection.SmartProtectionDetector
+import com.videotagger.app.protection.SmartProtectionModelManager
 import com.videotagger.app.diagnostics.AppDiagnostics
 import com.videotagger.app.diagnostics.DiagnosticEvent
 import kotlinx.coroutines.Dispatchers
@@ -965,6 +966,7 @@ class MainActivity : ComponentActivity() {
             .put("smartProtectionNippleConfidence", player.smartProtectionNippleConfidence ?: JSONObject.NULL)
             .put("smartProtectionPenisConfidence", player.smartProtectionPenisConfidence ?: JSONObject.NULL)
             .put("smartProtectionVaginaConfidence", player.smartProtectionVaginaConfidence ?: JSONObject.NULL)
+            .put("protectFace", player.protectFace)
             .put("playerControlVisibility", player.playerControlVisibility)
             .put("showPlayerFileName", player.showPlayerFileName)
             .put("showPlayerSourceFolder", player.showPlayerSourceFolder)
@@ -1055,6 +1057,7 @@ class MainActivity : ComponentActivity() {
             smartProtectionNippleConfidence = json.nullableFloat("smartProtectionNippleConfidence", oldPlayer.smartProtectionNippleConfidence),
             smartProtectionPenisConfidence = json.nullableFloat("smartProtectionPenisConfidence", oldPlayer.smartProtectionPenisConfidence),
             smartProtectionVaginaConfidence = json.nullableFloat("smartProtectionVaginaConfidence", oldPlayer.smartProtectionVaginaConfidence),
+            protectFace = json.bool("protectFace", oldPlayer.protectFace),
             playerControlVisibility = json.string("playerControlVisibility", oldPlayer.playerControlVisibility).take(10000),
             showPlayerFileName = json.bool("showPlayerFileName", oldPlayer.showPlayerFileName),
             showPlayerSourceFolder = json.bool("showPlayerSourceFolder", oldPlayer.showPlayerSourceFolder),
@@ -3118,6 +3121,7 @@ private fun SmartProtectionOverlay(
 ) {
     val context = LocalContext.current
     val detector = remember(context) { SmartProtectionDetector(context) }
+    val modelProgress by SmartProtectionModelManager.progress.collectAsState()
     var customCensorBitmap by remember { mutableStateOf<Bitmap?>(null) }
     val latestCensorStyle = rememberUpdatedState(censorStyle)
     val latestCensorIntensity = rememberUpdatedState(censorIntensity)
@@ -3134,6 +3138,7 @@ private fun SmartProtectionOverlay(
     var error by remember { mutableStateOf<String?>(null) }
     var analyzed by remember { mutableStateOf(false) }
     var inferenceTimeMs by remember { mutableLongStateOf(0L) }
+    var segmentationNotice by remember { mutableStateOf<String?>(null) }
     val lastProtectionErrorLog = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     val lastInferenceLog = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     val lastRenderLog = remember { java.util.concurrent.atomic.AtomicLong(0L) }
@@ -3240,6 +3245,7 @@ private fun SmartProtectionOverlay(
                         reverseCensorBitmap?.takeIf { !it.isRecycled }?.recycle()
                         reverseCensorBitmap = nextReverseBitmap
                         inferenceTimeMs = result.elapsedMs
+                        segmentationNotice = result.segmentationNotice
                         val now = System.currentTimeMillis()
                         val last = lastInferenceLog.get()
                         if (now - last >= 60_000L && lastInferenceLog.compareAndSet(last, now)) {
@@ -3356,6 +3362,9 @@ private fun SmartProtectionOverlay(
             }
             if (showStatus) {
                 val message = when {
+                    modelProgress.installing -> "Installing ${modelProgress.modelName} segmentation · ${modelProgress.percent}% · box protection active"
+                    modelProgress.error != null -> "Segmentation model install failed · box protection active"
+                    segmentationNotice != null -> segmentationNotice!!.take(100)
                     error != null -> "Smart Protection: ${error!!.take(80)}"
                     detections.isNotEmpty() -> "Protected · ${detections.size} region${if (detections.size == 1) "" else "s"} · ${inferenceTimeMs}ms"
                     analyzed -> "Smart Protection active · no regions detected"
@@ -3830,6 +3839,7 @@ private fun InAppVideoPlayer(
                 if (preferences.protectNipple) add("nipple")
                 if (preferences.protectPenis) add("penis")
                 if (preferences.protectVagina) add("vagina")
+                if (preferences.protectFace) add("face")
             },
             censorStyle = preferences.smartProtectionCensorStyle,
             censorIntensity = preferences.smartProtectionCensorIntensity,
@@ -4448,6 +4458,7 @@ private fun GallerySettingsDialog(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val modelProgress by SmartProtectionModelManager.progress.collectAsState()
     var diagnosticEvents by remember { mutableStateOf<List<DiagnosticEvent>>(emptyList()) }
     var diagnosticSeverity by remember { mutableStateOf("ALL") }
     var diagnosticFeatureSearch by remember { mutableStateOf("") }
@@ -4663,7 +4674,8 @@ private fun GallerySettingsDialog(
                             Triple("Make love", "make_love", playerPreferences.protectMakeLove),
                             Triple("Nipple", "nipple", playerPreferences.protectNipple),
                             Triple("Penis", "penis", playerPreferences.protectPenis),
-                            Triple("Vagina", "vagina", playerPreferences.protectVagina)
+                            Triple("Vagina", "vagina", playerPreferences.protectVagina),
+                            Triple("Face", "face", playerPreferences.protectFace)
                         ).forEach { (name, label, checked) ->
                             SettingsSwitchCard(name, "${if (checked) "On" else "Off"} · ${if (checked) "Censor" else "Leave visible"} detections for this category.", Icons.Default.Shield, checked) { enabled ->
                                 onSavePlayerPreferences(when (label) {
@@ -4671,6 +4683,7 @@ private fun GallerySettingsDialog(
                                     "make_love" -> playerPreferences.copy(protectMakeLove = enabled)
                                     "nipple" -> playerPreferences.copy(protectNipple = enabled)
                                     "penis" -> playerPreferences.copy(protectPenis = enabled)
+                                    "face" -> playerPreferences.copy(protectFace = enabled)
                                     else -> playerPreferences.copy(protectVagina = enabled)
                                 })
                             }
@@ -4787,12 +4800,19 @@ private fun GallerySettingsDialog(
                         SettingsSectionTitle("Model coverage")
                         Text("${SmartProtectionDetector.MODEL_NAME} · ${SmartProtectionDetector.MODEL_LICENSE}\n${SmartProtectionDetector.LABELS.joinToString(" · ")}",
                             style = MaterialTheme.typography.bodyMedium)
-                        Text(if (SmartProtectionDetector.segmentationModelAvailable(context))
-                            "A custom segmentation ONNX model is installed. Its live input and output tensor shapes are checked when the detector loads it."
-                            else "No custom five-category segmentation ONNX model is installed. The current model produces rectangular boxes; segmentation masks are not active yet.",
+                        Text("${SmartProtectionModelManager.installedModelCount(context)} of 3 NSFW-API YOLO11s segmentation models installed. Breast anatomy, vagina, and penis models are included in the app and copied to private storage on first use (about 40.5 MB each), with SHA-256 verification. Anus and Make love use the five-class detector; Face uses on-device ML Kit face-outline detection.",
                             Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("This model detects these five categories only. It outputs rectangular boxes, not segmentation masks. A conservative edge pass trims a box only where a strong image boundary is visible; it is not pixel-level segmentation. It does not identify faces or general nudity.",
+                        if (modelProgress.installing) Text("Installing ${modelProgress.modelName} segmentation model · ${modelProgress.percent}%",
+                            Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
+                        modelProgress.error?.let { failure ->
+                            Text("Model installation failed: ${failure.take(120)}. Box detection remains available.",
+                                Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error)
+                            TextButton(onClick = { SmartProtectionModelManager.requestInstall(context,
+                                setOf("nipple", "vagina", "penis"), retry = true) }) { Text("Retry model installation") }
+                        }
+                        Text("Nipple, vagina, and penis use pixel-level instance masks when their models are installed. Anus, Make love, and Face currently use detection boxes.",
                             Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -6432,6 +6452,7 @@ private fun ShortsFeed(
                     if (playerPreferences.protectNipple) add("nipple")
                     if (playerPreferences.protectPenis) add("penis")
                     if (playerPreferences.protectVagina) add("vagina")
+                    if (playerPreferences.protectFace) add("face")
                 },
                 censorStyle = playerPreferences.smartProtectionCensorStyle,
                 censorIntensity = playerPreferences.smartProtectionCensorIntensity,
