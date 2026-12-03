@@ -3025,6 +3025,7 @@ private fun SmartProtectionOverlay(
     texture: TextureView?,
     enabled: Boolean,
     confidence: Float,
+    enabledCategories: Set<String>,
     videoKey: String,
     zoom: Float,
     pan: Offset,
@@ -3038,7 +3039,7 @@ private fun SmartProtectionOverlay(
     var analyzed by remember { mutableStateOf(false) }
     var inferenceTimeMs by remember { mutableLongStateOf(0L) }
     DisposableEffect(detector) { onDispose { detector.close() } }
-    LaunchedEffect(texture, enabled, confidence, videoKey) {
+    LaunchedEffect(texture, enabled, confidence, enabledCategories, videoKey) {
         detections = emptyList()
         error = null
         analyzed = false
@@ -3053,7 +3054,7 @@ private fun SmartProtectionOverlay(
                 val frame = runCatching { surface.getBitmap(frameWidth, frameHeight) }.getOrNull()
                 if (frame != null) {
                     try {
-                        val result = detector.detect(frame, confidence)
+                        val result = detector.detect(frame, confidence, enabledCategories)
                         detections = result.detections
                         inferenceTimeMs = result.elapsedMs
                         error = null
@@ -3352,6 +3353,13 @@ private fun InAppVideoPlayer(
             texture = playerTextureView,
             enabled = preferences.smartProtectionEnabled,
             confidence = preferences.smartProtectionConfidence,
+            enabledCategories = buildSet {
+                if (preferences.protectAnus) add("anus")
+                if (preferences.protectMakeLove) add("make_love")
+                if (preferences.protectNipple) add("nipple")
+                if (preferences.protectPenis) add("penis")
+                if (preferences.protectVagina) add("vagina")
+            },
             videoKey = queueState.value.getOrNull(currentIndex)?.uri?.toString().orEmpty(),
             zoom = videoZoom,
             pan = Offset(videoPan.x + if (videoZoom <= 1.001f) playerDragOffset else 0f, videoPan.y),
@@ -4135,6 +4143,23 @@ private fun GallerySettingsDialog(
                         SettingsSwitchCard("Protect video frames", "Cover sensitive regions detected in the playing video.", Icons.Default.Shield,
                             playerPreferences.smartProtectionEnabled) {
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionEnabled = it))
+                        }
+                        listOf(
+                            Triple("Anus", "anus", playerPreferences.protectAnus),
+                            Triple("Make love", "make_love", playerPreferences.protectMakeLove),
+                            Triple("Nipple", "nipple", playerPreferences.protectNipple),
+                            Triple("Penis", "penis", playerPreferences.protectPenis),
+                            Triple("Vagina", "vagina", playerPreferences.protectVagina)
+                        ).forEach { (name, label, checked) ->
+                            SettingsSwitchCard(name, "Detect and censor this category during playback.", Icons.Default.Shield, checked) { enabled ->
+                                onSavePlayerPreferences(when (label) {
+                                    "anus" -> playerPreferences.copy(protectAnus = enabled)
+                                    "make_love" -> playerPreferences.copy(protectMakeLove = enabled)
+                                    "nipple" -> playerPreferences.copy(protectNipple = enabled)
+                                    "penis" -> playerPreferences.copy(protectPenis = enabled)
+                                    else -> playerPreferences.copy(protectVagina = enabled)
+                                })
+                            }
                         }
                         SettingsSectionTitle("Detection sensitivity · ${"%.2f".format(playerPreferences.smartProtectionConfidence)}")
                         Slider(value = playerPreferences.smartProtectionConfidence, onValueChange = { value ->
@@ -5476,6 +5501,13 @@ private fun ShortsFeed(
                 texture = shortsTextureView,
                 enabled = playerPreferences.smartProtectionEnabled && isActive,
                 confidence = playerPreferences.smartProtectionConfidence,
+                enabledCategories = buildSet {
+                    if (playerPreferences.protectAnus) add("anus")
+                    if (playerPreferences.protectMakeLove) add("make_love")
+                    if (playerPreferences.protectNipple) add("nipple")
+                    if (playerPreferences.protectPenis) add("penis")
+                    if (playerPreferences.protectVagina) add("vagina")
+                },
                 videoKey = shortsQueue.getOrNull(activeIndex)?.uri?.toString().orEmpty(),
                 zoom = shortsZoom,
                 pan = shortsPan,

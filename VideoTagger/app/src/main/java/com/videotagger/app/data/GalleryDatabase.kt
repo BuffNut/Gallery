@@ -55,6 +55,11 @@ data class PlayerPreferencesEntity(
     @ColumnInfo(defaultValue = "''") val playerControlVisibility: String = "",
     @ColumnInfo(defaultValue = "0") val smartProtectionEnabled: Boolean = false,
     @ColumnInfo(defaultValue = "0.45") val smartProtectionConfidence: Float = 0.45f,
+    @ColumnInfo(defaultValue = "1") val protectAnus: Boolean = true,
+    @ColumnInfo(defaultValue = "1") val protectMakeLove: Boolean = true,
+    @ColumnInfo(defaultValue = "1") val protectNipple: Boolean = true,
+    @ColumnInfo(defaultValue = "1") val protectPenis: Boolean = true,
+    @ColumnInfo(defaultValue = "1") val protectVagina: Boolean = true,
     @ColumnInfo(defaultValue = "1") val showPlayerFileName: Boolean = true,
     @ColumnInfo(defaultValue = "0") val showPlayerSourceFolder: Boolean = false,
     @ColumnInfo(defaultValue = "1") val showPlayerTags: Boolean = true,
@@ -356,7 +361,7 @@ interface TagDao {
     entities = [FolderSourceEntity::class, FolderRuleEntity::class, VideoEntity::class, TagEntity::class, VideoTagCrossRef::class,
         PlaybackPositionEntity::class, ShortsWatchedEntity::class, FolderPlaybackSettingsEntity::class,
         PlayerPreferencesEntity::class, ShortsPreferencesEntity::class, ShortsFilterRuleEntity::class, GalleryPreferencesEntity::class],
-    version = 16,
+    version = 17,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -483,6 +488,15 @@ abstract class GalleryDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionConfidence REAL NOT NULL DEFAULT 0.45")
             }
         }
+        private val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN protectAnus INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN protectMakeLove INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN protectNipple INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN protectPenis INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN protectVagina INTEGER NOT NULL DEFAULT 1")
+            }
+        }
 
         @Volatile private var instance: GalleryDatabase? = null
 
@@ -491,7 +505,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                 context.applicationContext,
                 GalleryDatabase::class.java,
                 "gallery-library.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17).build().also { instance = it }
         }
     }
 }

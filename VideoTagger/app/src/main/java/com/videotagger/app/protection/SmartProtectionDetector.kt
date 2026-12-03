@@ -26,7 +26,7 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
     private var loadError: String? = null
     @Volatile private var closed = false
 
-    suspend fun detect(frame: Bitmap, threshold: Float): Result = withContext(Dispatchers.Default) {
+    suspend fun detect(frame: Bitmap, threshold: Float, enabledCategories: Set<String> = LABELS.toSet()): Result = withContext(Dispatchers.Default) {
         check(!closed) { "Protection detector is closed" }
         val started = System.nanoTime()
         val model = synchronized(lock) { session ?: createSession().also { session = it } }
@@ -40,7 +40,7 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
                     "Unexpected detector output shape: ${dims.contentToString()}"
                 }
                 val scores = output.floatBuffer
-                decode(scores, frame.width, frame.height, threshold.coerceIn(0.05f, 0.95f))
+                decode(scores, frame.width, frame.height, threshold.coerceIn(0.05f, 0.95f), enabledCategories)
             }
             Result(frame.width, frame.height, detections, (System.nanoTime() - started) / 1_000_000L)
         } finally {
@@ -96,7 +96,7 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         }
     }
 
-    private fun decode(buffer: FloatBuffer, sourceWidth: Int, sourceHeight: Int, threshold: Float): List<Detection> {
+    private fun decode(buffer: FloatBuffer, sourceWidth: Int, sourceHeight: Int, threshold: Float, enabledCategories: Set<String>): List<Detection> {
         val scale = min(INPUT_SIZE.toFloat() / sourceWidth, INPUT_SIZE.toFloat() / sourceHeight)
         val padX = (INPUT_SIZE - sourceWidth * scale) / 2f
         val padY = (INPUT_SIZE - sourceHeight * scale) / 2f
@@ -109,6 +109,7 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
                 if (score > confidence) { confidence = score; classIndex = classId }
             }
             if (confidence < threshold || classIndex < 0) continue
+            if (LABELS[classIndex] !in enabledCategories) continue
             val centerX = buffer.get(index)
             val centerY = buffer.get(CANDIDATES + index)
             val width = buffer.get(2 * CANDIDATES + index)
