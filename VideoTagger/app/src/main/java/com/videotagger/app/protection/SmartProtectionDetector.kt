@@ -17,18 +17,33 @@ import kotlin.math.min
 
 /** Local YOLO11n detector. Frames and results stay in app memory; no network calls are made. */
 class SmartProtectionDetector(context: Context) : AutoCloseable {
-    data class Detection(val label: String, val confidence: Float, val left: Float, val top: Float, val right: Float, val bottom: Float)
-    data class Result(val width: Int, val height: Int, val detections: List<Detection>, val elapsedMs: Long)
+    data class Detection(
+        val label: String, val confidence: Float, val left: Float, val top: Float, val right: Float, val bottom: Float,
+        val mask: YoloInstanceMask? = null
+    )
+    data class Result(val width: Int, val height: Int, val detections: List<Detection>, val elapsedMs: Long,
+                      val usedSegmentation: Boolean = false)
 
     private val appContext = context.applicationContext
     private val lock = Any()
     private var session: OrtSession? = null
+    private var segmentationRuntime: YoloSegmentationRuntime? = null
+    private var segmentationChecked = false
+    private var segmentationLoadError: String? = null
     private var loadError: String? = null
     @Volatile private var closed = false
 
     suspend fun detect(frame: Bitmap, threshold: Float, enabledCategories: Set<String> = LABELS.toSet()): Result = withContext(Dispatchers.Default) {
         check(!closed) { "Protection detector is closed" }
         val started = System.nanoTime()
+        val segmenter = synchronized(lock) { loadSegmentationRuntimeIfAvailable() }
+        if (segmenter != null) {
+            val instances = segmenter.detect(frame, threshold, enabledCategories)
+            return@withContext Result(frame.width, frame.height, instances.map { instance ->
+                Detection(instance.label, instance.confidence, instance.left, instance.top,
+                    instance.right, instance.bottom, instance.mask)
+            }, (System.nanoTime() - started) / 1_000_000L, usedSegmentation = true)
+        }
         val model = synchronized(lock) { session ?: createSession().also { session = it } }
         val input = preprocess(frame)
         val tensor = OnnxTensor.createTensor(OrtEnvironment.getEnvironment(), FloatBuffer.wrap(input), longArrayOf(1, 3, INPUT_SIZE.toLong(), INPUT_SIZE.toLong()))
@@ -49,6 +64,45 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
     }
 
     fun initializationError(): String? = loadError
+
+    private fun loadSegmentationRuntimeIfAvailable(): YoloSegmentationRuntime? {
+        if (segmentationChecked) {
+            segmentationLoadError?.let { throw IllegalStateException("Could not load the supplied YOLO11-seg model: $it") }
+            return segmentationRuntime
+        }
+        val modelFile = findSegmentationModelFile()
+        if (modelFile == null) {
+            segmentationChecked = true
+            return null
+        }
+        return try {
+            YoloSegmentationRuntime(modelFile, LABELS).also {
+                segmentationRuntime = it
+                segmentationChecked = true
+            }
+        } catch (error: Exception) {
+            segmentationChecked = true
+            loadError = error.message ?: error.javaClass.simpleName
+            segmentationLoadError = loadError
+            throw IllegalStateException("Could not load the supplied YOLO11-seg model: $loadError", error)
+        }
+    }
+
+    private fun findSegmentationModelFile(): File? {
+        val file = File(appContext.filesDir, SEGMENTATION_MODEL_FILE)
+        if (file.isFile && file.length() >= MIN_MODEL_BYTES) return file
+        if (file.exists() && file.length() < MIN_MODEL_BYTES) throw IllegalStateException("The supplied YOLO11-seg model file is incomplete.")
+        val bundled = runCatching { appContext.assets.list("smart_protection").orEmpty().contains(SEGMENTATION_ASSET_NAME) }
+            .getOrDefault(false)
+        if (!bundled) return null
+        val directory = file.parentFile ?: throw IllegalStateException("Invalid Smart Protection model path.")
+        if (!directory.exists() && !directory.mkdirs()) throw IllegalStateException("Could not create the Smart Protection model folder.")
+        appContext.assets.open("smart_protection/$SEGMENTATION_ASSET_NAME").use { input ->
+            file.outputStream().use { output -> input.copyTo(output) }
+        }
+        return file.takeIf { it.isFile && it.length() >= MIN_MODEL_BYTES }
+            ?: throw IllegalStateException("The bundled YOLO11-seg model is missing or incomplete.")
+    }
 
     private fun createSession(): OrtSession {
         val options = OrtSession.SessionOptions().apply { setIntraOpNumThreads(2) }
@@ -140,13 +194,18 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
 
     override fun close() {
         closed = true
-        synchronized(lock) { session?.close(); session = null }
+        synchronized(lock) {
+            session?.close(); session = null
+            segmentationRuntime?.close(); segmentationRuntime = null
+        }
     }
 
     companion object {
         const val MODEL_NAME = "EraX Anti-NSFW YOLO11n v1.1"
         const val MODEL_LICENSE = "Apache-2.0"
         const val SOURCE_URL = "https://huggingface.co/erax-ai/EraX-Anti-NSFW-V1.1"
+        const val SEGMENTATION_ASSET_NAME = "custom-yolo11-seg.onnx"
+        const val SEGMENTATION_MODEL_FILE = "smart_protection/$SEGMENTATION_ASSET_NAME"
         const val INPUT_SIZE = 640
         const val LABEL_COUNT = 5
         private const val CANDIDATES = 8400
@@ -159,5 +218,12 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         private const val IOU_THRESHOLD = 0.45f
         private const val LETTERBOX_COLOR = 0xFF727272.toInt()
         val LABELS = listOf("anus", "make_love", "nipple", "penis", "vagina")
+
+        fun segmentationModelAvailable(context: Context): Boolean {
+            val file = File(context.applicationContext.filesDir, SEGMENTATION_MODEL_FILE)
+            if (file.isFile && file.length() >= MIN_MODEL_BYTES) return true
+            return runCatching { context.applicationContext.assets.list("smart_protection").orEmpty().contains(SEGMENTATION_ASSET_NAME) }
+                .getOrDefault(false)
+        }
     }
 }

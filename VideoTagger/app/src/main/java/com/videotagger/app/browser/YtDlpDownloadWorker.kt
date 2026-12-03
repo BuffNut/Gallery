@@ -20,6 +20,7 @@ import androidx.work.Data
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import com.chaquo.python.Python
+import com.videotagger.app.diagnostics.AppDiagnostics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -32,6 +33,7 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
     private val notificationId = (id.toString().hashCode() and 0x7fffffff).coerceAtLeast(1)
 
     override suspend fun doWork(): Result {
+        AppDiagnostics.initialize(applicationContext)
         val url = inputData.getString(KEY_URL) ?: return failure("Missing page URL.")
         val formatId = inputData.getString(KEY_FORMAT) ?: return failure("Missing format selection.")
         val title = inputData.getString(KEY_TITLE).orEmpty().ifBlank { "Video" }
@@ -47,6 +49,8 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
             val online = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
                 capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             if (!online) {
+                if (runAttemptCount == 0) AppDiagnostics.recordWarning(applicationContext, "Downloads", "Starting background transfer",
+                    "Waiting for a working internet connection", contextDetails = "The worker is retryable; no URL or credentials are recorded.")
                 setProgress(Data.Builder().putString("status_text", "Waiting for a working internet connection")
                     .putInt("progress", 0).putString(KEY_TITLE, title).build())
                 if (runAttemptCount >= MAX_NETWORK_RETRIES) return failure("No working internet connection is available after several retries.")
@@ -68,6 +72,8 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
             if (!result.optBoolean("ok")) {
                 val message = result.optString("error", "yt-dlp could not download this video.")
                 if (isRetryableNetworkError(message) && runAttemptCount < MAX_NETWORK_RETRIES) {
+                    AppDiagnostics.recordWarning(applicationContext, "Downloads", "Downloading selected media",
+                        "A temporary network failure will be retried", details = message)
                     setProgress(Data.Builder().putString("status_text", "Network error; retrying")
                         .putInt("progress", 0).putString(KEY_TITLE, title).build())
                     return Result.retry()
@@ -140,8 +146,11 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
                 .putString("output_kind", inputData.getString(KEY_KIND).orEmpty())
                 .putLong("output_size", sourceSize).build()
             if (cookieFile.isNotBlank()) File(cookieFile).delete()
+            AppDiagnostics.recordInformation(applicationContext, "Downloads", "Saving downloaded media",
+                "Download completed and was added to the media library", "bytes=$sourceSize; kind=${inputData.getString(KEY_KIND).orEmpty()}")
             Result.success(completed)
         } catch (cancelled: CancellationException) {
+            AppDiagnostics.recordInformation(applicationContext, "Downloads", "Download worker", "Transfer cancelled by user or system")
             throw cancelled
         } catch (error: Throwable) {
             Log.e(LOG_TAG, "Download worker failed for work $id", error)
@@ -158,6 +167,8 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
 
     private fun failure(message: String): Result {
         if (message.isNotBlank()) Log.e(LOG_TAG, "Download failed: $message")
+        AppDiagnostics.recordError(applicationContext, "Downloads", "yt-dlp background transfer", "Download failed: $message",
+            contextDetails = "workId=$id; attempt=$runAttemptCount; selected kind=${inputData.getString(KEY_KIND).orEmpty()}; media address and cookies omitted.")
         val result = Data.Builder().putString(KEY_ERROR, message.take(800))
         listOf(KEY_URL, KEY_FORMAT, KEY_TITLE, KEY_USER_AGENT, KEY_COOKIE_FILE, KEY_KIND).forEach { key ->
             inputData.getString(key)?.let { result.putString(key, it) }

@@ -173,6 +173,8 @@ import com.videotagger.app.browser.YtDlpEngine
 import com.videotagger.app.browser.YtDlpExtraction
 import com.videotagger.app.browser.YtDlpFormat
 import com.videotagger.app.protection.SmartProtectionDetector
+import com.videotagger.app.diagnostics.AppDiagnostics
+import com.videotagger.app.diagnostics.DiagnosticEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
@@ -409,9 +411,13 @@ class MainActivity : ComponentActivity() {
             if (!isOurs) return
             lifecycleScope.launch {
                 val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-                val successful = runCatching { manager.query(DownloadManager.Query().setFilterById(id)).use { cursor ->
-                    cursor.moveToFirst() && cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == DownloadManager.STATUS_SUCCESSFUL
-                } }.getOrDefault(false)
+                val outcome = runCatching { manager.query(DownloadManager.Query().setFilterById(id)).use { cursor ->
+                    if (!cursor.moveToFirst()) null else cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) to
+                        cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+                } }.getOrNull()
+                val successful = outcome?.first == DownloadManager.STATUS_SUCCESSFUL
+                if (!successful) AppDiagnostics.recordWarning(this@MainActivity, "Downloads", "Completing direct browser transfer",
+                    "Download did not complete successfully", contextDetails = "download_id=$id; status=${outcome?.first}; system_reason=${outcome?.second}.")
                 if (successful && hasAllFilesAccess) scanVideos()
             }
         }
@@ -463,8 +469,13 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        AppDiagnostics.initialize(this)
         super.onCreate(savedInstanceState)
+        if (AppDiagnostics.consumeCrashNotice(this)) {
+            Toast.makeText(this, "Gallery saved a crash report. Open Settings → Diagnostics & Crash Reports to review it.", Toast.LENGTH_LONG).show()
+        }
         database = GalleryDatabase.get(this)
+        AppDiagnostics.recordInformation(this, "App", "Application startup", "Gallery started successfully")
         val downloadFilter = android.content.IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE).apply {
             addAction(YtDlpDownloadWorker.ACTION_GALLERY_YTDLP_COMPLETE)
         }
@@ -3086,6 +3097,9 @@ private fun SmartProtectionOverlay(
     var customCensorBitmap by remember { mutableStateOf<Bitmap?>(null) }
     val latestCensorStyle = rememberUpdatedState(censorStyle)
     val latestCensorIntensity = rememberUpdatedState(censorIntensity)
+    val latestCensorColor = rememberUpdatedState(censorColor)
+    val latestCustomImageScale = rememberUpdatedState(customImageScale)
+    val latestCustomImagePadding = rememberUpdatedState(customImagePadding)
     val latestReverseMode = rememberUpdatedState(reverseMode)
     var detections by remember { mutableStateOf<List<SmartProtectionDetector.Detection>>(emptyList()) }
     var censorPatches by remember { mutableStateOf<List<SmartCensorPatch>>(emptyList()) }
@@ -3096,6 +3110,9 @@ private fun SmartProtectionOverlay(
     var error by remember { mutableStateOf<String?>(null) }
     var analyzed by remember { mutableStateOf(false) }
     var inferenceTimeMs by remember { mutableLongStateOf(0L) }
+    val lastProtectionErrorLog = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+    val lastInferenceLog = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+    val lastRenderLog = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     LaunchedEffect(customImagePath) {
         customCensorBitmap?.recycle()
         customCensorBitmap = null
@@ -3106,13 +3123,19 @@ private fun SmartProtectionOverlay(
     }
     DisposableEffect(detector) { onDispose {
         detector.close()
-        latestCensorPatches.value.forEach { if (!it.bitmap.isRecycled) it.bitmap.recycle() }
+        latestCensorPatches.value.forEach {
+            if (!it.bitmap.isRecycled) it.bitmap.recycle()
+            it.maskBitmap?.takeIf { bitmap -> !bitmap.isRecycled }?.recycle()
+        }
         latestReverseCensorBitmap.value?.takeIf { !it.isRecycled }?.recycle()
         latestCustomCensorBitmap.value?.takeIf { !it.isRecycled }?.recycle()
     } }
     LaunchedEffect(texture, enabled, confidence, enabledCategories, videoKey) {
         detections = emptyList()
-        censorPatches.forEach { it.bitmap.recycle() }
+        censorPatches.forEach {
+            if (!it.bitmap.isRecycled) it.bitmap.recycle()
+            it.maskBitmap?.takeIf { bitmap -> !bitmap.isRecycled }?.recycle()
+        }
         censorPatches = emptyList()
         reverseCensorBitmap?.takeIf { !it.isRecycled }?.recycle()
         reverseCensorBitmap = null
@@ -3127,7 +3150,16 @@ private fun SmartProtectionOverlay(
                 val ratio = minOf(1f, 960f / max(surface.width, surface.height).toFloat())
                 val frameWidth = (surface.width * ratio).roundToInt().coerceAtLeast(1)
                 val frameHeight = (surface.height * ratio).roundToInt().coerceAtLeast(1)
-                val frame = runCatching { surface.getBitmap(frameWidth, frameHeight) }.getOrNull()
+                val frame = try { surface.getBitmap(frameWidth, frameHeight) } catch (failure: Exception) {
+                    val now = System.currentTimeMillis()
+                    val last = lastProtectionErrorLog.get()
+                    if (now - last >= 60_000L && lastProtectionErrorLog.compareAndSet(last, now)) {
+                        AppDiagnostics.recordError(context, "Smart Protection", "Extracting video frame",
+                            "Could not capture a frame for local analysis", failure,
+                            contextDetails = "model=${SmartProtectionDetector.MODEL_NAME}; frame=${frameWidth}x${frameHeight}")
+                    }
+                    null
+                }
                 if (frame != null) {
                     try {
                         val result = detector.detect(frame, confidence, enabledCategories)
@@ -3149,8 +3181,12 @@ private fun SmartProtectionOverlay(
                         detections = currentDetections
                         val style = latestCensorStyle.value
                         val intensity = latestCensorIntensity.value
-                        val nextPatches = if (style != "BLUR" && style != "PIXELATE") emptyList() else withContext(Dispatchers.Default) {
+                        val nextPatches = if ((style != "BLUR" && style != "PIXELATE") && currentDetections.none { it.mask != null }) emptyList() else withContext(Dispatchers.Default) {
                             currentDetections.mapNotNull { region ->
+                                if (region.mask != null) return@mapNotNull createSegmentationCensorPatch(
+                                    frame, region, style, intensity, latestCensorColor.value, latestCustomCensorBitmap.value,
+                                    latestCustomImageScale.value, latestCustomImagePadding.value)
+                                if (style != "BLUR" && style != "PIXELATE") return@mapNotNull null
                                 val left = (region.left * frame.width).toInt().coerceIn(0, frame.width - 1)
                                 val top = (region.top * frame.height).toInt().coerceIn(0, frame.height - 1)
                                 val right = (region.right * frame.width).toInt().coerceIn(left + 1, frame.width)
@@ -3170,19 +3206,36 @@ private fun SmartProtectionOverlay(
                         }
                         val oldPatches = censorPatches
                         censorPatches = nextPatches
-                        oldPatches.forEach { if (!it.bitmap.isRecycled) it.bitmap.recycle() }
+                        oldPatches.forEach {
+                            if (!it.bitmap.isRecycled) it.bitmap.recycle()
+                            it.maskBitmap?.takeIf { bitmap -> !bitmap.isRecycled }?.recycle()
+                        }
                         val nextReverseBitmap = if (latestReverseMode.value && (style == "BLUR" || style == "PIXELATE"))
                             withContext(Dispatchers.Default) { makeCensorFrame(frame, intensity, style == "BLUR") }
                         else null
                         reverseCensorBitmap?.takeIf { !it.isRecycled }?.recycle()
                         reverseCensorBitmap = nextReverseBitmap
                         inferenceTimeMs = result.elapsedMs
+                        val now = System.currentTimeMillis()
+                        val last = lastInferenceLog.get()
+                        if (now - last >= 60_000L && lastInferenceLog.compareAndSet(last, now)) {
+                            AppDiagnostics.recordInformation(context, "Smart Protection", "YOLO inference timing",
+                                "A local frame inference completed",
+                                "model=${if (result.usedSegmentation) SmartProtectionDetector.SEGMENTATION_ASSET_NAME else SmartProtectionDetector.MODEL_NAME}; segmentation=${result.usedSegmentation}; elapsed_ms=${result.elapsedMs}; frame=${frame.width}x${frame.height}; confidence=$confidence; enabled_categories=${enabledCategories.size}")
+                        }
                         error = null
                         analyzed = true
                     } catch (failure: Exception) {
                         if (failure is kotlinx.coroutines.CancellationException) throw failure
                         error = failure.message ?: "Detector could not analyze this frame"
                         detections = emptyList()
+                        val now = System.currentTimeMillis()
+                        val last = lastProtectionErrorLog.get()
+                        if (now - last >= 60_000L && lastProtectionErrorLog.compareAndSet(last, now)) {
+                            AppDiagnostics.recordError(context, "Smart Protection", "Running detector",
+                                "Local model inference failed", failure,
+                                contextDetails = "model=${SmartProtectionDetector.MODEL_NAME}; confidence=$confidence; enabled_categories=${enabledCategories.joinToString(",")}")
+                        }
                         analyzed = true
                         delay(1200)
                     } finally { frame.recycle() }
@@ -3193,12 +3246,13 @@ private fun SmartProtectionOverlay(
     }
     if (enabled) {
         Box(Modifier.fillMaxSize()) {
-            if (reverseMode || detections.isNotEmpty()) Canvas(Modifier.fillMaxSize().graphicsLayer {
+            if ((reverseMode && enabledCategories.isNotEmpty()) || detections.isNotEmpty()) Canvas(Modifier.fillMaxSize().graphicsLayer {
                 scaleX = zoom; scaleY = zoom
                 translationX = pan.x
                 translationY = pan.y + dragOffset
                 if (reverseMode) compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
             }) {
+                val renderStarted = android.os.SystemClock.elapsedRealtimeNanos()
                 if (reverseMode) {
                     when (censorStyle) {
                         "CUSTOM_IMAGE" -> customCensorBitmap?.takeIf { !it.isRecycled }?.let { bitmap ->
@@ -3219,16 +3273,31 @@ private fun SmartProtectionOverlay(
                         else -> drawRect(Color(censorColor))
                     }
                     detections.forEach { region ->
-                        drawRect(Color.Transparent,
-                            topLeft = Offset(region.left * size.width, region.top * size.height),
-                            size = androidx.compose.ui.geometry.Size((region.right - region.left) * size.width,
-                                (region.bottom - region.top) * size.height),
-                            blendMode = androidx.compose.ui.graphics.BlendMode.Clear)
+                        val patch = censorPatches.firstOrNull { it.matches(region) }
+                        if (patch?.maskBitmap != null && !patch.maskBitmap.isRecycled) {
+                            drawImage(patch.maskBitmap.asImageBitmap(),
+                                dstOffset = IntOffset((region.left * size.width).roundToInt(), (region.top * size.height).roundToInt()),
+                                dstSize = IntSize(((region.right - region.left) * size.width).roundToInt().coerceAtLeast(1),
+                                    ((region.bottom - region.top) * size.height).roundToInt().coerceAtLeast(1)),
+                                blendMode = androidx.compose.ui.graphics.BlendMode.DstOut)
+                        } else if (region.mask == null) {
+                            drawRect(Color.Transparent,
+                                topLeft = Offset(region.left * size.width, region.top * size.height),
+                                size = androidx.compose.ui.geometry.Size((region.right - region.left) * size.width,
+                                    (region.bottom - region.top) * size.height),
+                                blendMode = androidx.compose.ui.graphics.BlendMode.Clear)
+                        }
                     }
                 } else detections.forEach { region ->
                     val bounds = androidx.compose.ui.geometry.Rect(region.left * size.width, region.top * size.height,
                         region.right * size.width, region.bottom * size.height)
-                    if (censorStyle == "CUSTOM_IMAGE" && customCensorBitmap?.isRecycled == false) {
+                    val segmentationPatch = if (region.mask != null) censorPatches.firstOrNull { it.matches(region) } else null
+                    if (segmentationPatch?.bitmap?.isRecycled == false) {
+                        drawImage(segmentationPatch.bitmap.asImageBitmap(),
+                            dstOffset = IntOffset(bounds.left.roundToInt(), bounds.top.roundToInt()),
+                            dstSize = IntSize(bounds.width.roundToInt().coerceAtLeast(1), bounds.height.roundToInt().coerceAtLeast(1)),
+                            filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium)
+                    } else if (censorStyle == "CUSTOM_IMAGE" && customCensorBitmap?.isRecycled == false) {
                         val bitmap = customCensorBitmap!!
                         val padding = 1f + customImagePadding.coerceIn(0, 40) / 50f
                         val scale = customImageScale.coerceIn(50, 200) / 100f
@@ -3252,6 +3321,14 @@ private fun SmartProtectionOverlay(
                     } else drawRect(Color(censorColor), topLeft = Offset(bounds.left, bounds.top),
                         size = androidx.compose.ui.geometry.Size(bounds.width, bounds.height))
                 }
+                val renderMs = (android.os.SystemClock.elapsedRealtimeNanos() - renderStarted) / 1_000_000L
+                val now = System.currentTimeMillis()
+                val last = lastRenderLog.get()
+                if (now - last >= 60_000L && lastRenderLog.compareAndSet(last, now)) {
+                    AppDiagnostics.recordInformation(context, "Smart Protection", "Overlay drawing timing",
+                        "Censor overlay draw commands were recorded",
+                        "compose_draw_command_ms=$renderMs; regions=${detections.size}; reverse_mode=$reverseMode; style=$censorStyle")
+                }
             }
             if (showStatus) {
                 val message = when {
@@ -3269,9 +3346,86 @@ private fun SmartProtectionOverlay(
     }
 }
 
-private data class SmartCensorPatch(val left: Float, val top: Float, val right: Float, val bottom: Float, val bitmap: Bitmap) {
+private data class SmartCensorPatch(
+    val left: Float, val top: Float, val right: Float, val bottom: Float,
+    val bitmap: Bitmap,
+    val maskBitmap: Bitmap? = null
+) {
     fun matches(detection: SmartProtectionDetector.Detection): Boolean =
         left == detection.left && top == detection.top && right == detection.right && bottom == detection.bottom
+}
+
+private fun createSegmentationCensorPatch(
+    frame: Bitmap,
+    detection: SmartProtectionDetector.Detection,
+    style: String,
+    intensity: Int,
+    color: Int,
+    customImage: Bitmap?,
+    customScale: Int,
+    customPadding: Int
+): SmartCensorPatch? {
+    val mask = detection.mask ?: return null
+    val left = (detection.left * frame.width).toInt().coerceIn(0, frame.width - 1)
+    val top = (detection.top * frame.height).toInt().coerceIn(0, frame.height - 1)
+    val right = (detection.right * frame.width).toInt().coerceIn(left + 1, frame.width)
+    val bottom = (detection.bottom * frame.height).toInt().coerceIn(top + 1, frame.height)
+    val width = right - left
+    val height = bottom - top
+    if (mask.alpha.size != mask.width * mask.height || mask.width <= 0 || mask.height <= 0) return null
+    var base: Bitmap? = null
+    try {
+        base = when (style) {
+            "BLUR", "PIXELATE" -> {
+                val source = Bitmap.createBitmap(frame, left, top, width, height)
+                val fraction = (1f - intensity.coerceIn(1, 100) / 100f).coerceIn(0.08f, 0.65f)
+                val reduced = Bitmap.createScaledBitmap(source,
+                    (width * fraction).roundToInt().coerceAtLeast(2), (height * fraction).roundToInt().coerceAtLeast(2), false)
+                if (source !== reduced) source.recycle()
+                val enlarged = Bitmap.createScaledBitmap(reduced, width, height, style == "BLUR")
+                if (enlarged !== reduced) reduced.recycle()
+                enlarged
+            }
+            "CUSTOM_IMAGE" -> {
+                val image = customImage?.takeIf { !it.isRecycled } ?: return null
+                Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bitmap ->
+                    val multiplier = (customScale.coerceIn(50, 200) / 100f) * (1f + customPadding.coerceIn(0, 40) / 50f)
+                    val fit = minOf(width * multiplier / image.width, height * multiplier / image.height)
+                    val drawWidth = (image.width * fit).roundToInt().coerceAtLeast(1)
+                    val drawHeight = (image.height * fit).roundToInt().coerceAtLeast(1)
+                    Canvas(bitmap).drawBitmap(image, null, android.graphics.Rect(
+                        (width - drawWidth) / 2, (height - drawHeight) / 2,
+                        (width + drawWidth) / 2, (height + drawHeight) / 2), Paint(Paint.FILTER_BITMAP_FLAG))
+                }
+            }
+            else -> Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { it.eraseColor(color) }
+        }
+        val sourceBase = base ?: return null
+        val patchPixels = IntArray(width * height)
+        val maskPixels = IntArray(width * height)
+        sourceBase.getPixels(patchPixels, 0, width, 0, 0, width, height)
+        for (y in 0 until height) for (x in 0 until width) {
+            val maskX = ((x + 0.5f) * mask.width / width - 0.5f).coerceIn(0f, (mask.width - 1).toFloat())
+            val maskY = ((y + 0.5f) * mask.height / height - 0.5f).coerceIn(0f, (mask.height - 1).toFloat())
+            val x0 = maskX.toInt(); val x1 = (x0 + 1).coerceAtMost(mask.width - 1); val fx = maskX - x0
+            val y0 = maskY.toInt(); val y1 = (y0 + 1).coerceAtMost(mask.height - 1); val fy = maskY - y0
+            fun sample(mx: Int, my: Int) = mask.alpha[my * mask.width + mx].toInt() and 0xff
+            val topAlpha = sample(x0, y0) * (1f - fx) + sample(x1, y0) * fx
+            val bottomAlpha = sample(x0, y1) * (1f - fx) + sample(x1, y1) * fx
+            val maskAlpha = (topAlpha * (1f - fy) + bottomAlpha * fy).roundToInt().coerceIn(0, 255)
+            val index = y * width + x
+            val original = patchPixels[index]
+            val alpha = ((original ushr 24) * maskAlpha / 255)
+            patchPixels[index] = (alpha shl 24) or (original and 0x00ffffff)
+            maskPixels[index] = (maskAlpha shl 24) or 0x00ffffff
+        }
+        sourceBase.setPixels(patchPixels, 0, width, 0, 0, width, height)
+        val maskBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+            setPixels(maskPixels, 0, width, 0, 0, width, height)
+        }
+        return SmartCensorPatch(detection.left, detection.top, detection.right, detection.bottom, sourceBase, maskBitmap)
+            .also { base = null }
+    } finally { base?.takeIf { !it.isRecycled }?.recycle() }
 }
 
 private fun decodeCustomCensorBitmap(path: String, maxDimension: Int): Bitmap? {
@@ -3327,6 +3481,7 @@ private fun persistCustomCensorImage(context: android.content.Context, uri: Uri)
 
 private fun tightenCensorBounds(frame: Bitmap, detections: List<SmartProtectionDetector.Detection>): List<SmartProtectionDetector.Detection> =
     detections.map { detection ->
+        if (detection.mask != null) return@map detection
         val left = (detection.left * frame.width).toInt().coerceIn(0, frame.width - 1)
         val top = (detection.top * frame.height).toInt().coerceIn(0, frame.height - 1)
         val right = (detection.right * frame.width).toInt().coerceIn(left + 1, frame.width)
@@ -3370,7 +3525,7 @@ private fun smoothCensorDetections(
     val match = previous.asSequence().filter { it.label == detection.label }
         .maxByOrNull { old -> censorBoxIou(old, detection) }
         ?.takeIf { censorBoxIou(it, detection) >= 0.12f }
-    if (match == null) detection else detection.copy(
+    if (match == null || detection.mask != null) detection else detection.copy(
         left = detection.left * 0.72f + match.left * 0.28f,
         top = detection.top * 0.72f + match.top * 0.28f,
         right = detection.right * 0.72f + match.right * 0.28f,
@@ -3469,8 +3624,16 @@ private fun InAppVideoPlayer(
         currentIndex = index
         playerFrameReady = false
         val video = queueState.value[index]
-        player.setMediaItem(MediaItem.fromUri(video.uri))
-        player.prepare()
+        try {
+            player.setMediaItem(MediaItem.fromUri(video.uri))
+            player.prepare()
+        } catch (error: Exception) {
+            AppDiagnostics.recordError(context, "Video Player", "Loading local video", "Playback initialization failed", error,
+                contextDetails = "playback_state=${player.playbackState}; position_ms=${player.currentPosition.coerceAtLeast(0L)}")
+            playbackErrorMessage = "This video could not be opened. See Settings → Diagnostics & Crash Reports for details."
+            controlsVisible = true
+            return
+        }
         player.repeatMode = if (repeatCurrentState.value)
             Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         player.setPlaybackSpeed(playbackSpeed)
@@ -3530,6 +3693,8 @@ private fun InAppVideoPlayer(
             }
             override fun onPlayerError(error: PlaybackException) {
                 val failedVideo = queueState.value.getOrNull(currentIndex)
+                AppDiagnostics.recordError(context, "Video Player", "Decoding or playing media", "Video playback failed", error,
+                    contextDetails = "error_code=${error.errorCodeName}; playback_state=${player.playbackState}; position_ms=${player.currentPosition.coerceAtLeast(0L)}; automatic_skip=${currentIndex < queueState.value.lastIndex}")
                 if (currentIndex < queueState.value.lastIndex) {
                     failedVideo?.let { playbackErrorMessage = "Skipped unavailable video: ${it.name}" }
                     loadVideo(currentIndex + 1)
@@ -4258,6 +4423,18 @@ private fun GallerySettingsDialog(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    var diagnosticEvents by remember { mutableStateOf<List<DiagnosticEvent>>(emptyList()) }
+    var diagnosticSeverity by remember { mutableStateOf("ALL") }
+    var diagnosticFeatureSearch by remember { mutableStateOf("") }
+    var selectedDiagnostic by remember { mutableStateOf<DiagnosticEvent?>(null) }
+    var confirmClearDiagnostics by remember { mutableStateOf(false) }
+    var diagnosticLoggingEnabled by remember { mutableStateOf(AppDiagnostics.isEnabled(context)) }
+    LaunchedEffect(page) {
+        if (page == "diagnostics") {
+            diagnosticEvents = withContext(Dispatchers.IO) { AppDiagnostics.load(context) }
+            diagnosticLoggingEnabled = AppDiagnostics.isEnabled(context)
+        }
+    }
     var customCensorPreview by remember { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(playerPreferences.smartProtectionCustomImagePath) {
         customCensorPreview?.recycle()
@@ -4281,7 +4458,7 @@ private fun GallerySettingsDialog(
     }
     val pageTitles = mapOf("library" to "Library & Folder Appearance", "appearance" to "Appearance", "player" to "Player",
         "protection" to "Smart Protection",
-        "shorts" to "Shorts", "tags" to "Backup", "duplicates" to "Duplicates")
+        "shorts" to "Shorts", "tags" to "Backup", "duplicates" to "Duplicates", "diagnostics" to "Diagnostics & Crash Reports")
     BackHandler(enabled = page != null) { onPageChange(null) }
     AlertDialog(onDismissRequest = onDismiss,
         title = {
@@ -4301,6 +4478,7 @@ private fun GallerySettingsDialog(
                 SettingsCategoryCard("Appearance", "Accent, contrast, and interface density", Icons.Default.Settings) { onPageChange("appearance") }
                 SettingsCategoryCard("Player", "Video details, gestures, and volume warning", Icons.Default.PlayArrow) { onPageChange("player") }
                 SettingsCategoryCard("Smart Protection", "Detect and cover sensitive regions locally", Icons.Default.Shield) { onPageChange("protection") }
+                SettingsCategoryCard("Diagnostics & Crash Reports", "Review local crashes, errors and warnings", Icons.Default.Tune) { onPageChange("diagnostics") }
                 SettingsCategoryCard("Shorts", "Feed duration, orientation, and resolution", Icons.Default.Shuffle) { onPageChange("shorts") }
                 SettingsCategoryCard("Backup", "Export and restore tags, assignments, and settings", Icons.Default.Label) { onPageChange("tags") }
                 SettingsCategoryCard("Duplicates", "Review duplicate and hidden videos", Icons.Default.ContentCopy) { onPageChange("duplicates") }
@@ -4553,6 +4731,11 @@ private fun GallerySettingsDialog(
                         SettingsSectionTitle("Model coverage")
                         Text("${SmartProtectionDetector.MODEL_NAME} · ${SmartProtectionDetector.MODEL_LICENSE}\n${SmartProtectionDetector.LABELS.joinToString(" · ")}",
                             style = MaterialTheme.typography.bodyMedium)
+                        Text(if (SmartProtectionDetector.segmentationModelAvailable(context))
+                            "A custom segmentation ONNX model is installed. Its live input and output tensor shapes are checked when the detector loads it."
+                            else "No custom five-category segmentation ONNX model is installed. The current model produces rectangular boxes; segmentation masks are not active yet.",
+                            Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("This model detects these five categories only. It outputs rectangular boxes, not segmentation masks. A conservative edge pass trims a box only where a strong image boundary is visible; it is not pixel-level segmentation. It does not identify faces or general nudity.",
                             Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -4613,6 +4796,64 @@ private fun GallerySettingsDialog(
                         SettingsSectionTitle("Hidden videos")
                         OutlinedButton(onClick = onManageHiddenVideos, modifier = Modifier.fillMaxWidth()) { Text("Manage hidden videos · $hiddenVideoCount") }
                     }
+                    "diagnostics" -> {
+                        SettingsSectionTitle("On-device reports", "Crash reports and diagnostic events are stored only in this app's private storage. Nothing is uploaded automatically.")
+                        SettingsSwitchCard("Record recoverable diagnostics", "Disabling this keeps uncaught crash capture enabled but stops optional error, warning and information events.",
+                            Icons.Default.Tune, diagnosticLoggingEnabled) {
+                            diagnosticLoggingEnabled = it
+                            AppDiagnostics.setEnabled(context, it)
+                        }
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("ALL" to "All", "CRASH" to "Crashes", "ERROR" to "Errors", "WARNING" to "Warnings", "INFORMATION" to "Info")
+                                .forEach { (value, label) -> FilterChip(selected = diagnosticSeverity == value,
+                                    onClick = { diagnosticSeverity = value }, label = { Text(label) }) }
+                        }
+                        OutlinedTextField(value = diagnosticFeatureSearch, onValueChange = { diagnosticFeatureSearch = it },
+                            modifier = Modifier.fillMaxWidth().padding(top = 5.dp), singleLine = true,
+                            label = { Text("Filter by feature") }, placeholder = { Text("Downloads, Browser, Player…") })
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = {
+                                coroutineScope.launch { diagnosticEvents = withContext(Dispatchers.IO) { AppDiagnostics.load(context) } }
+                            }) { Icon(Icons.Default.Refresh, null); Text("Refresh") }
+                            TextButton(onClick = { confirmClearDiagnostics = true }, enabled = diagnosticEvents.isNotEmpty()) {
+                                Icon(Icons.Default.DeleteOutline, null); Text("Clear all")
+                            }
+                            TextButton(onClick = {
+                                runCatching { context.startActivity(Intent.createChooser(AppDiagnostics.shareIntent(events = diagnosticEvents), "Share diagnostic reports")) }
+                                    .onFailure { Toast.makeText(context, "Could not open sharing options.", Toast.LENGTH_SHORT).show() }
+                            }, enabled = diagnosticEvents.isNotEmpty()) { Text("Export last 20") }
+                        }
+                        val visibleDiagnostics = diagnosticEvents.filter { event ->
+                            (diagnosticSeverity == "ALL" || event.severity == diagnosticSeverity) &&
+                                (diagnosticFeatureSearch.isBlank() || event.feature.contains(diagnosticFeatureSearch.trim(), ignoreCase = true))
+                        }
+                        if (visibleDiagnostics.isEmpty()) Text("No reports match this filter.", Modifier.padding(vertical = 18.dp),
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        visibleDiagnostics.take(100).forEach { event ->
+                            val tint = when (event.severity) {
+                                "CRASH", "ERROR" -> MaterialTheme.colorScheme.error
+                                "WARNING" -> MaterialTheme.colorScheme.tertiary
+                                else -> MaterialTheme.colorScheme.primary
+                            }
+                            Surface(onClick = { selectedDiagnostic = event }, modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)) {
+                                Column(Modifier.padding(horizontal = 11.dp, vertical = 9.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(event.severity, color = tint, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                        Text(" · ${event.feature}", style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Spacer(Modifier.weight(1f))
+                                        Text(java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+                                            .format(java.util.Date(event.timestamp)), style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Text(event.summary, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    if (event.operation.isNotBlank()) Text(event.operation, style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         },
@@ -4620,6 +4861,36 @@ private fun GallerySettingsDialog(
             Text(if (page != null) "Back to Settings" else "Done")
         } }
     )
+    selectedDiagnostic?.let { event ->
+        AlertDialog(onDismissRequest = { selectedDiagnostic = null },
+            title = { Text(event.summary, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = { Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
+                Text(AppDiagnostics.format(event), style = MaterialTheme.typography.bodySmall)
+            } },
+            confirmButton = {
+                Row {
+                    TextButton(onClick = {
+                        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Gallery diagnostic report", AppDiagnostics.format(event)))
+                        Toast.makeText(context, "Report copied.", Toast.LENGTH_SHORT).show()
+                    }) { Text("Copy") }
+                    TextButton(onClick = {
+                        runCatching { context.startActivity(Intent.createChooser(AppDiagnostics.shareIntent(event), "Share diagnostic report")) }
+                            .onFailure { Toast.makeText(context, "Could not open sharing options.", Toast.LENGTH_SHORT).show() }
+                    }) { Text("Share") }
+                    TextButton(onClick = { selectedDiagnostic = null }) { Text("Done") }
+                }
+            })
+    }
+    if (confirmClearDiagnostics) AlertDialog(onDismissRequest = { confirmClearDiagnostics = false },
+        title = { Text("Clear diagnostic reports?") },
+        text = { Text("This permanently deletes saved diagnostic events from this device.") },
+        confirmButton = { TextButton(onClick = {
+            confirmClearDiagnostics = false
+            coroutineScope.launch(Dispatchers.IO) { AppDiagnostics.clear(context) }
+            diagnosticEvents = emptyList()
+        }) { Text("Clear") } },
+        dismissButton = { TextButton(onClick = { confirmClearDiagnostics = false }) { Text("Cancel") } })
 }
 
 @Composable
@@ -4884,6 +5155,8 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         }
         try { workManager.enqueue(request) }
         catch (error: RuntimeException) {
+            AppDiagnostics.recordError(context, "Downloads", "Queueing yt-dlp transfer", "Android rejected the download request", error,
+                contextDetails = "format=${format.formatId.take(80)}; kind=${format.kind}; page URL and cookies omitted.")
             ytDlpError = error.message ?: "Android refused to queue this download."
             Toast.makeText(context, "Could not start download: ${ytDlpError}", Toast.LENGTH_LONG).show()
             return
@@ -4895,6 +5168,8 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         ytDlpExtraction = null
         ytDlpError = null
         ytDlpExtracting = false
+        AppDiagnostics.recordInformation(context, "Downloads", "Queueing yt-dlp transfer", "Download added to the background queue",
+            "format=${format.formatId.take(80)}; kind=${format.kind}; work_id=${request.id}")
         Toast.makeText(context, "yt-dlp download queued", Toast.LENGTH_SHORT).show()
     }
     LaunchedEffect(ytDlpTarget?.id) {
@@ -5105,7 +5380,11 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                     val host = sourceOrigin.host?.lowercase().orEmpty()
                     if (!isMainFrame || host !in setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com",
                             "reddit.com", "www.reddit.com", "old.reddit.com", "new.reddit.com", "m.reddit.com", "sh.reddit.com")) return@addWebMessageListener
-                    val data = runCatching { org.json.JSONObject(message.data ?: "") }.getOrNull() ?: return@addWebMessageListener
+                    val data = try { org.json.JSONObject(message.data ?: "") } catch (error: Exception) {
+                        AppDiagnostics.recordWarning(context, "Browser", "Reading media download request", "Page sent an invalid download message",
+                            error.message.orEmpty(), contextDetails = "host=$host; message body omitted.")
+                        return@addWebMessageListener
+                    }
                     val source = data.optString("source").ifBlank { if (host.contains("reddit")) "reddit" else "x" }
                     val automatic = data.optString("action") == "liked"
                     if (automatic && (!preferences.getBoolean("auto_like_download", false) || source != "x")) return@addWebMessageListener
@@ -5120,7 +5399,11 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                     val current = runCatching { Uri.parse(view.url ?: "") }.getOrNull() ?: return@addWebMessageListener
                     if (!isMainFrame || sourceOrigin.scheme !in setOf("https", "http") || originHost.isBlank() ||
                         current.scheme != sourceOrigin.scheme || current.host?.lowercase() != originHost) return@addWebMessageListener
-                    val data = runCatching { JSONObject(message.data ?: "") }.getOrNull() ?: return@addWebMessageListener
+                    val data = try { JSONObject(message.data ?: "") } catch (error: Exception) {
+                        AppDiagnostics.recordWarning(context, "Browser", "Reading media extraction request", "Page sent an invalid yt-dlp request",
+                            error.message.orEmpty(), contextDetails = "host=$originHost; message body omitted.")
+                        return@addWebMessageListener
+                    }
                     if (data.optString("action") != "extract") return@addWebMessageListener
                     val requested = runCatching { Uri.parse(data.optString("url")) }.getOrNull()
                     val url = requested?.takeIf { it.scheme == sourceOrigin.scheme && it.host?.lowercase() == originHost }?.toString()
@@ -5131,6 +5414,29 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                         view.settings.userAgentString.orEmpty(), exportCookies(pageUrl))
                 }
                 webViewClient = object : WebViewClient() {
+                    override fun onReceivedError(view: WebView, request: android.webkit.WebResourceRequest,
+                                                 failure: android.webkit.WebResourceError) {
+                        if (request.isForMainFrame) AppDiagnostics.recordError(context, "Browser", "Loading webpage",
+                            "WebView could not load the page", details = "error_code=${failure.errorCode}; description=${failure.description}; host=${request.url.host.orEmpty()}")
+                    }
+                    override fun onReceivedHttpError(view: WebView, request: android.webkit.WebResourceRequest,
+                                                     response: android.webkit.WebResourceResponse) {
+                        if (request.isForMainFrame && response.statusCode >= 400) AppDiagnostics.recordWarning(context, "Browser",
+                            "Loading webpage", "The website returned an HTTP error", "status=${response.statusCode}; reason=${response.reasonPhrase.orEmpty()}; host=${request.url.host.orEmpty()}")
+                    }
+                    override fun onReceivedSslError(view: WebView, handler: android.webkit.SslErrorHandler,
+                                                    failure: android.net.http.SslError) {
+                        AppDiagnostics.recordError(context, "Browser", "Checking secure connection", "WebView rejected the page certificate",
+                            details = "primary_error=${failure.primaryError}; host=${runCatching { Uri.parse(failure.url).host }.getOrNull().orEmpty()}")
+                        handler.cancel()
+                    }
+                    override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                        AppDiagnostics.recordError(context, "Browser", "Rendering webpage", "WebView renderer process exited",
+                            details = "did_crash=${detail.didCrash()}; priority_at_exit=${detail.rendererPriorityAtExit()}")
+                        if (activeTab.webView === view) { activeTab.webView = null; webView = null }
+                        view.destroy()
+                        return true
+                    }
                     override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
                         val action = request.url
                         if (action.scheme != "galleryapp") return false
@@ -5171,7 +5477,11 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                     .putString("download_post_$id", postUrl).putString("download_site_$id", site).apply()
                                 Toast.makeText(context, "Download started: $filename", Toast.LENGTH_SHORT).show()
                             }
-                            .onFailure { Toast.makeText(context, "Could not start download: ${it.message}", Toast.LENGTH_LONG).show() }
+                            .onFailure {
+                                AppDiagnostics.recordError(context, "Downloads", "Starting direct browser transfer", "Android could not queue the media", it,
+                                    contextDetails = "source_host=$site; response codes are available in the system download record.")
+                                Toast.makeText(context, "Could not start download: ${it.message}", Toast.LENGTH_LONG).show()
+                            }
                         return true
                     }
                     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
@@ -5462,6 +5772,8 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                 onStop = {
                                     runCatching { downloadManager.remove(item.id) }
                                     preferences.edit().putBoolean("download_cancelled_${item.id}", true).apply()
+                                    AppDiagnostics.recordInformation(context, "Downloads", "Direct browser transfer", "Transfer cancelled by user",
+                                        "download_id=${item.id}")
                                 },
                                 onRetry = {
                                     val retryUri = preferences.getString("download_url_${item.id}", null)?.let(Uri::parse)
@@ -5943,6 +6255,10 @@ private fun ShortsFeed(
                     controlsVisible = true
                 }
             }
+            override fun onPlayerError(error: PlaybackException) {
+                AppDiagnostics.recordError(context, "Video Player", "Playing Shorts video", "Shorts playback failed", error,
+                    contextDetails = "error_code=${error.errorCodeName}; playback_state=${player.playbackState}; position_ms=${player.currentPosition.coerceAtLeast(0L)}")
+            }
         }
         player.addListener(listener)
         onDispose {
@@ -5958,8 +6274,16 @@ private fun ShortsFeed(
             activeIndex = activeIndex.coerceIn(0, shortsQueue.lastIndex)
             val video = shortsQueue[activeIndex]
             shortsVideoReady = false
-            player.setMediaItem(MediaItem.fromUri(video.uri))
-            player.prepare()
+            try {
+                player.setMediaItem(MediaItem.fromUri(video.uri))
+                player.prepare()
+            } catch (error: Exception) {
+                AppDiagnostics.recordError(context, "Video Player", "Loading Shorts video", "Shorts playback initialization failed", error,
+                    contextDetails = "playback_state=${player.playbackState}; position_ms=${player.currentPosition.coerceAtLeast(0L)}")
+                controlsVisible = true
+                isPlaying = false
+                return@LaunchedEffect
+            }
             player.seekTo(playbackPositions[video.uri.toString()] ?: 0L)
             val volume = mediaVolumePercent(context)
             val suppressForExternalAudio = playerPreferences.disableWarningWhenHeadphones && externalAudioConnected
