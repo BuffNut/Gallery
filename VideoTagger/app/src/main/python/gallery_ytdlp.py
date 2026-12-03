@@ -11,6 +11,11 @@ def _options(user_agent, cookie_file):
         "no_warnings": True,
         "noplaylist": True,
         "ignoreerrors": False,
+        "socket_timeout": 25,
+        "retries": 3,
+        "fragment_retries": 5,
+        "extractor_retries": 3,
+        "file_access_retries": 2,
         "http_headers": {"User-Agent": user_agent} if user_agent else {},
     }
     if cookie_file and os.path.isfile(cookie_file):
@@ -38,7 +43,7 @@ def inspect_formats(url, user_agent, cookie_file):
             height = item.get("height")
             width = item.get("width")
             resolution = item.get("resolution") or (
-                ("%sp" % height) if height else (("%sx%s" % (width, height)) if width and height else "")
+                ("%sx%s" % (width, height)) if width and height else (("%sp" % height) if height else "")
             )
             formats.append({
                 "format_id": format_id,
@@ -53,7 +58,7 @@ def inspect_formats(url, user_agent, cookie_file):
                 "tbr": item.get("tbr") or 0,
             })
         formats.sort(key=lambda row: (row["has_video"], row["has_audio"], row["height"], row["tbr"]), reverse=True)
-        return json.dumps({"ok": True, "title": info.get("title") or "Video", "formats": formats[:100]})
+        return json.dumps({"ok": True, "title": info.get("title") or "Video", "formats": formats})
     except Exception as error:
         return json.dumps({"ok": False, "error": str(error)[:500]})
 

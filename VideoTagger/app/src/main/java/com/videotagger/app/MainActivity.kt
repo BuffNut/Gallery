@@ -3026,6 +3026,42 @@ private fun formatBytes(bytes: Long): String = when {
     else -> "%.0f KB".format(bytes / 1024.0)
 }
 
+private fun formatResolutionHeight(format: YtDlpFormat): Int? {
+    val quality = format.quality.ifBlank { format.formatNote }
+    Regex("(?i)(?:^|[^0-9])(\\d{2,4})\\s*[x×]\\s*(\\d{2,4})(?:$|[^0-9])")
+        .find(quality)?.groupValues?.getOrNull(2)?.toIntOrNull()?.let { return it }
+    Regex("(?i)(\\d{3,4})\\s*p\\b").find(quality)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+    return null
+}
+
+private fun formatResolutionDimensions(format: YtDlpFormat): Pair<Int, Int>? {
+    val quality = format.quality.ifBlank { format.formatNote }
+    return Regex("(?i)(\\d{2,4})\\s*[x×]\\s*(\\d{2,4})").find(quality)?.let { match ->
+        val width = match.groupValues[1].toIntOrNull() ?: return@let null
+        val height = match.groupValues[2].toIntOrNull() ?: return@let null
+        width to height
+    }
+}
+
+private fun formatResolutionKey(format: YtDlpFormat): String = formatResolutionDimensions(format)?.let { "${it.first}x${it.second}" }
+    ?: formatResolutionHeight(format)?.let { "${it}p" }
+    ?: format.quality.ifBlank { format.formatNote }.ifBlank { "unknown-resolution" }
+
+private fun formatResolutionLabel(format: YtDlpFormat): String = formatResolutionDimensions(format)?.let { "${it.first}×${it.second}" }
+    ?: formatResolutionHeight(format)?.let { "${it}p" }
+    ?: format.quality.ifBlank { format.formatNote }.ifBlank { "Resolution unavailable" }
+
+/** Makes the reverse censor source once per sampled video frame, never per Compose draw. */
+private fun makeCensorFrame(frame: Bitmap, intensity: Int, blur: Boolean): Bitmap {
+    val reduction = (1f - intensity.coerceIn(1, 100) / 100f).coerceIn(0.08f, 0.65f)
+    val width = (frame.width * reduction).roundToInt().coerceAtLeast(2)
+    val height = (frame.height * reduction).roundToInt().coerceAtLeast(2)
+    val reduced = Bitmap.createScaledBitmap(frame, width, height, false)
+    val result = Bitmap.createScaledBitmap(reduced, frame.width, frame.height, blur)
+    if (reduced !== frame && reduced !== result) reduced.recycle()
+    return result
+}
+
 @Composable
 private fun SmartProtectionOverlay(
     texture: TextureView?,
@@ -3035,6 +3071,7 @@ private fun SmartProtectionOverlay(
     censorStyle: String,
     censorIntensity: Int,
     censorColor: Int,
+    reverseMode: Boolean,
     customImagePath: String,
     customImageScale: Int,
     customImagePadding: Int,
@@ -3049,8 +3086,13 @@ private fun SmartProtectionOverlay(
     var customCensorBitmap by remember { mutableStateOf<Bitmap?>(null) }
     val latestCensorStyle = rememberUpdatedState(censorStyle)
     val latestCensorIntensity = rememberUpdatedState(censorIntensity)
+    val latestReverseMode = rememberUpdatedState(reverseMode)
     var detections by remember { mutableStateOf<List<SmartProtectionDetector.Detection>>(emptyList()) }
     var censorPatches by remember { mutableStateOf<List<SmartCensorPatch>>(emptyList()) }
+    var reverseCensorBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    val latestCensorPatches = rememberUpdatedState(censorPatches)
+    val latestReverseCensorBitmap = rememberUpdatedState(reverseCensorBitmap)
+    val latestCustomCensorBitmap = rememberUpdatedState(customCensorBitmap)
     var error by remember { mutableStateOf<String?>(null) }
     var analyzed by remember { mutableStateOf(false) }
     var inferenceTimeMs by remember { mutableLongStateOf(0L) }
@@ -3064,13 +3106,16 @@ private fun SmartProtectionOverlay(
     }
     DisposableEffect(detector) { onDispose {
         detector.close()
-        censorPatches.forEach { if (!it.bitmap.isRecycled) it.bitmap.recycle() }
-        customCensorBitmap?.recycle()
+        latestCensorPatches.value.forEach { if (!it.bitmap.isRecycled) it.bitmap.recycle() }
+        latestReverseCensorBitmap.value?.takeIf { !it.isRecycled }?.recycle()
+        latestCustomCensorBitmap.value?.takeIf { !it.isRecycled }?.recycle()
     } }
     LaunchedEffect(texture, enabled, confidence, enabledCategories, videoKey) {
         detections = emptyList()
         censorPatches.forEach { it.bitmap.recycle() }
         censorPatches = emptyList()
+        reverseCensorBitmap?.takeIf { !it.isRecycled }?.recycle()
+        reverseCensorBitmap = null
         error = null
         analyzed = false
         inferenceTimeMs = 0L
@@ -3126,6 +3171,11 @@ private fun SmartProtectionOverlay(
                         val oldPatches = censorPatches
                         censorPatches = nextPatches
                         oldPatches.forEach { if (!it.bitmap.isRecycled) it.bitmap.recycle() }
+                        val nextReverseBitmap = if (latestReverseMode.value && (style == "BLUR" || style == "PIXELATE"))
+                            withContext(Dispatchers.Default) { makeCensorFrame(frame, intensity, style == "BLUR") }
+                        else null
+                        reverseCensorBitmap?.takeIf { !it.isRecycled }?.recycle()
+                        reverseCensorBitmap = nextReverseBitmap
                         inferenceTimeMs = result.elapsedMs
                         error = null
                         analyzed = true
@@ -3143,16 +3193,42 @@ private fun SmartProtectionOverlay(
     }
     if (enabled) {
         Box(Modifier.fillMaxSize()) {
-            if (detections.isNotEmpty()) Canvas(Modifier.fillMaxSize().graphicsLayer {
+            if (reverseMode || detections.isNotEmpty()) Canvas(Modifier.fillMaxSize().graphicsLayer {
                 scaleX = zoom; scaleY = zoom
                 translationX = pan.x
                 translationY = pan.y + dragOffset
+                if (reverseMode) compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
             }) {
-                detections.forEach { region ->
-                    val bounds = androidx.compose.ui.geometry.Rect(
-                        region.left * size.width, region.top * size.height,
+                if (reverseMode) {
+                    when (censorStyle) {
+                        "CUSTOM_IMAGE" -> customCensorBitmap?.takeIf { !it.isRecycled }?.let { bitmap ->
+                            val scale = maxOf(size.width / bitmap.width, size.height / bitmap.height)
+                            val drawWidth = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
+                            val drawHeight = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
+                            drawImage(bitmap.asImageBitmap(),
+                                dstOffset = IntOffset(((size.width - drawWidth) / 2f).roundToInt(),
+                                    ((size.height - drawHeight) / 2f).roundToInt()),
+                                dstSize = IntSize(drawWidth, drawHeight),
+                                filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium)
+                        } ?: drawRect(Color(censorColor))
+                        "BLUR", "PIXELATE" -> reverseCensorBitmap?.takeIf { !it.isRecycled }?.let { bitmap ->
+                            drawImage(bitmap.asImageBitmap(), dstOffset = IntOffset.Zero,
+                                dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1)),
+                                filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium)
+                        } ?: drawRect(Color(censorColor))
+                        else -> drawRect(Color(censorColor))
+                    }
+                    detections.forEach { region ->
+                        drawRect(Color.Transparent,
+                            topLeft = Offset(region.left * size.width, region.top * size.height),
+                            size = androidx.compose.ui.geometry.Size((region.right - region.left) * size.width,
+                                (region.bottom - region.top) * size.height),
+                            blendMode = androidx.compose.ui.graphics.BlendMode.Clear)
+                    }
+                } else detections.forEach { region ->
+                    val bounds = androidx.compose.ui.geometry.Rect(region.left * size.width, region.top * size.height,
                         region.right * size.width, region.bottom * size.height)
-                    if (censorStyle == "CUSTOM_IMAGE" && customCensorBitmap != null) {
+                    if (censorStyle == "CUSTOM_IMAGE" && customCensorBitmap?.isRecycled == false) {
                         val bitmap = customCensorBitmap!!
                         val padding = 1f + customImagePadding.coerceIn(0, 40) / 50f
                         val scale = customImageScale.coerceIn(50, 200) / 100f
@@ -3161,21 +3237,17 @@ private fun SmartProtectionOverlay(
                         val fit = minOf(boxWidth / bitmap.width, boxHeight / bitmap.height)
                         val drawWidth = (bitmap.width * fit).roundToInt().coerceAtLeast(1)
                         val drawHeight = (bitmap.height * fit).roundToInt().coerceAtLeast(1)
-                        drawImage(bitmap.asImageBitmap(),
-                            dstOffset = IntOffset((bounds.center.x - drawWidth / 2f).roundToInt(),
-                                (bounds.center.y - drawHeight / 2f).roundToInt()),
-                            dstSize = IntSize(drawWidth, drawHeight),
+                        drawImage(bitmap.asImageBitmap(), dstOffset = IntOffset((bounds.center.x - drawWidth / 2f).roundToInt(),
+                            (bounds.center.y - drawHeight / 2f).roundToInt()), dstSize = IntSize(drawWidth, drawHeight),
                             filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium)
                     } else if (censorStyle == "BLUR" || censorStyle == "PIXELATE") {
                         val patch = censorPatches.firstOrNull { it.matches(region) }
-                        if (patch != null) {
-                            if (!patch.bitmap.isRecycled) drawImage(
-                                patch.bitmap.asImageBitmap(),
-                                dstOffset = IntOffset((patch.left * size.width).toInt(), (patch.top * size.height).toInt()),
-                                dstSize = IntSize(((patch.right - patch.left) * size.width).toInt().coerceAtLeast(1),
-                                    ((patch.bottom - patch.top) * size.height).toInt().coerceAtLeast(1)),
-                                filterQuality = androidx.compose.ui.graphics.FilterQuality.None)
-                        } else drawRect(Color(censorColor), topLeft = Offset(bounds.left, bounds.top),
+                        if (patch != null && !patch.bitmap.isRecycled) drawImage(patch.bitmap.asImageBitmap(),
+                            dstOffset = IntOffset((patch.left * size.width).toInt(), (patch.top * size.height).toInt()),
+                            dstSize = IntSize(((patch.right - patch.left) * size.width).toInt().coerceAtLeast(1),
+                                ((patch.bottom - patch.top) * size.height).toInt().coerceAtLeast(1)),
+                            filterQuality = androidx.compose.ui.graphics.FilterQuality.None)
+                        else drawRect(Color(censorColor), topLeft = Offset(bounds.left, bounds.top),
                             size = androidx.compose.ui.geometry.Size(bounds.width, bounds.height))
                     } else drawRect(Color(censorColor), topLeft = Offset(bounds.left, bounds.top),
                         size = androidx.compose.ui.geometry.Size(bounds.width, bounds.height))
@@ -3572,6 +3644,7 @@ private fun InAppVideoPlayer(
             censorStyle = preferences.smartProtectionCensorStyle,
             censorIntensity = preferences.smartProtectionCensorIntensity,
             censorColor = preferences.smartProtectionCensorColor,
+            reverseMode = preferences.smartProtectionReverseMode,
             customImagePath = preferences.smartProtectionCustomImagePath,
             customImageScale = preferences.smartProtectionCustomImageScale,
             customImagePadding = preferences.smartProtectionCustomImagePadding,
@@ -4389,7 +4462,7 @@ private fun GallerySettingsDialog(
                             Triple("Penis", "penis", playerPreferences.protectPenis),
                             Triple("Vagina", "vagina", playerPreferences.protectVagina)
                         ).forEach { (name, label, checked) ->
-                            SettingsSwitchCard(name, "Detect and censor this category during playback.", Icons.Default.Shield, checked) { enabled ->
+                            SettingsSwitchCard(name, "${if (checked) "On" else "Off"} · ${if (checked) "Censor" else "Leave visible"} detections for this category.", Icons.Default.Shield, checked) { enabled ->
                                 onSavePlayerPreferences(when (label) {
                                     "anus" -> playerPreferences.copy(protectAnus = enabled)
                                     "make_love" -> playerPreferences.copy(protectMakeLove = enabled)
@@ -4398,6 +4471,11 @@ private fun GallerySettingsDialog(
                                     else -> playerPreferences.copy(protectVagina = enabled)
                                 })
                             }
+                        }
+                        SettingsSwitchCard("Reverse censor mode",
+                            "Censor the full video frame, then reveal detected regions. Blur and pixelation use the current frame; solid uses the selected mask color.",
+                            Icons.Default.Shield, playerPreferences.smartProtectionReverseMode) {
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionReverseMode = it))
                         }
                         SettingsSectionTitle("Censor appearance", "Choose how detected regions are obscured in the regular player and Shorts.")
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -4411,11 +4489,18 @@ private fun GallerySettingsDialog(
                                     label = { Text(title) })
                             }
                         }
+                        Text("Solid replaces each region with the selected color. Blur softens image detail; Pixelate breaks it into blocks. Custom image places your selected picture over each region.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp, bottom = 5.dp))
                         Text("Blur / pixelation intensity · ${playerPreferences.smartProtectionCensorIntensity}%", style = MaterialTheme.typography.bodyMedium)
+                        Text("Controls blur softness and pixel block size. Higher values produce stronger obscuring.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Slider(value = playerPreferences.smartProtectionCensorIntensity.toFloat(), onValueChange = { value ->
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorIntensity = value.roundToInt().coerceIn(1, 100)))
                         }, valueRange = 1f..100f)
                         Text("Solid mask color", style = MaterialTheme.typography.labelLarge)
+                        Text("Used by Solid and as the fallback while a custom image is unavailable.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                             listOf(0xFF000000.toInt(), 0xFF26334F.toInt(), 0xFF7A2048.toInt(), 0xFFFFFFFF.toInt()).forEach { colorValue ->
                                 Surface(onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorColor = colorValue)) },
@@ -4448,10 +4533,14 @@ private fun GallerySettingsDialog(
                             }, enabled = playerPreferences.smartProtectionCustomImagePath.isNotBlank()) { Text("Reset") }
                         }
                         Text("Image scale · ${playerPreferences.smartProtectionCustomImageScale}%", style = MaterialTheme.typography.bodyMedium)
+                        Text("Resize the picture relative to each detected box.", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Slider(value = playerPreferences.smartProtectionCustomImageScale.toFloat(), onValueChange = { value ->
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageScale = value.roundToInt().coerceIn(50, 200)))
                         }, valueRange = 50f..200f)
                         Text("Padding · ${playerPreferences.smartProtectionCustomImagePadding}%", style = MaterialTheme.typography.bodyMedium)
+                        Text("Expand the image area around a detected box. Keep this low to avoid covering nearby content.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Slider(value = playerPreferences.smartProtectionCustomImagePadding.toFloat(), onValueChange = { value ->
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImagePadding = value.roundToInt().coerceIn(0, 40)))
                         }, valueRange = 0f..40f)
@@ -4671,6 +4760,9 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     var autoWifiOnly by remember { mutableStateOf(preferences.getBoolean("auto_wifi_only", true)) }
     var autoSkipDuplicates by remember { mutableStateOf(preferences.getBoolean("auto_skip_duplicates", true)) }
     var webView by remember { mutableStateOf<WebView?>(null) }
+    var downloadButtonPosition by remember {
+        mutableStateOf(Offset(preferences.getFloat("download_button_x", 0.90f), preferences.getFloat("download_button_y", 0.88f)))
+    }
     var fullscreenVideoView by remember { mutableStateOf<View?>(null) }
     var fullscreenVideoCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     var fullscreenContainer by remember { mutableStateOf<FrameLayout?>(null) }
@@ -4751,25 +4843,54 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     }
     fun enqueueYtDlpDownload(format: YtDlpFormat) {
         val target = ytDlpTarget ?: return
+        val parsed = runCatching { Uri.parse(target.url) }.getOrNull()
+        if (parsed == null || parsed.scheme !in setOf("http", "https") || parsed.host.isNullOrBlank() ||
+            format.formatId.isBlank() || format.formatId.length > 256) {
+            ytDlpError = "The selected video URL or format is invalid. Reopen the video and try again."
+            Toast.makeText(context, ytDlpError, Toast.LENGTH_LONG).show()
+            return
+        }
         val extraction = ytDlpExtraction
-        val input = androidx.work.Data.Builder()
-            .putString(YtDlpDownloadWorker.KEY_URL, target.url)
-            .putString(YtDlpDownloadWorker.KEY_FORMAT, format.formatId)
-            .putString(YtDlpDownloadWorker.KEY_TITLE, extraction?.title ?: target.title)
-            .putString(YtDlpDownloadWorker.KEY_USER_AGENT, target.userAgent)
-            .putString(YtDlpDownloadWorker.KEY_COOKIE_FILE, target.cookieFile)
-            .putString(YtDlpDownloadWorker.KEY_KIND, format.kind)
-            .build()
-        val request = androidx.work.OneTimeWorkRequestBuilder<YtDlpDownloadWorker>()
-            .setInputData(input)
-            .setConstraints(androidx.work.Constraints.Builder()
-                .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build())
-            .addTag(YtDlpDownloadWorker.TAG)
-            .build()
+        val input = try {
+            androidx.work.Data.Builder()
+                .putString(YtDlpDownloadWorker.KEY_URL, target.url)
+                .putString(YtDlpDownloadWorker.KEY_FORMAT, format.formatId)
+                .putString(YtDlpDownloadWorker.KEY_TITLE, extraction?.title?.take(160) ?: target.title.take(160))
+                .putString(YtDlpDownloadWorker.KEY_USER_AGENT, target.userAgent.take(512))
+                .putString(YtDlpDownloadWorker.KEY_COOKIE_FILE, target.cookieFile)
+                .putString(YtDlpDownloadWorker.KEY_KIND, format.kind)
+                .build()
+        } catch (error: IllegalArgumentException) {
+            ytDlpError = error.message ?: "The download request is too large."
+            Toast.makeText(context, "Could not prepare download: ${ytDlpError}", Toast.LENGTH_LONG).show()
+            return
+        }
+        val request = try {
+            androidx.work.OneTimeWorkRequestBuilder<YtDlpDownloadWorker>()
+                .setInputData(input)
+                .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 15, java.util.concurrent.TimeUnit.SECONDS)
+                .addTag(YtDlpDownloadWorker.TAG)
+                .build()
+        } catch (error: IllegalArgumentException) {
+            ytDlpError = error.message ?: "The download request could not be created."
+            Toast.makeText(context, "Could not prepare download: ${ytDlpError}", Toast.LENGTH_LONG).show()
+            return
+        }
+        val workManager = try { androidx.work.WorkManager.getInstance(context.applicationContext) }
+        catch (error: IllegalStateException) {
+            ytDlpError = error.message ?: "The background download service is unavailable."
+            Toast.makeText(context, "Could not start download: ${ytDlpError}", Toast.LENGTH_LONG).show()
+            return
+        }
+        try { workManager.enqueue(request) }
+        catch (error: RuntimeException) {
+            ytDlpError = error.message ?: "Android refused to queue this download."
+            Toast.makeText(context, "Could not start download: ${ytDlpError}", Toast.LENGTH_LONG).show()
+            return
+        }
         listOf(YtDlpDownloadWorker.KEY_URL, YtDlpDownloadWorker.KEY_FORMAT, YtDlpDownloadWorker.KEY_TITLE,
             YtDlpDownloadWorker.KEY_USER_AGENT, YtDlpDownloadWorker.KEY_COOKIE_FILE, YtDlpDownloadWorker.KEY_KIND)
             .forEach { key -> input.getString(key)?.let { preferences.edit().putString("ytdlp_${request.id}_$key", it).apply() } }
-        androidx.work.WorkManager.getInstance(context).enqueue(request)
         ytDlpTarget = null
         ytDlpExtraction = null
         ytDlpError = null
@@ -4965,7 +5086,11 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         if (fullscreenVideoView == null && detectedVideoCount + detectedStreamCount > 0) Text("$detectedVideoCount video element${if (detectedVideoCount == 1) "" else "s"} · $detectedStreamCount media request${if (detectedStreamCount == 1) "" else "s"} · streams are not verified yet",
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+        val density = LocalDensity.current
+        val downloadButtonSizePx = with(density) { 58.dp.roundToPx() }
+        val maxDownloadButtonX = (constraints.maxWidth - downloadButtonSizePx).coerceAtLeast(0)
+        val maxDownloadButtonY = (constraints.maxHeight - downloadButtonSizePx).coerceAtLeast(0)
         key(activeTab.id) { AndroidView(factory = { viewContext ->
             (activeTab.webView ?: WebView(viewContext).apply {
                 settings.javaScriptEnabled = javaScriptEnabled
@@ -5094,7 +5219,30 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         if (!addressFocused && detectedVideoCount + detectedStreamCount > 0) {
             FloatingActionButton(
                 onClick = { inspectCurrentPageForDownload() },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp).size(58.dp),
+                modifier = Modifier.offset {
+                    IntOffset((downloadButtonPosition.x.coerceIn(0f, 1f) * maxDownloadButtonX).roundToInt(),
+                        (downloadButtonPosition.y.coerceIn(0f, 1f) * maxDownloadButtonY).roundToInt())
+                }.pointerInput(maxDownloadButtonX, maxDownloadButtonY) {
+                    detectDragGestures(
+                        onDragStart = { },
+                        onDragEnd = {
+                            preferences.edit().putFloat("download_button_x", downloadButtonPosition.x)
+                                .putFloat("download_button_y", downloadButtonPosition.y).apply()
+                        },
+                        onDragCancel = {
+                            preferences.edit().putFloat("download_button_x", downloadButtonPosition.x)
+                                .putFloat("download_button_y", downloadButtonPosition.y).apply()
+                        },
+                        onDrag = { change, amount ->
+                            change.consume()
+                            val x = (downloadButtonPosition.x * maxDownloadButtonX + amount.x).coerceIn(0f, maxDownloadButtonX.toFloat())
+                            val y = (downloadButtonPosition.y * maxDownloadButtonY + amount.y).coerceIn(0f, maxDownloadButtonY.toFloat())
+                            downloadButtonPosition = Offset(
+                                if (maxDownloadButtonX > 0) x / maxDownloadButtonX else 0f,
+                                if (maxDownloadButtonY > 0) y / maxDownloadButtonY else 0f)
+                        }
+                    )
+                }.size(58.dp),
                 shape = RoundedCornerShape(percent = 50),
                 containerColor = Color(0xFFFFC629),
                 contentColor = Color(0xFF211900)
@@ -5376,7 +5524,11 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                     ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) != true
                             }.getOrDefault(false)
                             val status = when (state) {
-                                androidx.work.WorkInfo.State.ENQUEUED -> if (waitingForNetwork) "Waiting for internet" else "Queued"
+                                androidx.work.WorkInfo.State.ENQUEUED -> when {
+                                    waitingForNetwork -> "Waiting for internet"
+                                    work.runAttemptCount > 0 -> "Retrying · attempt ${work.runAttemptCount}"
+                                    else -> work.progress.getString("status_text") ?: "Starting"
+                                }
                                 androidx.work.WorkInfo.State.BLOCKED -> "Queued"
                                 androidx.work.WorkInfo.State.RUNNING -> work.progress.getString("status_text") ?: "Downloading"
                                 androidx.work.WorkInfo.State.SUCCEEDED -> "Completed"
@@ -5389,8 +5541,9 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                             val details = if (completed) "${formatBytes(work.outputData.getLong("output_size", 0L))} · saved to Gallery"
                                 else if (downloaded > 0L) "${formatBytes(downloaded)}${if (total > 0L) " / ${formatBytes(total)}" else ""}$speedText"
                                 else when {
-                                    waitingForNetwork -> "Connect to the internet to start this download."
-                                    state == androidx.work.WorkInfo.State.ENQUEUED -> "Waiting for the background worker to start."
+                                    waitingForNetwork -> "Connect to the internet. Gallery will retry this download automatically."
+                                    state == androidx.work.WorkInfo.State.ENQUEUED && work.runAttemptCount > 0 -> "Retry scheduled after a network problem."
+                                    state == androidx.work.WorkInfo.State.ENQUEUED -> "Waiting for Android to start the background transfer."
                                     state == androidx.work.WorkInfo.State.RUNNING -> work.progress.getString("status_text") ?: "Preparing download…"
                                     else -> work.progress.getString("status_text") ?: "Download is queued."
                                 }
@@ -5414,15 +5567,23 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                         .putString(YtDlpDownloadWorker.KEY_KIND, work.outputData.getString(YtDlpDownloadWorker.KEY_KIND) ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_KIND}", null))
                                         .build()
                                     val retry = androidx.work.OneTimeWorkRequestBuilder<YtDlpDownloadWorker>().setInputData(retryInput)
-                                        .setConstraints(androidx.work.Constraints.Builder().setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build())
+                                        .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 15, java.util.concurrent.TimeUnit.SECONDS)
                                         .addTag(YtDlpDownloadWorker.TAG).build()
                                     listOf(YtDlpDownloadWorker.KEY_URL, YtDlpDownloadWorker.KEY_FORMAT, YtDlpDownloadWorker.KEY_TITLE,
                                         YtDlpDownloadWorker.KEY_USER_AGENT, YtDlpDownloadWorker.KEY_COOKIE_FILE, YtDlpDownloadWorker.KEY_KIND)
                                         .forEach { key -> retryInput.getString(key)?.let { preferences.edit().putString("ytdlp_${retry.id}_$key", it).apply() } }
-                                    workManager.enqueue(retry)
+                                    runCatching { workManager.enqueue(retry) }.onFailure { error ->
+                                        listOf(YtDlpDownloadWorker.KEY_URL, YtDlpDownloadWorker.KEY_FORMAT, YtDlpDownloadWorker.KEY_TITLE,
+                                            YtDlpDownloadWorker.KEY_USER_AGENT, YtDlpDownloadWorker.KEY_COOKIE_FILE, YtDlpDownloadWorker.KEY_KIND)
+                                            .forEach { key -> preferences.edit().remove("ytdlp_${retry.id}_$key").apply() }
+                                        Toast.makeText(context, "Could not retry download: ${error.message ?: "background service unavailable"}", Toast.LENGTH_LONG).show()
+                                    }
                                 },
                                 onRemove = {
                                     if (active) workManager.cancelWorkById(work.id)
+                                    (work.outputData.getString(YtDlpDownloadWorker.KEY_COOKIE_FILE)
+                                        ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_COOKIE_FILE}", null))
+                                        ?.takeIf { it.isNotBlank() }?.let { File(it).delete() }
                                     val hidden = preferences.getString("hidden_ytdlp_work_ids", "").orEmpty().split(',').filter { it.isNotBlank() }.toMutableSet()
                                     hidden.add(work.id.toString())
                                     preferences.edit().putString("hidden_ytdlp_work_ids", hidden.joinToString(",")).apply()
@@ -5467,26 +5628,50 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                         ytDlpExtraction?.formats.isNullOrEmpty() -> Text("No downloadable audio or video formats were returned.")
                         else -> {
                             Text("Choose a format", style = MaterialTheme.typography.titleSmall)
-                            Text("Some sites provide separate video-only and audio-only tracks. Those downloads remain separate unless the site provides a combined format.",
+                            Text("Available MP4 video sizes are listed first. Tap a size to download that exact format. Other containers and audio formats are below.",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
                             val formats = ytDlpExtraction!!.formats
-                            val preferred = formats.firstOrNull { it.extension.equals("mp4", true) && it.kind == "Video + audio" }
-                                ?: formats.firstOrNull { it.kind == "Video + audio" }
-                                ?: formats.first()
-                            val others = formats.filterNot { it.formatId == preferred.formatId }
-                            (listOf(preferred) + if (showAllYtDlpFormats) others else emptyList()).forEach { format ->
+                            val mp4Formats = formats.filter { it.extension.equals("mp4", true) && it.kind != "Audio only" }
+                            val mp4Options = mp4Formats.groupBy(::formatResolutionKey).values.map { sameSize ->
+                                sameSize.firstOrNull { it.kind == "Video + audio" } ?: sameSize.first()
+                            }.sortedWith(compareByDescending<YtDlpFormat> { formatResolutionHeight(it) ?: -1 }
+                                .thenByDescending { formatResolutionDimensions(it)?.first ?: -1 })
+                            val visibleMp4Ids = mp4Options.mapTo(mutableSetOf()) { it.formatId }
+                            val otherFormats = formats.filterNot { it.formatId in visibleMp4Ids }
+                            if (mp4Options.isEmpty()) Text("No MP4 video format is available for this video.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            mp4Options.forEach { format ->
                                 val sizeLabel = format.fileSize?.let { " · ${formatBytes(it)}" }.orEmpty()
-                                val qualityLabel = format.quality.ifBlank { format.formatNote }.ifBlank { format.kind }
+                                val qualityLabel = formatResolutionLabel(format)
                                 Surface(
                                     onClick = { enqueueYtDlpDownload(format) },
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
                                     shape = MaterialTheme.shapes.medium,
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
                                 ) {
                                     Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
-                                            Text("$qualityLabel · ${format.extension.uppercase()}", style = MaterialTheme.typography.titleSmall)
+                                            Text("${qualityLabel} · MP4", style = MaterialTheme.typography.titleSmall)
+                                            Text("${format.kind}$sizeLabel", style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Icon(Icons.Default.ArrowDownward, contentDescription = "Download ${qualityLabel} MP4",
+                                            tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                            }
+                            if (otherFormats.isNotEmpty()) TextButton(onClick = { showAllYtDlpFormats = !showAllYtDlpFormats }) {
+                                Text(if (showAllYtDlpFormats) "Hide other formats" else "Other formats (${otherFormats.size})")
+                            }
+                            if (showAllYtDlpFormats) otherFormats.forEach { format ->
+                                val sizeLabel = format.fileSize?.let { " · ${formatBytes(it)}" }.orEmpty()
+                                Surface(onClick = { enqueueYtDlpDownload(format) },
+                                    color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.medium,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                                    Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("${formatResolutionLabel(format)} · ${format.extension.uppercase()}", style = MaterialTheme.typography.titleSmall)
                                             Text("${format.kind}$sizeLabel", style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
@@ -5494,9 +5679,6 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                             tint = MaterialTheme.colorScheme.primary)
                                     }
                                 }
-                            }
-                            if (others.isNotEmpty()) TextButton(onClick = { showAllYtDlpFormats = !showAllYtDlpFormats }) {
-                                Text(if (showAllYtDlpFormats) "Show fewer formats" else "Other formats (${others.size})")
                             }
                         }
                     }
@@ -5873,6 +6055,7 @@ private fun ShortsFeed(
                 censorStyle = playerPreferences.smartProtectionCensorStyle,
                 censorIntensity = playerPreferences.smartProtectionCensorIntensity,
                 censorColor = playerPreferences.smartProtectionCensorColor,
+                reverseMode = playerPreferences.smartProtectionReverseMode,
                 customImagePath = playerPreferences.smartProtectionCustomImagePath,
                 customImageScale = playerPreferences.smartProtectionCustomImageScale,
                 customImagePadding = playerPreferences.smartProtectionCustomImagePadding,

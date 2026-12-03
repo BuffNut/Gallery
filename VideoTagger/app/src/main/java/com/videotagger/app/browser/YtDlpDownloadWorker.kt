@@ -7,6 +7,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.ContentValues
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.util.Log
 import android.provider.MediaStore
 import android.os.Build
 import android.os.Environment
@@ -35,12 +38,25 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
         val userAgent = inputData.getString(KEY_USER_AGENT).orEmpty()
         val cookieFile = inputData.getString(KEY_COOKIE_FILE).orEmpty()
         val staging = File(applicationContext.cacheDir, "yt-dlp/$id")
-        staging.mkdirs()
-        createNotificationChannel()
-        setForeground(foregroundInfo(title, "Preparing download", 0, false))
-        setProgress(Data.Builder().putString("status_text", "Extracting").putInt("progress", 0)
-            .putString(KEY_TITLE, title).build())
+        val parsedUrl = runCatching { android.net.Uri.parse(url) }.getOrNull()
+        if (parsedUrl == null || parsedUrl.scheme !in setOf("http", "https") || parsedUrl.host.isNullOrBlank()) return failure("The selected media page has an invalid web address.")
+        if (formatId.length > 256 || formatId.isBlank()) return failure("The selected video format is invalid.")
         return try {
+            val connectivity = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val capabilities = connectivity.getNetworkCapabilities(connectivity.activeNetwork)
+            val online = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            if (!online) {
+                setProgress(Data.Builder().putString("status_text", "Waiting for a working internet connection")
+                    .putInt("progress", 0).putString(KEY_TITLE, title).build())
+                if (runAttemptCount >= MAX_NETWORK_RETRIES) return failure("No working internet connection is available after several retries.")
+                return Result.retry()
+            }
+            if (!staging.exists() && !staging.mkdirs()) return failure("Could not create a temporary download folder.")
+            createNotificationChannel()
+            setForeground(foregroundInfo(title, "Preparing download", 0, true))
+            setProgress(Data.Builder().putString("status_text", "Reading video information")
+                .putInt("progress", 0).putString(KEY_TITLE, title).build())
             val resultText = withContext(Dispatchers.IO) {
                 YtDlpEngine.ensureStarted(applicationContext)
                 val listener = YtDlpProgressReporter(this@YtDlpDownloadWorker, title, notificationId)
@@ -49,7 +65,15 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
                 ).toString()
             }
             val result = JSONObject(resultText)
-            if (!result.optBoolean("ok")) return failure(result.optString("error", "yt-dlp could not download this video."))
+            if (!result.optBoolean("ok")) {
+                val message = result.optString("error", "yt-dlp could not download this video.")
+                if (isRetryableNetworkError(message) && runAttemptCount < MAX_NETWORK_RETRIES) {
+                    setProgress(Data.Builder().putString("status_text", "Network error; retrying")
+                        .putInt("progress", 0).putString(KEY_TITLE, title).build())
+                    return Result.retry()
+                }
+                return failure(message)
+            }
             val source = File(result.getString("path"))
             if (!source.isFile || source.length() <= 0L) return failure("yt-dlp did not produce a readable media file.")
             val sourceSize = source.length()
@@ -118,9 +142,14 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
             if (cookieFile.isNotBlank()) File(cookieFile).delete()
             Result.success(completed)
         } catch (cancelled: CancellationException) {
-            if (cookieFile.isNotBlank()) File(cookieFile).delete()
             throw cancelled
         } catch (error: Throwable) {
+            Log.e(LOG_TAG, "Download worker failed for work $id", error)
+            if (isRetryableNetworkError(error.message.orEmpty()) && runAttemptCount < MAX_NETWORK_RETRIES) {
+                setProgress(Data.Builder().putString("status_text", "Network error; retrying")
+                    .putInt("progress", 0).putString(KEY_TITLE, title).build())
+                return Result.retry()
+            }
             failure(error.message ?: "The download failed.")
         } finally {
             staging.deleteRecursively()
@@ -128,12 +157,15 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
     }
 
     private fun failure(message: String): Result {
+        if (message.isNotBlank()) Log.e(LOG_TAG, "Download failed: $message")
         val result = Data.Builder().putString(KEY_ERROR, message.take(800))
         listOf(KEY_URL, KEY_FORMAT, KEY_TITLE, KEY_USER_AGENT, KEY_COOKIE_FILE, KEY_KIND).forEach { key ->
             inputData.getString(key)?.let { result.putString(key, it) }
         }
         return Result.failure(result.build())
     }
+
+    private fun isRetryableNetworkError(message: String): Boolean = RETRYABLE_NETWORK_ERROR.containsMatchIn(message)
 
     private fun sanitizeFileName(value: String): String = value
         .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
@@ -167,7 +199,12 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
         const val KEY_COOKIE_FILE = "cookie_file"
         const val KEY_KIND = "kind"
         const val KEY_ERROR = "error_message"
+        private const val MAX_NETWORK_RETRIES = 5
+        private val RETRYABLE_NETWORK_ERROR = Regex(
+            """(?i)(timed?\s*out|timeout|connection reset|connection refused|temporarily unavailable|network is unreachable|name or service not known|unable to resolve|temporary failure in name resolution|http error 5\d\d|server returned 5\d\d|429 too many requests)"""
+        )
         private const val CHANNEL_ID = "gallery_video_downloads"
+        private const val LOG_TAG = "GalleryYtDlp"
     }
 }
 

@@ -66,6 +66,7 @@ data class PlayerPreferencesEntity(
     @ColumnInfo(defaultValue = "''") val smartProtectionCustomImagePath: String = "",
     @ColumnInfo(defaultValue = "100") val smartProtectionCustomImageScale: Int = 100,
     @ColumnInfo(defaultValue = "0") val smartProtectionCustomImagePadding: Int = 0,
+    @ColumnInfo(defaultValue = "0") val smartProtectionReverseMode: Boolean = false,
     @ColumnInfo(defaultValue = "1") val showPlayerFileName: Boolean = true,
     @ColumnInfo(defaultValue = "0") val showPlayerSourceFolder: Boolean = false,
     @ColumnInfo(defaultValue = "1") val showPlayerTags: Boolean = true,
@@ -367,7 +368,7 @@ interface TagDao {
     entities = [FolderSourceEntity::class, FolderRuleEntity::class, VideoEntity::class, TagEntity::class, VideoTagCrossRef::class,
         PlaybackPositionEntity::class, ShortsWatchedEntity::class, FolderPlaybackSettingsEntity::class,
         PlayerPreferencesEntity::class, ShortsPreferencesEntity::class, ShortsFilterRuleEntity::class, GalleryPreferencesEntity::class],
-    version = 19,
+    version = 20,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -517,6 +518,11 @@ abstract class GalleryDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionCustomImagePadding INTEGER NOT NULL DEFAULT 0")
             }
         }
+        private val MIGRATION_19_20 = object : Migration(19, 20) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionReverseMode INTEGER NOT NULL DEFAULT 0")
+            }
+        }
 
         @Volatile private var instance: GalleryDatabase? = null
 
@@ -525,7 +531,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                 context.applicationContext,
                 GalleryDatabase::class.java,
                 "gallery-library.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20).build().also { instance = it }
         }
     }
 }
