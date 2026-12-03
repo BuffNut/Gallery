@@ -26,6 +26,8 @@ import android.provider.Settings
 import android.provider.DocumentsContract
 import android.util.LruCache
 import android.view.TextureView
+import android.view.View
+import android.widget.FrameLayout
 import android.view.Window
 import java.security.MessageDigest
 import java.io.File
@@ -121,6 +123,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.asImageBitmap
@@ -3026,6 +3030,9 @@ private fun SmartProtectionOverlay(
     enabled: Boolean,
     confidence: Float,
     enabledCategories: Set<String>,
+    censorStyle: String,
+    censorIntensity: Int,
+    censorColor: Int,
     videoKey: String,
     zoom: Float,
     pan: Offset,
@@ -3035,12 +3042,18 @@ private fun SmartProtectionOverlay(
     val context = LocalContext.current
     val detector = remember(context) { SmartProtectionDetector(context) }
     var detections by remember { mutableStateOf<List<SmartProtectionDetector.Detection>>(emptyList()) }
+    var censorPatches by remember { mutableStateOf<List<SmartCensorPatch>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var analyzed by remember { mutableStateOf(false) }
     var inferenceTimeMs by remember { mutableLongStateOf(0L) }
-    DisposableEffect(detector) { onDispose { detector.close() } }
-    LaunchedEffect(texture, enabled, confidence, enabledCategories, videoKey) {
+    DisposableEffect(detector) { onDispose {
+        detector.close()
+        censorPatches.forEach { if (!it.bitmap.isRecycled) it.bitmap.recycle() }
+    } }
+    LaunchedEffect(texture, enabled, confidence, enabledCategories, videoKey, censorStyle, censorIntensity) {
         detections = emptyList()
+        censorPatches.forEach { it.bitmap.recycle() }
+        censorPatches = emptyList()
         error = null
         analyzed = false
         inferenceTimeMs = 0L
@@ -3056,6 +3069,28 @@ private fun SmartProtectionOverlay(
                     try {
                         val result = detector.detect(frame, confidence, enabledCategories)
                         detections = result.detections
+                        val nextPatches = if (censorStyle == "SOLID") emptyList() else withContext(Dispatchers.Default) {
+                            result.detections.mapNotNull { region ->
+                                val left = (region.left * frame.width).toInt().coerceIn(0, frame.width - 1)
+                                val top = (region.top * frame.height).toInt().coerceIn(0, frame.height - 1)
+                                val right = (region.right * frame.width).toInt().coerceIn(left + 1, frame.width)
+                                val bottom = (region.bottom * frame.height).toInt().coerceIn(top + 1, frame.height)
+                                val width = right - left
+                                val height = bottom - top
+                                val effectScale = (1f - censorIntensity.coerceIn(1, 100) / 100f).coerceIn(0.08f, 0.65f)
+                                val small = Bitmap.createBitmap(frame, left, top, width, height)
+                                val reduced = Bitmap.createScaledBitmap(small,
+                                    (width * effectScale).roundToInt().coerceAtLeast(2),
+                                    (height * effectScale).roundToInt().coerceAtLeast(2), false)
+                                if (small !== frame && small !== reduced) small.recycle()
+                                val processed = Bitmap.createScaledBitmap(reduced, width, height, censorStyle == "BLUR")
+                                if (processed !== reduced) reduced.recycle()
+                                SmartCensorPatch(region.left, region.top, region.right, region.bottom, processed)
+                            }
+                        }
+                        val oldPatches = censorPatches
+                        censorPatches = nextPatches
+                        oldPatches.forEach { if (!it.bitmap.isRecycled) it.bitmap.recycle() }
                         inferenceTimeMs = result.elapsedMs
                         error = null
                         analyzed = true
@@ -3080,12 +3115,21 @@ private fun SmartProtectionOverlay(
             }) {
                 detections.forEach { region ->
                     drawRect(
-                        color = Color.Black,
+                        color = Color(censorColor),
                         topLeft = Offset(region.left * size.width, region.top * size.height),
                         size = androidx.compose.ui.geometry.Size(
                             (region.right - region.left) * size.width,
                             (region.bottom - region.top) * size.height
                         )
+                    )
+                }
+                if (censorStyle != "SOLID") censorPatches.forEach { patch ->
+                    if (!patch.bitmap.isRecycled) drawImage(
+                        image = patch.bitmap.asImageBitmap(),
+                        dstOffset = IntOffset((patch.left * size.width).toInt(), (patch.top * size.height).toInt()),
+                        dstSize = IntSize(((patch.right - patch.left) * size.width).toInt().coerceAtLeast(1),
+                            ((patch.bottom - patch.top) * size.height).toInt().coerceAtLeast(1)),
+                        filterQuality = androidx.compose.ui.graphics.FilterQuality.None
                     )
                 }
             }
@@ -3104,6 +3148,8 @@ private fun SmartProtectionOverlay(
         }
     }
 }
+
+private data class SmartCensorPatch(val left: Float, val top: Float, val right: Float, val bottom: Float, val bitmap: Bitmap)
 
 @Composable
 private fun InAppVideoPlayer(
@@ -3360,6 +3406,9 @@ private fun InAppVideoPlayer(
                 if (preferences.protectPenis) add("penis")
                 if (preferences.protectVagina) add("vagina")
             },
+            censorStyle = preferences.smartProtectionCensorStyle,
+            censorIntensity = preferences.smartProtectionCensorIntensity,
+            censorColor = preferences.smartProtectionCensorColor,
             videoKey = queueState.value.getOrNull(currentIndex)?.uri?.toString().orEmpty(),
             zoom = videoZoom,
             pan = Offset(videoPan.x + if (videoZoom <= 1.001f) playerDragOffset else 0f, videoPan.y),
@@ -4161,6 +4210,28 @@ private fun GallerySettingsDialog(
                                 })
                             }
                         }
+                        SettingsSectionTitle("Censor appearance", "Choose how detected regions are obscured in the regular player and Shorts.")
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("SOLID" to "Solid", "BLUR" to "Blur", "PIXELATE" to "Pixelate").forEach { (style, title) ->
+                                FilterChip(selected = playerPreferences.smartProtectionCensorStyle == style,
+                                    onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorStyle = style)) },
+                                    label = { Text(title) })
+                            }
+                        }
+                        Text("Blur / pixelation intensity · ${playerPreferences.smartProtectionCensorIntensity}%", style = MaterialTheme.typography.bodyMedium)
+                        Slider(value = playerPreferences.smartProtectionCensorIntensity.toFloat(), onValueChange = { value ->
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorIntensity = value.roundToInt().coerceIn(1, 100)))
+                        }, valueRange = 1f..100f)
+                        Text("Solid mask color", style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            listOf(0xFF000000.toInt(), 0xFF26334F.toInt(), 0xFF7A2048.toInt(), 0xFFFFFFFF.toInt()).forEach { colorValue ->
+                                Surface(onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorColor = colorValue)) },
+                                    modifier = Modifier.size(32.dp), shape = RoundedCornerShape(50), color = Color(colorValue),
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        if (playerPreferences.smartProtectionCensorColor == colorValue) 3.dp else 1.dp,
+                                        if (colorValue == 0xFFFFFFFF.toInt()) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))) {}
+                            }
+                        }
                         SettingsSectionTitle("Detection sensitivity · ${"%.2f".format(playerPreferences.smartProtectionConfidence)}")
                         Slider(value = playerPreferences.smartProtectionConfidence, onValueChange = { value ->
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionConfidence = value.coerceIn(0.15f, 0.85f)))
@@ -4377,6 +4448,9 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     var autoWifiOnly by remember { mutableStateOf(preferences.getBoolean("auto_wifi_only", true)) }
     var autoSkipDuplicates by remember { mutableStateOf(preferences.getBoolean("auto_skip_duplicates", true)) }
     var webView by remember { mutableStateOf<WebView?>(null) }
+    var fullscreenVideoView by remember { mutableStateOf<View?>(null) }
+    var fullscreenVideoCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    var fullscreenContainer by remember { mutableStateOf<FrameLayout?>(null) }
     var detectedVideoCount by remember { mutableIntStateOf(0) }
     var detectedStreamCount by remember { mutableIntStateOf(0) }
     var detectedMediaUrl by remember { mutableStateOf("") }
@@ -4388,6 +4462,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     var ytDlpExtraction by remember { mutableStateOf<YtDlpExtraction?>(null) }
     var ytDlpExtracting by remember { mutableStateOf(false) }
     var ytDlpError by remember { mutableStateOf<String?>(null) }
+    var showAllYtDlpFormats by remember { mutableStateOf(false) }
     var ytDlpWorkInfos by remember { mutableStateOf<List<androidx.work.WorkInfo>>(emptyList()) }
     val tabs = remember { mutableStateListOf(GalleryBrowserTab(0, preferences.getString("last_url", "https://www.google.com") ?: "https://www.google.com")) }
     var activeTabId by remember { mutableIntStateOf(0) }
@@ -4433,6 +4508,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         ytDlpExtraction = null
         ytDlpError = null
         ytDlpExtracting = false
+        showAllYtDlpFormats = false
     }
     fun inspectCurrentPageForDownload() {
         val view = webView ?: return
@@ -4562,16 +4638,31 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         }
         return true
     }
-    BackHandler(enabled = canGoBack) { webView?.goBack() }
+    fun leaveVideoFullscreen() {
+        val view = fullscreenVideoView
+        fullscreenVideoView = null
+        fullscreenContainer?.removeAllViews()
+        fullscreenVideoCallback?.onCustomViewHidden()
+        fullscreenVideoCallback = null
+        view?.visibility = View.GONE
+    }
+    BackHandler(enabled = fullscreenVideoView != null) { leaveVideoFullscreen() }
+    BackHandler(enabled = fullscreenVideoView == null && canGoBack) { webView?.goBack() }
     val activity = context as? ComponentActivity
     SideEffect {
         activity?.window?.let { window ->
             val controller = WindowInsetsControllerCompat(window, window.decorView)
-            if (immersive) {
+            if (fullscreenVideoView != null) {
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            } else if (immersive) {
                 WindowCompat.setDecorFitsSystemWindows(window, true)
                 controller.hide(WindowInsetsCompat.Type.statusBars())
+                controller.show(WindowInsetsCompat.Type.navigationBars())
                 controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
                 controller.show(WindowInsetsCompat.Type.statusBars())
                 WindowCompat.setDecorFitsSystemWindows(window, true)
             }
@@ -4579,7 +4670,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     }
     DisposableEffect(Unit) { onDispose { activity?.window?.let { WindowCompat.setDecorFitsSystemWindows(it, true); WindowInsetsControllerCompat(it, it.decorView).show(WindowInsetsCompat.Type.systemBars()) } } }
     Column(modifier.background(MaterialTheme.colorScheme.background)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically,
+        if (fullscreenVideoView == null) Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(0.dp)) {
             if (addressFocused) IconButton(onClick = { focusManager.clearFocus(); addressFocused = false; webView?.clearFocus() }, modifier = Modifier.size(40.dp)) {
                 Icon(Icons.Default.ArrowBack, "Finish editing address")
@@ -4589,7 +4680,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 IconButton(onClick = { webView?.goForward() }, enabled = canGoForward, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.ChevronRight, "Forward") }
             }
             OutlinedTextField(value = addressDraft, onValueChange = { addressDraft = it }, singleLine = true,
-                modifier = Modifier.weight(1f).height(46.dp).animateContentSize().onFocusChanged { addressFocused = it.isFocused }, placeholder = { Text("Search or enter address") },
+                modifier = Modifier.weight(1f).height(54.dp).animateContentSize().onFocusChanged { addressFocused = it.isFocused }, placeholder = { Text("Search or enter address", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 leadingIcon = { Icon(if (address.startsWith("https://")) Icons.Default.Lock else Icons.Default.Public,
                     if (address.startsWith("https://")) "Secure connection" else "Connection", tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(19.dp)) },
                 trailingIcon = { if (addressDraft.isNotEmpty()) IconButton(onClick = { addressDraft = "" }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Clear address", modifier = Modifier.size(18.dp)) } },
@@ -4647,8 +4738,8 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 }
             }
         }
-        if (progress in 1..99) LinearProgressIndicator(progress = { progress / 100f }, Modifier.fillMaxWidth())
-        if (detectedVideoCount + detectedStreamCount > 0) Text("$detectedVideoCount video element${if (detectedVideoCount == 1) "" else "s"} · $detectedStreamCount media request${if (detectedStreamCount == 1) "" else "s"} · streams are not verified yet",
+        if (fullscreenVideoView == null && progress in 1..99) LinearProgressIndicator(progress = { progress / 100f }, Modifier.fillMaxWidth())
+        if (fullscreenVideoView == null && detectedVideoCount + detectedStreamCount > 0) Text("$detectedVideoCount video element${if (detectedVideoCount == 1) "" else "s"} · $detectedStreamCount media request${if (detectedStreamCount == 1) "" else "s"} · streams are not verified yet",
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -4761,6 +4852,15 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 }
                 webChromeClient = object : WebChromeClient() {
                     override fun onProgressChanged(view: WebView, newProgress: Int) { if (activeTabId == activeTab.id) progress = newProgress }
+                    override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                        if (fullscreenVideoView != null) {
+                            callback.onCustomViewHidden()
+                            return
+                        }
+                        fullscreenVideoView = view
+                        fullscreenVideoCallback = callback
+                    }
+                    override fun onHideCustomView() { leaveVideoFullscreen() }
                 }
                 loadUrl(activeTab.url)
             }).also { activeTab.webView = it; webView = it }
@@ -4777,6 +4877,21 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 contentColor = Color(0xFF211900)
             ) { Icon(Icons.Default.Download, contentDescription = "Download detected media", modifier = Modifier.size(26.dp)) }
         }
+        if (fullscreenVideoView != null) AndroidView(
+            factory = { viewContext -> FrameLayout(viewContext).also { fullscreenContainer = it } },
+            modifier = Modifier.fillMaxSize(),
+            update = { container ->
+                fullscreenContainer = container
+                val custom = fullscreenVideoView
+                if (custom != null && custom.parent !== container) {
+                    (custom.parent as? android.view.ViewGroup)?.removeView(custom)
+                    container.removeAllViews()
+                    container.addView(custom, FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                    custom.visibility = View.VISIBLE
+                } else if (custom == null) container.removeAllViews()
+            }
+        )
         }
         if (activeTab.url == "about:blank") Column(Modifier.fillMaxSize().padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -5032,8 +5147,13 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                 speed > 0 -> " · %.0f B/s".format(speed)
                                 else -> ""
                             }
+                            val waitingForNetwork = state == androidx.work.WorkInfo.State.ENQUEUED && runCatching {
+                                val connectivity = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                                connectivity.getNetworkCapabilities(connectivity.activeNetwork)
+                                    ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) != true
+                            }.getOrDefault(false)
                             val status = when (state) {
-                                androidx.work.WorkInfo.State.ENQUEUED -> "Waiting"
+                                androidx.work.WorkInfo.State.ENQUEUED -> if (waitingForNetwork) "Waiting for internet" else "Queued"
                                 androidx.work.WorkInfo.State.BLOCKED -> "Queued"
                                 androidx.work.WorkInfo.State.RUNNING -> work.progress.getString("status_text") ?: "Downloading"
                                 androidx.work.WorkInfo.State.SUCCEEDED -> "Completed"
@@ -5045,7 +5165,12 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                 ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_TITLE}", null)).orEmpty().ifBlank { "Video" }
                             val details = if (completed) "${formatBytes(work.outputData.getLong("output_size", 0L))} · saved to Gallery"
                                 else if (downloaded > 0L) "${formatBytes(downloaded)}${if (total > 0L) " / ${formatBytes(total)}" else ""}$speedText"
-                                else work.progress.getString("status_text") ?: "Ready to download"
+                                else when {
+                                    waitingForNetwork -> "Connect to the internet to start this download."
+                                    state == androidx.work.WorkInfo.State.ENQUEUED -> "Waiting for the background worker to start."
+                                    state == androidx.work.WorkInfo.State.RUNNING -> work.progress.getString("status_text") ?: "Preparing download…"
+                                    else -> work.progress.getString("status_text") ?: "Download is queued."
+                                }
                             BrowserDownloadRow(
                                 title = title, source = "yt-dlp · ${work.outputData.getString(YtDlpDownloadWorker.KEY_KIND) ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_KIND}", null).orEmpty()}",
                                 state = status, details = details,
@@ -5122,7 +5247,12 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                             Text("Some sites provide separate video-only and audio-only tracks. Those downloads remain separate unless the site provides a combined format.",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
-                            ytDlpExtraction!!.formats.forEach { format ->
+                            val formats = ytDlpExtraction!!.formats
+                            val preferred = formats.firstOrNull { it.extension.equals("mp4", true) && it.kind == "Video + audio" }
+                                ?: formats.firstOrNull { it.kind == "Video + audio" }
+                                ?: formats.first()
+                            val others = formats.filterNot { it.formatId == preferred.formatId }
+                            (listOf(preferred) + if (showAllYtDlpFormats) others else emptyList()).forEach { format ->
                                 val sizeLabel = format.fileSize?.let { " · ${formatBytes(it)}" }.orEmpty()
                                 val qualityLabel = format.quality.ifBlank { format.formatNote }.ifBlank { format.kind }
                                 Surface(
@@ -5141,6 +5271,9 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                             tint = MaterialTheme.colorScheme.primary)
                                     }
                                 }
+                            }
+                            if (others.isNotEmpty()) TextButton(onClick = { showAllYtDlpFormats = !showAllYtDlpFormats }) {
+                                Text(if (showAllYtDlpFormats) "Show fewer formats" else "Other formats (${others.size})")
                             }
                         }
                     }
@@ -5514,6 +5647,9 @@ private fun ShortsFeed(
                     if (playerPreferences.protectPenis) add("penis")
                     if (playerPreferences.protectVagina) add("vagina")
                 },
+                censorStyle = playerPreferences.smartProtectionCensorStyle,
+                censorIntensity = playerPreferences.smartProtectionCensorIntensity,
+                censorColor = playerPreferences.smartProtectionCensorColor,
                 videoKey = shortsQueue.getOrNull(activeIndex)?.uri?.toString().orEmpty(),
                 zoom = shortsZoom,
                 pan = shortsPan,
