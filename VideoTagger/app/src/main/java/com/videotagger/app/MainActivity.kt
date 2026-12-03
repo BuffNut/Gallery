@@ -17,6 +17,7 @@ import android.media.AudioManager
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -39,6 +40,7 @@ import org.json.JSONObject
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.Canvas
@@ -3033,6 +3035,9 @@ private fun SmartProtectionOverlay(
     censorStyle: String,
     censorIntensity: Int,
     censorColor: Int,
+    customImagePath: String,
+    customImageScale: Int,
+    customImagePadding: Int,
     videoKey: String,
     zoom: Float,
     pan: Offset,
@@ -3041,16 +3046,28 @@ private fun SmartProtectionOverlay(
 ) {
     val context = LocalContext.current
     val detector = remember(context) { SmartProtectionDetector(context) }
+    var customCensorBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    val latestCensorStyle = rememberUpdatedState(censorStyle)
+    val latestCensorIntensity = rememberUpdatedState(censorIntensity)
     var detections by remember { mutableStateOf<List<SmartProtectionDetector.Detection>>(emptyList()) }
     var censorPatches by remember { mutableStateOf<List<SmartCensorPatch>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var analyzed by remember { mutableStateOf(false) }
     var inferenceTimeMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(customImagePath) {
+        customCensorBitmap?.recycle()
+        customCensorBitmap = null
+        if (customImagePath.isNotBlank()) {
+            val decoded = withContext(Dispatchers.IO) { decodeCustomCensorBitmap(customImagePath, 1024) }
+            if (isActive) customCensorBitmap = decoded else decoded?.recycle()
+        }
+    }
     DisposableEffect(detector) { onDispose {
         detector.close()
         censorPatches.forEach { if (!it.bitmap.isRecycled) it.bitmap.recycle() }
+        customCensorBitmap?.recycle()
     } }
-    LaunchedEffect(texture, enabled, confidence, enabledCategories, videoKey, censorStyle, censorIntensity) {
+    LaunchedEffect(texture, enabled, confidence, enabledCategories, videoKey) {
         detections = emptyList()
         censorPatches.forEach { it.bitmap.recycle() }
         censorPatches = emptyList()
@@ -3058,6 +3075,7 @@ private fun SmartProtectionOverlay(
         analyzed = false
         inferenceTimeMs = 0L
         if (!enabled) return@LaunchedEffect
+        var missedScans = 0
         while (isActive) {
             val surface = texture
             if (surface != null && surface.isAvailable && surface.width > 0 && surface.height > 0) {
@@ -3068,22 +3086,39 @@ private fun SmartProtectionOverlay(
                 if (frame != null) {
                     try {
                         val result = detector.detect(frame, confidence, enabledCategories)
-                        detections = result.detections
-                        val nextPatches = if (censorStyle == "SOLID") emptyList() else withContext(Dispatchers.Default) {
-                            result.detections.mapNotNull { region ->
+                        val refinedDetections = tightenCensorBounds(frame, result.detections)
+                        val currentDetections = when {
+                            refinedDetections.isNotEmpty() -> {
+                                missedScans = 0
+                                smoothCensorDetections(detections, refinedDetections)
+                            }
+                            detections.isNotEmpty() && missedScans == 0 -> {
+                                missedScans++
+                                detections
+                            }
+                            else -> {
+                                missedScans++
+                                emptyList()
+                            }
+                        }
+                        detections = currentDetections
+                        val style = latestCensorStyle.value
+                        val intensity = latestCensorIntensity.value
+                        val nextPatches = if (style != "BLUR" && style != "PIXELATE") emptyList() else withContext(Dispatchers.Default) {
+                            currentDetections.mapNotNull { region ->
                                 val left = (region.left * frame.width).toInt().coerceIn(0, frame.width - 1)
                                 val top = (region.top * frame.height).toInt().coerceIn(0, frame.height - 1)
                                 val right = (region.right * frame.width).toInt().coerceIn(left + 1, frame.width)
                                 val bottom = (region.bottom * frame.height).toInt().coerceIn(top + 1, frame.height)
                                 val width = right - left
                                 val height = bottom - top
-                                val effectScale = (1f - censorIntensity.coerceIn(1, 100) / 100f).coerceIn(0.08f, 0.65f)
+                                val effectScale = (1f - intensity.coerceIn(1, 100) / 100f).coerceIn(0.08f, 0.65f)
                                 val small = Bitmap.createBitmap(frame, left, top, width, height)
                                 val reduced = Bitmap.createScaledBitmap(small,
                                     (width * effectScale).roundToInt().coerceAtLeast(2),
                                     (height * effectScale).roundToInt().coerceAtLeast(2), false)
                                 if (small !== frame && small !== reduced) small.recycle()
-                                val processed = Bitmap.createScaledBitmap(reduced, width, height, censorStyle == "BLUR")
+                                val processed = Bitmap.createScaledBitmap(reduced, width, height, style == "BLUR")
                                 if (processed !== reduced) reduced.recycle()
                                 SmartCensorPatch(region.left, region.top, region.right, region.bottom, processed)
                             }
@@ -3114,23 +3149,36 @@ private fun SmartProtectionOverlay(
                 translationY = pan.y + dragOffset
             }) {
                 detections.forEach { region ->
-                    drawRect(
-                        color = Color(censorColor),
-                        topLeft = Offset(region.left * size.width, region.top * size.height),
-                        size = androidx.compose.ui.geometry.Size(
-                            (region.right - region.left) * size.width,
-                            (region.bottom - region.top) * size.height
-                        )
-                    )
-                }
-                if (censorStyle != "SOLID") censorPatches.forEach { patch ->
-                    if (!patch.bitmap.isRecycled) drawImage(
-                        image = patch.bitmap.asImageBitmap(),
-                        dstOffset = IntOffset((patch.left * size.width).toInt(), (patch.top * size.height).toInt()),
-                        dstSize = IntSize(((patch.right - patch.left) * size.width).toInt().coerceAtLeast(1),
-                            ((patch.bottom - patch.top) * size.height).toInt().coerceAtLeast(1)),
-                        filterQuality = androidx.compose.ui.graphics.FilterQuality.None
-                    )
+                    val bounds = androidx.compose.ui.geometry.Rect(
+                        region.left * size.width, region.top * size.height,
+                        region.right * size.width, region.bottom * size.height)
+                    if (censorStyle == "CUSTOM_IMAGE" && customCensorBitmap != null) {
+                        val bitmap = customCensorBitmap!!
+                        val padding = 1f + customImagePadding.coerceIn(0, 40) / 50f
+                        val scale = customImageScale.coerceIn(50, 200) / 100f
+                        val boxWidth = bounds.width * padding * scale
+                        val boxHeight = bounds.height * padding * scale
+                        val fit = minOf(boxWidth / bitmap.width, boxHeight / bitmap.height)
+                        val drawWidth = (bitmap.width * fit).roundToInt().coerceAtLeast(1)
+                        val drawHeight = (bitmap.height * fit).roundToInt().coerceAtLeast(1)
+                        drawImage(bitmap.asImageBitmap(),
+                            dstOffset = IntOffset((bounds.center.x - drawWidth / 2f).roundToInt(),
+                                (bounds.center.y - drawHeight / 2f).roundToInt()),
+                            dstSize = IntSize(drawWidth, drawHeight),
+                            filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium)
+                    } else if (censorStyle == "BLUR" || censorStyle == "PIXELATE") {
+                        val patch = censorPatches.firstOrNull { it.matches(region) }
+                        if (patch != null) {
+                            if (!patch.bitmap.isRecycled) drawImage(
+                                patch.bitmap.asImageBitmap(),
+                                dstOffset = IntOffset((patch.left * size.width).toInt(), (patch.top * size.height).toInt()),
+                                dstSize = IntSize(((patch.right - patch.left) * size.width).toInt().coerceAtLeast(1),
+                                    ((patch.bottom - patch.top) * size.height).toInt().coerceAtLeast(1)),
+                                filterQuality = androidx.compose.ui.graphics.FilterQuality.None)
+                        } else drawRect(Color(censorColor), topLeft = Offset(bounds.left, bounds.top),
+                            size = androidx.compose.ui.geometry.Size(bounds.width, bounds.height))
+                    } else drawRect(Color(censorColor), topLeft = Offset(bounds.left, bounds.top),
+                        size = androidx.compose.ui.geometry.Size(bounds.width, bounds.height))
                 }
             }
             if (showStatus) {
@@ -3149,7 +3197,122 @@ private fun SmartProtectionOverlay(
     }
 }
 
-private data class SmartCensorPatch(val left: Float, val top: Float, val right: Float, val bottom: Float, val bitmap: Bitmap)
+private data class SmartCensorPatch(val left: Float, val top: Float, val right: Float, val bottom: Float, val bitmap: Bitmap) {
+    fun matches(detection: SmartProtectionDetector.Detection): Boolean =
+        left == detection.left && top == detection.top && right == detection.right && bottom == detection.bottom
+}
+
+private fun decodeCustomCensorBitmap(path: String, maxDimension: Int): Bitmap? {
+    val file = File(path)
+    if (!file.isFile || file.length() !in 1..16_777_216L) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth > 8192 || bounds.outHeight > 8192) return null
+    var sample = 1
+    while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > maxDimension) sample *= 2
+    return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply {
+        inSampleSize = sample
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    })
+}
+
+private fun persistCustomCensorImage(context: android.content.Context, uri: Uri): String? {
+    val extension = when (context.contentResolver.getType(uri)?.lowercase()) {
+        "image/png" -> "png"
+        "image/jpeg", "image/jpg" -> "jpg"
+        "image/webp" -> "webp"
+        else -> return null
+    }
+    val directory = File(context.filesDir, "smart_protection/censor_images")
+    if (!directory.exists() && !directory.mkdirs()) return null
+    val temp = File(directory, "${java.util.UUID.randomUUID()}.tmp")
+    return try {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            temp.outputStream().buffered().use { output ->
+                val buffer = ByteArray(16 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > 16_777_216L) throw IllegalArgumentException("Choose an image smaller than 16 MB.")
+                    output.write(buffer, 0, read)
+                }
+            }
+        } ?: return null
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(temp.absolutePath, options)
+        if (options.outWidth <= 0 || options.outHeight <= 0 || options.outWidth > 8192 || options.outHeight > 8192) {
+            throw IllegalArgumentException("Choose a valid PNG, JPG, or WebP image.")
+        }
+        val target = File(directory, "${java.util.UUID.randomUUID()}.$extension")
+        if (!temp.renameTo(target)) throw IllegalStateException("Could not save the selected censor image.")
+        target.absolutePath
+    } catch (error: Exception) {
+        null
+    } finally { temp.delete() }
+}
+
+private fun tightenCensorBounds(frame: Bitmap, detections: List<SmartProtectionDetector.Detection>): List<SmartProtectionDetector.Detection> =
+    detections.map { detection ->
+        val left = (detection.left * frame.width).toInt().coerceIn(0, frame.width - 1)
+        val top = (detection.top * frame.height).toInt().coerceIn(0, frame.height - 1)
+        val right = (detection.right * frame.width).toInt().coerceIn(left + 1, frame.width)
+        val bottom = (detection.bottom * frame.height).toInt().coerceIn(top + 1, frame.height)
+        fun edgeStrength(isVertical: Boolean, edge: Int, sample: Int, positive: Boolean): Int {
+            val x = if (isVertical) edge else sample
+            val y = if (isVertical) sample else edge
+            val a = frame.getPixel(if (positive) x - 1 else x, if (positive) y - 1 else y)
+            val b = frame.getPixel(if (positive) x else x + 1, if (positive) y else y + 1)
+            return kotlin.math.abs(android.graphics.Color.red(a) - android.graphics.Color.red(b)) +
+                kotlin.math.abs(android.graphics.Color.green(a) - android.graphics.Color.green(b)) +
+                kotlin.math.abs(android.graphics.Color.blue(a) - android.graphics.Color.blue(b))
+        }
+        fun refine(start: Int, end: Int, isVertical: Boolean, positive: Boolean): Int {
+            val span = end - start
+            val maxInset = (span * 0.08f).toInt()
+            val minimumInset = maxOf(2, (span * 0.015f).toInt())
+            if (maxInset <= minimumInset) return start
+            val samples = (1..5).map { start + span * it / 6 }
+            for (inset in minimumInset..maxInset) {
+                val edge = if (positive) end - inset else start + inset
+                val strongEdges = samples.count { edgeStrength(isVertical, edge, it, positive) >= 60 }
+                if (strongEdges >= 4) return if (positive) end - inset else start + inset
+            }
+            return start
+        }
+        val newLeft = refine(left, right, true, false)
+        val refinedRight = refine(left, right, true, true)
+        val newRight = if (refinedRight != left) refinedRight else right
+        val newTop = refine(top, bottom, false, false)
+        val newBottomCandidate = refine(top, bottom, false, true)
+        val newBottom = if (newBottomCandidate != top) newBottomCandidate else bottom
+        detection.copy(left = newLeft.toFloat() / frame.width, top = newTop.toFloat() / frame.height,
+            right = newRight.toFloat() / frame.width, bottom = newBottom.toFloat() / frame.height)
+    }
+
+private fun smoothCensorDetections(
+    previous: List<SmartProtectionDetector.Detection>,
+    current: List<SmartProtectionDetector.Detection>
+): List<SmartProtectionDetector.Detection> = current.map { detection ->
+    val match = previous.asSequence().filter { it.label == detection.label }
+        .maxByOrNull { old -> censorBoxIou(old, detection) }
+        ?.takeIf { censorBoxIou(it, detection) >= 0.12f }
+    if (match == null) detection else detection.copy(
+        left = detection.left * 0.72f + match.left * 0.28f,
+        top = detection.top * 0.72f + match.top * 0.28f,
+        right = detection.right * 0.72f + match.right * 0.28f,
+        bottom = detection.bottom * 0.72f + match.bottom * 0.28f
+    )
+}
+
+private fun censorBoxIou(a: SmartProtectionDetector.Detection, b: SmartProtectionDetector.Detection): Float {
+    val intersection = maxOf(0f, minOf(a.right, b.right) - maxOf(a.left, b.left)) *
+        maxOf(0f, minOf(a.bottom, b.bottom) - maxOf(a.top, b.top))
+    val areaA = (a.right - a.left) * (a.bottom - a.top)
+    val areaB = (b.right - b.left) * (b.bottom - b.top)
+    return intersection / (areaA + areaB - intersection).coerceAtLeast(1e-8f)
+}
 
 @Composable
 private fun InAppVideoPlayer(
@@ -3409,6 +3572,9 @@ private fun InAppVideoPlayer(
             censorStyle = preferences.smartProtectionCensorStyle,
             censorIntensity = preferences.smartProtectionCensorIntensity,
             censorColor = preferences.smartProtectionCensorColor,
+            customImagePath = preferences.smartProtectionCustomImagePath,
+            customImageScale = preferences.smartProtectionCustomImageScale,
+            customImagePadding = preferences.smartProtectionCustomImagePadding,
             videoKey = queueState.value.getOrNull(currentIndex)?.uri?.toString().orEmpty(),
             zoom = videoZoom,
             pan = Offset(videoPan.x + if (videoZoom <= 1.001f) playerDragOffset else 0f, videoPan.y),
@@ -4017,6 +4183,29 @@ private fun GallerySettingsDialog(
     onImportTags: () -> Unit,
     onOpenShorts: () -> Unit
 ) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    var customCensorPreview by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(playerPreferences.smartProtectionCustomImagePath) {
+        customCensorPreview?.recycle()
+        customCensorPreview = playerPreferences.smartProtectionCustomImagePath.takeIf { it.isNotBlank() }?.let { path ->
+            val decoded = withContext(Dispatchers.IO) { decodeCustomCensorBitmap(path, 512) }
+            if (isActive) decoded else { decoded?.recycle(); null }
+        }
+    }
+    DisposableEffect(Unit) { onDispose { customCensorPreview?.recycle() } }
+    val customImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) coroutineScope.launch {
+            val oldPath = playerPreferences.smartProtectionCustomImagePath
+            val savedPath = withContext(Dispatchers.IO) { persistCustomCensorImage(context, uri) }
+            if (savedPath == null) Toast.makeText(context, "Choose a valid PNG, JPG, or WebP image smaller than 16 MB.", Toast.LENGTH_LONG).show()
+            else {
+                onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImagePath = savedPath,
+                    smartProtectionCensorStyle = "CUSTOM_IMAGE"))
+                if (oldPath.isNotBlank() && oldPath != savedPath) withContext(Dispatchers.IO) { File(oldPath).delete() }
+            }
+        }
+    }
     val pageTitles = mapOf("library" to "Library & Folder Appearance", "appearance" to "Appearance", "player" to "Player",
         "protection" to "Smart Protection",
         "shorts" to "Shorts", "tags" to "Backup", "duplicates" to "Duplicates")
@@ -4212,9 +4401,13 @@ private fun GallerySettingsDialog(
                         }
                         SettingsSectionTitle("Censor appearance", "Choose how detected regions are obscured in the regular player and Shorts.")
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("SOLID" to "Solid", "BLUR" to "Blur", "PIXELATE" to "Pixelate").forEach { (style, title) ->
+                            listOf("SOLID" to "Solid", "BLUR" to "Blur", "PIXELATE" to "Pixelate", "CUSTOM_IMAGE" to "Custom image").forEach { (style, title) ->
                                 FilterChip(selected = playerPreferences.smartProtectionCensorStyle == style,
-                                    onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorStyle = style)) },
+                                    onClick = {
+                                        if (style == "CUSTOM_IMAGE" && playerPreferences.smartProtectionCustomImagePath.isBlank())
+                                            customImagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
+                                        else onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorStyle = style))
+                                    },
                                     label = { Text(title) })
                             }
                         }
@@ -4232,6 +4425,36 @@ private fun GallerySettingsDialog(
                                         if (colorValue == 0xFFFFFFFF.toInt()) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))) {}
                             }
                         }
+                        SettingsSectionTitle("Custom image censor", "Use a transparent sticker or image over each detected region. Images are copied into private app storage and remain on this device.")
+                        Surface(Modifier.fillMaxWidth().height(112.dp), shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant) {
+                            Box(contentAlignment = Alignment.Center) {
+                                customCensorPreview?.let { Image(it.asImageBitmap(), "Custom censor preview",
+                                    Modifier.fillMaxSize().padding(8.dp), contentScale = ContentScale.Fit) }
+                                    ?: Text("No custom image selected", style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { customImagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp")) },
+                                modifier = Modifier.weight(1f)) {
+                                Text(if (playerPreferences.smartProtectionCustomImagePath.isBlank()) "Choose image" else "Replace image")
+                            }
+                            TextButton(onClick = {
+                                val oldPath = playerPreferences.smartProtectionCustomImagePath
+                                onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImagePath = "",
+                                    smartProtectionCensorStyle = "SOLID"))
+                                if (oldPath.isNotBlank()) coroutineScope.launch(Dispatchers.IO) { File(oldPath).delete() }
+                            }, enabled = playerPreferences.smartProtectionCustomImagePath.isNotBlank()) { Text("Reset") }
+                        }
+                        Text("Image scale · ${playerPreferences.smartProtectionCustomImageScale}%", style = MaterialTheme.typography.bodyMedium)
+                        Slider(value = playerPreferences.smartProtectionCustomImageScale.toFloat(), onValueChange = { value ->
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageScale = value.roundToInt().coerceIn(50, 200)))
+                        }, valueRange = 50f..200f)
+                        Text("Padding · ${playerPreferences.smartProtectionCustomImagePadding}%", style = MaterialTheme.typography.bodyMedium)
+                        Slider(value = playerPreferences.smartProtectionCustomImagePadding.toFloat(), onValueChange = { value ->
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImagePadding = value.roundToInt().coerceIn(0, 40)))
+                        }, valueRange = 0f..40f)
                         SettingsSectionTitle("Detection sensitivity · ${"%.2f".format(playerPreferences.smartProtectionConfidence)}")
                         Slider(value = playerPreferences.smartProtectionConfidence, onValueChange = { value ->
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionConfidence = value.coerceIn(0.15f, 0.85f)))
@@ -4241,7 +4464,7 @@ private fun GallerySettingsDialog(
                         SettingsSectionTitle("Model coverage")
                         Text("${SmartProtectionDetector.MODEL_NAME} · ${SmartProtectionDetector.MODEL_LICENSE}\n${SmartProtectionDetector.LABELS.joinToString(" · ")}",
                             style = MaterialTheme.typography.bodyMedium)
-                        Text("This model detects these five categories only. It does not identify faces or general nudity. Protection is an automated aid and can miss content or cover unrelated regions.",
+                        Text("This model detects these five categories only. It outputs rectangular boxes, not segmentation masks. A conservative edge pass trims a box only where a strong image boundary is visible; it is not pixel-level segmentation. It does not identify faces or general nudity.",
                             Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -5650,6 +5873,9 @@ private fun ShortsFeed(
                 censorStyle = playerPreferences.smartProtectionCensorStyle,
                 censorIntensity = playerPreferences.smartProtectionCensorIntensity,
                 censorColor = playerPreferences.smartProtectionCensorColor,
+                customImagePath = playerPreferences.smartProtectionCustomImagePath,
+                customImageScale = playerPreferences.smartProtectionCustomImageScale,
+                customImagePadding = playerPreferences.smartProtectionCustomImagePadding,
                 videoKey = shortsQueue.getOrNull(activeIndex)?.uri?.toString().orEmpty(),
                 zoom = shortsZoom,
                 pan = shortsPan,
