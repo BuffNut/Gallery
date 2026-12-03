@@ -4467,6 +4467,9 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build())
             .addTag(YtDlpDownloadWorker.TAG)
             .build()
+        listOf(YtDlpDownloadWorker.KEY_URL, YtDlpDownloadWorker.KEY_FORMAT, YtDlpDownloadWorker.KEY_TITLE,
+            YtDlpDownloadWorker.KEY_USER_AGENT, YtDlpDownloadWorker.KEY_COOKIE_FILE, YtDlpDownloadWorker.KEY_KIND)
+            .forEach { key -> input.getString(key)?.let { preferences.edit().putString("ytdlp_${request.id}_$key", it).apply() } }
         androidx.work.WorkManager.getInstance(context).enqueue(request)
         ytDlpTarget = null
         ytDlpExtraction = null
@@ -4881,7 +4884,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 if (preferences.getBoolean("download_cancelled_$id", false)) {
                     return@runCatching BrowserDownload(id,
                         preferences.getString("download_title_$id", null) ?: "Download",
-                        preferences.getString("download_site_$id", null) ?: "Browser", -1, 0, 0, 0, 0,
+                        preferences.getString("download_site_$id", null) ?: "Browser", -1, 0, 0, 0, 0, 0,
                         null, preferences.getString("download_post_$id", null))
                 }
                 manager.query(DownloadManager.Query().setFilterById(id)).use { cursor ->
@@ -5039,12 +5042,12 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                             }
                             val title = (if (completed) work.outputData.getString("output_title") else
                                 work.outputData.getString(YtDlpDownloadWorker.KEY_TITLE) ?: work.progress.getString(YtDlpDownloadWorker.KEY_TITLE)
-                                ?: work.inputData.getString(YtDlpDownloadWorker.KEY_TITLE)).orEmpty().ifBlank { "Video" }
+                                ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_TITLE}", null)).orEmpty().ifBlank { "Video" }
                             val details = if (completed) "${formatBytes(work.outputData.getLong("output_size", 0L))} · saved to Gallery"
                                 else if (downloaded > 0L) "${formatBytes(downloaded)}${if (total > 0L) " / ${formatBytes(total)}" else ""}$speedText"
                                 else work.progress.getString("status_text") ?: "Ready to download"
                             BrowserDownloadRow(
-                                title = title, source = "yt-dlp · ${work.outputData.getString(YtDlpDownloadWorker.KEY_KIND) ?: work.inputData.getString(YtDlpDownloadWorker.KEY_KIND).orEmpty()}",
+                                title = title, source = "yt-dlp · ${work.outputData.getString(YtDlpDownloadWorker.KEY_KIND) ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_KIND}", null).orEmpty()}",
                                 state = status, details = details,
                                 progress = when { active && state == androidx.work.WorkInfo.State.RUNNING -> progress; completed -> 100; else -> null },
                                 thumbnailUri = work.outputData.getString("output_uri"),
@@ -5055,16 +5058,19 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                 onStop = { workManager.cancelWorkById(work.id) },
                                 onRetry = {
                                     val retryInput = androidx.work.Data.Builder()
-                                        .putString(YtDlpDownloadWorker.KEY_URL, work.outputData.getString(YtDlpDownloadWorker.KEY_URL) ?: work.inputData.getString(YtDlpDownloadWorker.KEY_URL))
-                                        .putString(YtDlpDownloadWorker.KEY_FORMAT, work.outputData.getString(YtDlpDownloadWorker.KEY_FORMAT) ?: work.inputData.getString(YtDlpDownloadWorker.KEY_FORMAT))
+                                        .putString(YtDlpDownloadWorker.KEY_URL, work.outputData.getString(YtDlpDownloadWorker.KEY_URL) ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_URL}", null))
+                                        .putString(YtDlpDownloadWorker.KEY_FORMAT, work.outputData.getString(YtDlpDownloadWorker.KEY_FORMAT) ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_FORMAT}", null))
                                         .putString(YtDlpDownloadWorker.KEY_TITLE, title)
-                                        .putString(YtDlpDownloadWorker.KEY_USER_AGENT, work.outputData.getString(YtDlpDownloadWorker.KEY_USER_AGENT) ?: work.inputData.getString(YtDlpDownloadWorker.KEY_USER_AGENT))
-                                        .putString(YtDlpDownloadWorker.KEY_COOKIE_FILE, work.outputData.getString(YtDlpDownloadWorker.KEY_COOKIE_FILE) ?: work.inputData.getString(YtDlpDownloadWorker.KEY_COOKIE_FILE))
-                                        .putString(YtDlpDownloadWorker.KEY_KIND, work.outputData.getString(YtDlpDownloadWorker.KEY_KIND) ?: work.inputData.getString(YtDlpDownloadWorker.KEY_KIND))
+                                        .putString(YtDlpDownloadWorker.KEY_USER_AGENT, work.outputData.getString(YtDlpDownloadWorker.KEY_USER_AGENT) ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_USER_AGENT}", null))
+                                        .putString(YtDlpDownloadWorker.KEY_COOKIE_FILE, work.outputData.getString(YtDlpDownloadWorker.KEY_COOKIE_FILE) ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_COOKIE_FILE}", null))
+                                        .putString(YtDlpDownloadWorker.KEY_KIND, work.outputData.getString(YtDlpDownloadWorker.KEY_KIND) ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_KIND}", null))
                                         .build()
                                     val retry = androidx.work.OneTimeWorkRequestBuilder<YtDlpDownloadWorker>().setInputData(retryInput)
                                         .setConstraints(androidx.work.Constraints.Builder().setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build())
                                         .addTag(YtDlpDownloadWorker.TAG).build()
+                                    listOf(YtDlpDownloadWorker.KEY_URL, YtDlpDownloadWorker.KEY_FORMAT, YtDlpDownloadWorker.KEY_TITLE,
+                                        YtDlpDownloadWorker.KEY_USER_AGENT, YtDlpDownloadWorker.KEY_COOKIE_FILE, YtDlpDownloadWorker.KEY_KIND)
+                                        .forEach { key -> retryInput.getString(key)?.let { preferences.edit().putString("ytdlp_${retry.id}_$key", it).apply() } }
                                     workManager.enqueue(retry)
                                 },
                                 onRemove = {
