@@ -80,11 +80,13 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.VolumeUp
@@ -4240,8 +4242,93 @@ private data class YtDlpTarget(
 )
 private data class BrowserDownload(
     val id: Long, val title: String, val source: String, val status: Int, val progress: Int,
-    val bytes: Long, val reason: Int, val uri: String?, val postUrl: String?
+    val bytes: Long, val total: Long, val speed: Long, val reason: Int, val uri: String?, val postUrl: String?
 )
+
+@Composable
+private fun BrowserDownloadRow(
+    title: String,
+    source: String,
+    state: String,
+    details: String,
+    progress: Int?,
+    thumbnailUri: String?,
+    failure: String? = null,
+    active: Boolean,
+    canRetry: Boolean,
+    canOpen: Boolean,
+    onStop: () -> Unit,
+    onRetry: () -> Unit,
+    onRemove: () -> Unit,
+    onOpen: () -> Unit,
+    onOpenOriginal: (() -> Unit)? = null
+) {
+    var menu by remember { mutableStateOf(false) }
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
+    ) {
+        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            DownloadFileThumbnail(thumbnailUri, Modifier.size(58.dp).clip(RoundedCornerShape(11.dp)))
+            Column(Modifier.weight(1f).padding(start = 11.dp, end = 4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                Text("$source · $state", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (progress != null) {
+                    LinearProgressIndicator(progress = { (progress / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().padding(top = 3.dp), color = MaterialTheme.colorScheme.primary)
+                }
+                Text(details, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!failure.isNullOrBlank()) Text(failure, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+            }
+            if (active) IconButton(onClick = onStop, modifier = Modifier.size(38.dp)) {
+                Icon(Icons.Default.Stop, "Stop download", tint = MaterialTheme.colorScheme.error)
+            }
+            Box {
+                IconButton(onClick = { menu = true }, modifier = Modifier.size(38.dp)) {
+                    Icon(Icons.Default.MoreVert, "Download actions")
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    if (active) DropdownMenuItem(text = { Text("Cancel download") },
+                        leadingIcon = { Icon(Icons.Default.Close, null) }, onClick = { menu = false; onStop() })
+                    if (canRetry) DropdownMenuItem(text = { Text("Retry") },
+                        leadingIcon = { Icon(Icons.Default.Refresh, null) }, onClick = { menu = false; onRetry() })
+                    if (canOpen) DropdownMenuItem(text = { Text("Open file") },
+                        leadingIcon = { Icon(Icons.Default.PlayArrow, null) }, onClick = { menu = false; onOpen() })
+                    if (onOpenOriginal != null) DropdownMenuItem(text = { Text("Open source page") },
+                        leadingIcon = { Icon(Icons.Default.OpenInBrowser, null) }, onClick = { menu = false; onOpenOriginal() })
+                    DropdownMenuItem(text = { Text("Remove from list") },
+                        leadingIcon = { Icon(Icons.Default.DeleteOutline, null) }, onClick = { menu = false; onRemove() })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadFileThumbnail(uriString: String?, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    var bitmap by remember(uriString) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(uriString) {
+        bitmap = withContext(Dispatchers.IO) {
+            val uri = uriString?.let { runCatching { Uri.parse(it) }.getOrNull() } ?: return@withContext null
+            runCatching {
+                val retriever = MediaMetadataRetriever()
+                try { retriever.setDataSource(context, uri); retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) }
+                finally { retriever.release() }
+            }.getOrNull()
+        }
+    }
+    Surface(modifier, shape = RoundedCornerShape(11.dp), color = MaterialTheme.colorScheme.surface) {
+        Box(contentAlignment = Alignment.Center) {
+            if (bitmap != null) Image(bitmap!!.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            else Icon(Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+        }
+    }
+}
 
 @Composable
 private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onImmersiveChange: (Boolean) -> Unit, onClose: () -> Unit) {
@@ -4271,6 +4358,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     var detectedMediaTitle by remember { mutableStateOf("") }
     val mediaRequestDetected = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     var downloads by remember { mutableStateOf<List<BrowserDownload>>(emptyList()) }
+    val directDownloadSamples = remember { mutableStateMapOf<Long, Pair<Long, Long>>() }
     var ytDlpTarget by remember { mutableStateOf<YtDlpTarget?>(null) }
     var ytDlpExtraction by remember { mutableStateOf<YtDlpExtraction?>(null) }
     var ytDlpExtracting by remember { mutableStateOf(false) }
@@ -4653,14 +4741,13 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
             if (view.settings.javaScriptEnabled != javaScriptEnabled) view.settings.javaScriptEnabled = javaScriptEnabled
         }) }
         if (!addressFocused && detectedVideoCount + detectedStreamCount > 0) {
-            androidx.compose.material3.ExtendedFloatingActionButton(
+            FloatingActionButton(
                 onClick = { inspectCurrentPageForDownload() },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp),
-                icon = { Icon(Icons.Default.ArrowDownward, contentDescription = null) },
-                text = { Text("Download media") },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary
-            )
+                modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp).size(58.dp),
+                shape = RoundedCornerShape(percent = 50),
+                containerColor = Color(0xFFFFC629),
+                contentColor = Color(0xFF211900)
+            ) { Icon(Icons.Default.Download, contentDescription = "Download detected media", modifier = Modifier.size(26.dp)) }
         }
         }
         if (activeTab.url == "about:blank") Column(Modifier.fillMaxSize().padding(horizontal = 24.dp),
@@ -4764,51 +4851,85 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         while (showDownloads) {
             val manager = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as DownloadManager
             val ids = preferences.getString("download_ids", "").orEmpty().split(',').mapNotNull { it.toLongOrNull() }
+            val now = System.currentTimeMillis()
             downloads = ids.mapNotNull { id -> runCatching {
+                if (preferences.getBoolean("download_cancelled_$id", false)) {
+                    return@runCatching BrowserDownload(id,
+                        preferences.getString("download_title_$id", null) ?: "Download",
+                        preferences.getString("download_site_$id", null) ?: "Browser", -1, 0, 0, 0, 0,
+                        null, preferences.getString("download_post_$id", null))
+                }
                 manager.query(DownloadManager.Query().setFilterById(id)).use { cursor ->
                     if (!cursor.moveToFirst()) return@use null
                     val status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
                     val total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
                     val soFar = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                    val previous = directDownloadSamples.put(id, now to soFar)
+                    val speed = previous?.let { (at, bytes) ->
+                        if (now > at && soFar >= bytes) ((soFar - bytes) * 1000L / (now - at)).coerceAtLeast(0L) else 0L
+                    } ?: 0L
                     val reasonColumn = cursor.getColumnIndex(DownloadManager.COLUMN_REASON)
                     BrowserDownload(id, preferences.getString("download_title_$id", null)
                         ?: cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE)),
                         preferences.getString("download_site_$id", null) ?: "Browser", status,
                         if (total > 0) (soFar * 100 / total).toInt() else 0,
-                        soFar, if (reasonColumn >= 0) cursor.getInt(reasonColumn) else 0,
+                        soFar, total, speed, if (reasonColumn >= 0) cursor.getInt(reasonColumn) else 0,
                         runCatching { manager.getUriForDownloadedFile(id)?.toString() }.getOrNull(),
                         preferences.getString("download_post_$id", null))
                 }
             }.getOrNull() }
+            val hiddenWork = preferences.getString("hidden_ytdlp_work_ids", "").orEmpty().split(',').toSet()
             ytDlpWorkInfos = runCatching {
                 withContext(Dispatchers.IO) {
                     androidx.work.WorkManager.getInstance(context)
-                        .getWorkInfosByTag(YtDlpDownloadWorker.TAG).get()
+                        .getWorkInfosByTag(YtDlpDownloadWorker.TAG).get().filterNot { it.id.toString() in hiddenWork }
                 }
             }.getOrDefault(emptyList())
             kotlinx.coroutines.delay(1000)
         }
     }
-    if (showDownloads) AlertDialog(onDismissRequest = { showDownloads = false }, title = { Text("Downloads") },
-        text = { Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
-            if (downloads.isEmpty() && ytDlpWorkInfos.isEmpty()) Text("No browser downloads yet.")
-            downloads.forEach { item ->
-                val dm = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as DownloadManager
-                val status = when (item.status) {
-                    DownloadManager.STATUS_PENDING -> "Waiting"
-                    DownloadManager.STATUS_RUNNING -> "Downloading · ${item.progress}%"
-                    DownloadManager.STATUS_PAUSED -> "Paused"
-                    DownloadManager.STATUS_SUCCESSFUL -> "Completed"
-                    DownloadManager.STATUS_FAILED -> "Failed"
-                    else -> "Queued"
-                }
-                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${item.source} · $status${if (item.bytes > 0) " · ${formatBytes(item.bytes)}" else ""}",
-                            style = MaterialTheme.typography.labelSmall)
-                        if (item.status == DownloadManager.STATUS_FAILED) Text(
-                            when (item.reason) {
+    if (showDownloads) {
+        val downloadManager = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as DownloadManager
+        val workManager = androidx.work.WorkManager.getInstance(context)
+        Dialog(onDismissRequest = { showDownloads = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).widthIn(max = 560.dp).heightIn(max = 720.dp),
+                shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface
+            ) {
+                Column(Modifier.padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 10.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Downloads", style = MaterialTheme.typography.titleLarge)
+                            Text("${downloads.size + ytDlpWorkInfos.size} items · saved to Gallery",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        IconButton(onClick = { showDownloads = false }) { Icon(Icons.Default.Close, "Close downloads") }
+                    }
+                    if (downloads.isEmpty() && ytDlpWorkInfos.isEmpty()) {
+                        Box(Modifier.fillMaxWidth().height(170.dp), contentAlignment = Alignment.Center) {
+                            Text("Your downloads will appear here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    } else LazyColumn(Modifier.heightIn(max = 610.dp), contentPadding = PaddingValues(bottom = 8.dp)) {
+                        items(downloads, key = { "dm-${it.id}" }) { item ->
+                            val active = item.status == DownloadManager.STATUS_RUNNING || item.status == DownloadManager.STATUS_PENDING || item.status == DownloadManager.STATUS_PAUSED
+                            val completed = item.status == DownloadManager.STATUS_SUCCESSFUL
+                            val status = when (item.status) {
+                                -1 -> "Cancelled"
+                                DownloadManager.STATUS_PENDING -> "Waiting"
+                                DownloadManager.STATUS_RUNNING -> "Downloading"
+                                DownloadManager.STATUS_PAUSED -> "Paused"
+                                DownloadManager.STATUS_SUCCESSFUL -> "Completed"
+                                DownloadManager.STATUS_FAILED -> "Failed"
+                                else -> "Queued"
+                            }
+                            val speed = if (item.speed > 0) " · ${formatBytes(item.speed)}/s" else ""
+                            val size = when {
+                                item.total > 0L -> "${formatBytes(item.bytes)} / ${formatBytes(item.total)}$speed"
+                                item.bytes > 0L -> formatBytes(item.bytes) + speed
+                                completed -> "Saved to Movies/GalleryDownloads"
+                                else -> "Waiting for data"
+                            }
+                            val failure = if (item.status == DownloadManager.STATUS_FAILED) when (item.reason) {
                                 DownloadManager.ERROR_INSUFFICIENT_SPACE -> "Not enough storage space"
                                 DownloadManager.ERROR_FILE_ERROR -> "Couldn't save this file"
                                 DownloadManager.ERROR_HTTP_DATA_ERROR -> "The server returned a download error"
@@ -4817,129 +4938,130 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                 DownloadManager.ERROR_DEVICE_NOT_FOUND -> "Storage is unavailable"
                                 DownloadManager.ERROR_FILE_ALREADY_EXISTS -> "A file with this name already exists"
                                 else -> "Download failed (code ${item.reason})"
-                            }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-                        item.postUrl?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    }
-                    if (item.status == DownloadManager.STATUS_SUCCESSFUL) IconButton(onClick = {
-                        item.uri?.let { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } }
-                    }) { Icon(Icons.Default.PlayArrow, "Open") }
-                    if (item.postUrl != null) IconButton(onClick = {
-                        webView?.loadUrl(item.postUrl)
-                        showDownloads = false
-                    }) { Icon(Icons.Default.OpenInBrowser, "Open original post") }
-                    if (item.status == DownloadManager.STATUS_FAILED) IconButton(onClick = {
-                        runCatching { dm.remove(item.id) }
-                        val retryUri = preferences.getString("download_url_${item.id}", null)?.let(Uri::parse)
-                        if (retryUri != null) {
-                            val retryName = (retryUri.lastPathSegment ?: item.title).replace(Regex("[^A-Za-z0-9._-]"), "_")
-                            val retry = DownloadManager.Request(retryUri).setTitle(retryName)
-                                .setDescription("Gallery browser download retry")
-                                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                                .setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "GalleryDownloads/$retryName")
-                            CookieManager.getInstance().getCookie(retryUri.toString())?.let { retry.addRequestHeader("Cookie", it) }
-                            webView?.settings?.userAgentString?.let { retry.addRequestHeader("User-Agent", it) }
-                            preferences.getString("download_referrer_${item.id}", null)?.let { retry.addRequestHeader("Referer", it) }
-                            runCatching { dm.enqueue(retry) }.onSuccess { newId ->
-                                val ids = preferences.getString("download_ids", "").orEmpty().split(',').filter { it.isNotBlank() }.toMutableSet()
-                                ids.add(newId.toString())
-                                val editor = preferences.edit().putString("download_ids", ids.joinToString(","))
-                                    .putString("download_url_$newId", retryUri.toString())
-                                listOf("title", "site", "post", "post_id", "media_id", "referrer") .forEach { key ->
-                                    preferences.getString("download_${key}_${item.id}", null)?.let { editor.putString("download_${key}_$newId", it) }
-                                }
-                                editor.putBoolean("download_auto_$newId", preferences.getBoolean("download_auto_${item.id}", false))
-                                    .putLong("download_requested_at_$newId", System.currentTimeMillis()).apply()
+                            } else null
+                            BrowserDownloadRow(
+                                title = item.title, source = item.source, state = status, details = size,
+                                progress = when { active && item.total > 0 -> item.progress; completed -> 100; else -> null },
+                                thumbnailUri = item.uri, failure = failure, active = active,
+                                canRetry = item.status == DownloadManager.STATUS_FAILED || item.status == -1,
+                                canOpen = completed && item.uri != null,
+                                onStop = {
+                                    runCatching { downloadManager.remove(item.id) }
+                                    preferences.edit().putBoolean("download_cancelled_${item.id}", true).apply()
+                                },
+                                onRetry = {
+                                    val retryUri = preferences.getString("download_url_${item.id}", null)?.let(Uri::parse)
+                                    if (retryUri == null) Toast.makeText(context, "The original media URL is no longer available.", Toast.LENGTH_SHORT).show()
+                                    else {
+                                        val retryName = (retryUri.lastPathSegment ?: item.title).replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                        val request = DownloadManager.Request(retryUri).setTitle(retryName)
+                                            .setDescription("Gallery browser download retry")
+                                            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                            .setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "GalleryDownloads/$retryName")
+                                        CookieManager.getInstance().getCookie(retryUri.toString())?.let { request.addRequestHeader("Cookie", it) }
+                                        webView?.settings?.userAgentString?.let { request.addRequestHeader("User-Agent", it) }
+                                        preferences.getString("download_referrer_${item.id}", null)?.let { request.addRequestHeader("Referer", it) }
+                                        runCatching { downloadManager.enqueue(request) }.onSuccess { newId ->
+                                            val idSet = preferences.getString("download_ids", "").orEmpty().split(',').filter { it.isNotBlank() }.toMutableSet()
+                                            idSet.add(newId.toString())
+                                            val editor = preferences.edit().putString("download_ids", idSet.joinToString(","))
+                                                .putString("download_url_$newId", retryUri.toString())
+                                            listOf("title", "site", "post", "post_id", "media_id", "referrer").forEach { key ->
+                                                preferences.getString("download_${key}_${item.id}", null)?.let { editor.putString("download_${key}_$newId", it) }
+                                            }
+                                            editor.putBoolean("download_cancelled_$newId", false).apply()
+                                        }.onFailure { Toast.makeText(context, "Could not retry: ${it.message}", Toast.LENGTH_LONG).show() }
+                                    }
+                                },
+                                onRemove = {
+                                    if (active) runCatching { downloadManager.remove(item.id) }
+                                    val ids = preferences.getString("download_ids", "").orEmpty().split(',').filter { it.isNotBlank() && it.toLongOrNull() != item.id }
+                                    preferences.edit().putString("download_ids", ids.joinToString(","))
+                                        .remove("download_cancelled_${item.id}").apply()
+                                    directDownloadSamples.remove(item.id)
+                                },
+                                onOpen = {
+                                    item.uri?.let { uri -> runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                                    }.onFailure { Toast.makeText(context, "No app can open this file.", Toast.LENGTH_SHORT).show() } }
+                                },
+                                onOpenOriginal = item.postUrl?.let { sourceUrl -> ({
+                                    webView?.loadUrl(sourceUrl); showDownloads = false
+                                }) }
+                            )
+                        }
+                        items(ytDlpWorkInfos, key = { "yt-${it.id}" }) { work ->
+                            val state = work.state
+                            val active = state == androidx.work.WorkInfo.State.RUNNING || state == androidx.work.WorkInfo.State.ENQUEUED || state == androidx.work.WorkInfo.State.BLOCKED
+                            val completed = state == androidx.work.WorkInfo.State.SUCCEEDED
+                            val progress = work.progress.getInt("progress", 0)
+                            val downloaded = work.progress.getLong("downloaded", 0L)
+                            val total = work.progress.getLong("total", 0L)
+                            val speed = work.progress.getDouble("speed", 0.0)
+                            val speedText = when {
+                                speed >= 1024.0 * 1024 -> " · %.1f MB/s".format(speed / (1024.0 * 1024))
+                                speed >= 1024.0 -> " · %.0f KB/s".format(speed / 1024.0)
+                                speed > 0 -> " · %.0f B/s".format(speed)
+                                else -> ""
                             }
+                            val status = when (state) {
+                                androidx.work.WorkInfo.State.ENQUEUED -> "Waiting"
+                                androidx.work.WorkInfo.State.BLOCKED -> "Queued"
+                                androidx.work.WorkInfo.State.RUNNING -> work.progress.getString("status_text") ?: "Downloading"
+                                androidx.work.WorkInfo.State.SUCCEEDED -> "Completed"
+                                androidx.work.WorkInfo.State.FAILED -> "Failed"
+                                androidx.work.WorkInfo.State.CANCELLED -> "Cancelled"
+                            }
+                            val title = (if (completed) work.outputData.getString("output_title") else
+                                work.outputData.getString(YtDlpDownloadWorker.KEY_TITLE) ?: work.progress.getString(YtDlpDownloadWorker.KEY_TITLE)
+                                ?: work.inputData.getString(YtDlpDownloadWorker.KEY_TITLE)).orEmpty().ifBlank { "Video" }
+                            val details = if (completed) "${formatBytes(work.outputData.getLong("output_size", 0L))} · saved to Gallery"
+                                else if (downloaded > 0L) "${formatBytes(downloaded)}${if (total > 0L) " / ${formatBytes(total)}" else ""}$speedText"
+                                else work.progress.getString("status_text") ?: "Ready to download"
+                            BrowserDownloadRow(
+                                title = title, source = "yt-dlp · ${work.outputData.getString(YtDlpDownloadWorker.KEY_KIND) ?: work.inputData.getString(YtDlpDownloadWorker.KEY_KIND).orEmpty()}",
+                                state = status, details = details,
+                                progress = when { active && state == androidx.work.WorkInfo.State.RUNNING -> progress; completed -> 100; else -> null },
+                                thumbnailUri = work.outputData.getString("output_uri"),
+                                failure = if (state == androidx.work.WorkInfo.State.FAILED) work.outputData.getString(YtDlpDownloadWorker.KEY_ERROR) ?: "Download failed." else null,
+                                active = active,
+                                canRetry = state == androidx.work.WorkInfo.State.FAILED || state == androidx.work.WorkInfo.State.CANCELLED,
+                                canOpen = completed && !work.outputData.getString("output_uri").isNullOrBlank(),
+                                onStop = { workManager.cancelWorkById(work.id) },
+                                onRetry = {
+                                    val retryInput = androidx.work.Data.Builder()
+                                        .putString(YtDlpDownloadWorker.KEY_URL, work.outputData.getString(YtDlpDownloadWorker.KEY_URL) ?: work.inputData.getString(YtDlpDownloadWorker.KEY_URL))
+                                        .putString(YtDlpDownloadWorker.KEY_FORMAT, work.outputData.getString(YtDlpDownloadWorker.KEY_FORMAT) ?: work.inputData.getString(YtDlpDownloadWorker.KEY_FORMAT))
+                                        .putString(YtDlpDownloadWorker.KEY_TITLE, title)
+                                        .putString(YtDlpDownloadWorker.KEY_USER_AGENT, work.outputData.getString(YtDlpDownloadWorker.KEY_USER_AGENT) ?: work.inputData.getString(YtDlpDownloadWorker.KEY_USER_AGENT))
+                                        .putString(YtDlpDownloadWorker.KEY_COOKIE_FILE, work.outputData.getString(YtDlpDownloadWorker.KEY_COOKIE_FILE) ?: work.inputData.getString(YtDlpDownloadWorker.KEY_COOKIE_FILE))
+                                        .putString(YtDlpDownloadWorker.KEY_KIND, work.outputData.getString(YtDlpDownloadWorker.KEY_KIND) ?: work.inputData.getString(YtDlpDownloadWorker.KEY_KIND))
+                                        .build()
+                                    val retry = androidx.work.OneTimeWorkRequestBuilder<YtDlpDownloadWorker>().setInputData(retryInput)
+                                        .setConstraints(androidx.work.Constraints.Builder().setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build())
+                                        .addTag(YtDlpDownloadWorker.TAG).build()
+                                    workManager.enqueue(retry)
+                                },
+                                onRemove = {
+                                    val hidden = preferences.getString("hidden_ytdlp_work_ids", "").orEmpty().split(',').filter { it.isNotBlank() }.toMutableSet()
+                                    hidden.add(work.id.toString())
+                                    preferences.edit().putString("hidden_ytdlp_work_ids", hidden.joinToString(",")).apply()
+                                },
+                                onOpen = {
+                                    val uri = work.outputData.getString("output_uri")?.let(Uri::parse)
+                                    if (uri != null) runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,
+                                            work.outputData.getString("output_mime") ?: "video/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                                    }.onFailure { Toast.makeText(context, "No app can open this file.", Toast.LENGTH_SHORT).show() }
+                                }
+                            )
                         }
-                    }) { Icon(Icons.Default.Refresh, "Retry") }
-                    if (item.status == DownloadManager.STATUS_RUNNING || item.status == DownloadManager.STATUS_PENDING || item.status == DownloadManager.STATUS_PAUSED) IconButton(onClick = { dm.remove(item.id) }) {
-                        Icon(Icons.Default.Close, "Cancel")
                     }
+                    TextButton(onClick = { showDownloads = false }, modifier = Modifier.align(Alignment.End)) { Text("Done") }
                 }
             }
-            if (ytDlpWorkInfos.isNotEmpty()) {
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                Text("yt-dlp downloads", style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.padding(bottom = 4.dp))
-            }
-            ytDlpWorkInfos.forEach { work ->
-                val workManager = androidx.work.WorkManager.getInstance(context)
-                val state = work.state
-                val progress = work.progress.getInt("progress", 0)
-                val downloaded = work.progress.getLong("downloaded", 0L)
-                val total = work.progress.getLong("total", 0L)
-                val speed = work.progress.getDouble("speed", 0.0)
-                val speedLabel = when {
-                    speed >= 1024.0 * 1024 -> " · %.1f MB/s".format(speed / (1024.0 * 1024))
-                    speed >= 1024.0 -> " · %.0f KB/s".format(speed / 1024.0)
-                    speed > 0 -> " · %.0f B/s".format(speed)
-                    else -> ""
-                }
-                val status = when (state) {
-                    androidx.work.WorkInfo.State.ENQUEUED -> "Waiting for network"
-                    androidx.work.WorkInfo.State.BLOCKED -> "Queued"
-                    androidx.work.WorkInfo.State.RUNNING -> work.progress.getString("status_text")
-                        ?: if (total > 0) "Downloading · $progress%$speedLabel" else "Extracting formats…"
-                    androidx.work.WorkInfo.State.SUCCEEDED -> "Completed · ${formatBytes(work.outputData.getLong("output_size", 0L))}"
-                    androidx.work.WorkInfo.State.FAILED -> "Failed"
-                    androidx.work.WorkInfo.State.CANCELLED -> "Canceled"
-                }
-                val transferSize = if (state == androidx.work.WorkInfo.State.RUNNING && downloaded > 0) {
-                    " · ${formatBytes(downloaded)}${if (total > 0) " / ${formatBytes(total)}" else ""}"
-                } else ""
-                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        val workTitle = when (state) {
-                            androidx.work.WorkInfo.State.SUCCEEDED -> work.outputData.getString("output_title")
-                            androidx.work.WorkInfo.State.FAILED -> work.outputData.getString(YtDlpDownloadWorker.KEY_TITLE)
-                            else -> work.progress.getString(YtDlpDownloadWorker.KEY_TITLE)
-                        }.orEmpty().ifBlank { "Video" }
-                        Text(workTitle,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("yt-dlp · $status$transferSize",
-                            style = MaterialTheme.typography.labelSmall)
-                        if (state == androidx.work.WorkInfo.State.RUNNING) {
-                            LinearProgressIndicator(progress = { progress.coerceIn(0, 100) / 100f }, Modifier.fillMaxWidth().padding(top = 4.dp))
-                        }
-                        if (state == androidx.work.WorkInfo.State.FAILED) Text(
-                            work.outputData.getString(YtDlpDownloadWorker.KEY_ERROR) ?: "Download failed.",
-                            maxLines = 3, overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-                    }
-                    if (state == androidx.work.WorkInfo.State.SUCCEEDED) IconButton(onClick = {
-                        val uri = work.outputData.getString("output_uri")?.let(Uri::parse)
-                        if (uri != null) runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(
-                                uri, work.outputData.getString("output_mime") ?: "video/*"
-                            ).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                        }.onFailure { Toast.makeText(context, "No app can open this downloaded format.", Toast.LENGTH_SHORT).show() }
-                        else Toast.makeText(context, "The media library did not return an openable file.", Toast.LENGTH_SHORT).show()
-                    }) { Icon(Icons.Default.PlayArrow, "Open") }
-                    if (state == androidx.work.WorkInfo.State.FAILED) IconButton(onClick = {
-                        val retryInput = androidx.work.Data.Builder()
-                            .putString(YtDlpDownloadWorker.KEY_URL, work.outputData.getString(YtDlpDownloadWorker.KEY_URL))
-                            .putString(YtDlpDownloadWorker.KEY_FORMAT, work.outputData.getString(YtDlpDownloadWorker.KEY_FORMAT))
-                            .putString(YtDlpDownloadWorker.KEY_TITLE, work.outputData.getString(YtDlpDownloadWorker.KEY_TITLE))
-                            .putString(YtDlpDownloadWorker.KEY_USER_AGENT, work.outputData.getString(YtDlpDownloadWorker.KEY_USER_AGENT))
-                            .putString(YtDlpDownloadWorker.KEY_COOKIE_FILE, work.outputData.getString(YtDlpDownloadWorker.KEY_COOKIE_FILE))
-                            .putString(YtDlpDownloadWorker.KEY_KIND, work.outputData.getString(YtDlpDownloadWorker.KEY_KIND))
-                            .build()
-                        val retry = androidx.work.OneTimeWorkRequestBuilder<YtDlpDownloadWorker>()
-                            .setInputData(retryInput)
-                            .setConstraints(androidx.work.Constraints.Builder()
-                                .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build())
-                            .addTag(YtDlpDownloadWorker.TAG).build()
-                        workManager.enqueue(retry)
-                    }) { Icon(Icons.Default.Refresh, "Retry") }
-                    if (state == androidx.work.WorkInfo.State.RUNNING || state == androidx.work.WorkInfo.State.ENQUEUED ||
-                        state == androidx.work.WorkInfo.State.BLOCKED) IconButton(onClick = { workManager.cancelWorkById(work.id) }) {
-                        Icon(Icons.Default.Close, "Cancel")
-                    }
-                }
-            }
-        } },
-        confirmButton = { TextButton(onClick = { showDownloads = false }) { Text("Done") } })
+        }
+    }
     ytDlpTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { dismissYtDlpDialog() },
