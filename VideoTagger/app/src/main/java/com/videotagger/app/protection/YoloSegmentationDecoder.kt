@@ -45,7 +45,8 @@ class YoloSegmentationDecoder(
         sourceWidth: Int,
         sourceHeight: Int,
         confidenceThreshold: Float,
-        enabledCategories: Set<String>
+        enabledCategories: Set<String>,
+        categoryThresholds: Map<String, Float> = emptyMap()
     ): List<YoloSegmentationInstance> {
         require(labels.isNotEmpty() && inputWidth > 0 && inputHeight > 0 && sourceWidth > 0 && sourceHeight > 0)
         val proto = prototypeLayout(prototypeShape)
@@ -68,7 +69,9 @@ class YoloSegmentationDecoder(
                 val value = detectionValues[det.index(4 + classId, index)]
                 if (value.isFinite() && value > score) { classIndex = classId; score = value }
             }
-            if (classIndex < 0 || score < threshold || labels[classIndex] !in enabledCategories) continue
+            if (classIndex < 0 || labels[classIndex] !in enabledCategories) continue
+            val labelThreshold = (categoryThresholds[labels[classIndex]] ?: threshold).coerceIn(0.01f, 0.99f)
+            if (score < labelThreshold) continue
             val centerX = detectionValues[det.index(0, index)]
             val centerY = detectionValues[det.index(1, index)]
             val boxWidth = detectionValues[det.index(2, index)]

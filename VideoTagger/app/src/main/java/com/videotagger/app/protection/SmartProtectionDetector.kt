@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtException
 import ai.onnxruntime.OrtSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -22,42 +23,63 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         val mask: YoloInstanceMask? = null
     )
     data class Result(val width: Int, val height: Int, val detections: List<Detection>, val elapsedMs: Long,
-                      val usedSegmentation: Boolean = false)
+                      val usedSegmentation: Boolean = false, val executionProvider: String = "CPU")
 
     private val appContext = context.applicationContext
     private val lock = Any()
     private var session: OrtSession? = null
+    private var sessionProvider = "CPU"
+    private var forceCpuProvider = false
     private var segmentationRuntime: YoloSegmentationRuntime? = null
     private var segmentationChecked = false
     private var segmentationLoadError: String? = null
     private var loadError: String? = null
     @Volatile private var closed = false
 
-    suspend fun detect(frame: Bitmap, threshold: Float, enabledCategories: Set<String> = LABELS.toSet()): Result = withContext(Dispatchers.Default) {
+    suspend fun detect(frame: Bitmap, threshold: Float, enabledCategories: Set<String> = LABELS.toSet(),
+                       categoryThresholds: Map<String, Float> = emptyMap()): Result = withContext(Dispatchers.Default) {
         check(!closed) { "Protection detector is closed" }
         val started = System.nanoTime()
         val segmenter = synchronized(lock) { loadSegmentationRuntimeIfAvailable() }
         if (segmenter != null) {
-            val instances = segmenter.detect(frame, threshold, enabledCategories)
+            val instances = segmenter.detect(frame, threshold, enabledCategories, categoryThresholds)
             return@withContext Result(frame.width, frame.height, instances.map { instance ->
                 Detection(instance.label, instance.confidence, instance.left, instance.top,
                     instance.right, instance.bottom, instance.mask)
-            }, (System.nanoTime() - started) / 1_000_000L, usedSegmentation = true)
+            }, (System.nanoTime() - started) / 1_000_000L, usedSegmentation = true,
+                executionProvider = segmenter.executionProvider)
         }
         val model = synchronized(lock) { session ?: createSession().also { session = it } }
         val input = preprocess(frame)
         val tensor = OnnxTensor.createTensor(OrtEnvironment.getEnvironment(), FloatBuffer.wrap(input), longArrayOf(1, 3, INPUT_SIZE.toLong(), INPUT_SIZE.toLong()))
         try {
-            val detections = model.run(mapOf(INPUT_NAME to tensor)).use { result ->
+            val output = try {
+                model.run(mapOf(INPUT_NAME to tensor))
+            } catch (error: OrtException) {
+                val failedProvider = synchronized(lock) { sessionProvider }
+                if (failedProvider == "CPU") throw error
+                AppDiagnostics.recordWarning(appContext, "Smart Protection", "Running accelerated inference",
+                    "Hardware provider failed during inference; retrying on CPU",
+                    "provider=$failedProvider; model=${MODEL_NAME}; ${error.message.orEmpty()}")
+                val cpuModel = synchronized(lock) {
+                    session?.close()
+                    session = null
+                    forceCpuProvider = true
+                    createSession().also { session = it }
+                }
+                cpuModel.run(mapOf(INPUT_NAME to tensor))
+            }
+            val detections = output.use { result ->
                 val output = result.get(OUTPUT_NAME).orElseThrow { IllegalStateException("Model output '$OUTPUT_NAME' is missing") } as OnnxTensor
                 val dims = output.info.shape
                 require(dims.contentEquals(longArrayOf(1, 9, CANDIDATES.toLong()))) {
                     "Unexpected detector output shape: ${dims.contentToString()}"
                 }
                 val scores = output.floatBuffer
-                decode(scores, frame.width, frame.height, threshold.coerceIn(0.05f, 0.95f), enabledCategories)
+                decode(scores, frame.width, frame.height, threshold.coerceIn(0.05f, 0.95f), enabledCategories, categoryThresholds)
             }
-            Result(frame.width, frame.height, detections, (System.nanoTime() - started) / 1_000_000L)
+            Result(frame.width, frame.height, detections, (System.nanoTime() - started) / 1_000_000L,
+                executionProvider = synchronized(lock) { sessionProvider })
         } finally {
             tensor.close()
         }
@@ -76,7 +98,7 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
             return null
         }
         return try {
-            YoloSegmentationRuntime(modelFile, LABELS).also {
+            YoloSegmentationRuntime(appContext, modelFile, LABELS).also {
                 segmentationRuntime = it
                 segmentationChecked = true
             }
@@ -105,19 +127,18 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
     }
 
     private fun createSession(): OrtSession {
-        val options = OrtSession.SessionOptions().apply { setIntraOpNumThreads(2) }
         return try {
             val file = File(appContext.filesDir, MODEL_FILE)
             if (!file.exists() || file.length() < MIN_MODEL_BYTES) {
                 file.parentFile?.mkdirs()
                 appContext.assets.open(ASSET_PATH).use { input -> file.outputStream().use { output -> input.copyTo(output) } }
             }
-            OrtEnvironment.getEnvironment().createSession(file.absolutePath, options)
+            SmartProtectionSessionFactory.create(appContext, file, "Smart Protection", forceCpuProvider).also {
+                sessionProvider = it.provider
+            }.session
         } catch (error: Exception) {
             loadError = error.message ?: error.javaClass.simpleName
             throw IllegalStateException("Could not load the bundled Smart Protection model: $loadError", error)
-        } finally {
-            options.close()
         }
     }
 
@@ -150,7 +171,8 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         }
     }
 
-    private fun decode(buffer: FloatBuffer, sourceWidth: Int, sourceHeight: Int, threshold: Float, enabledCategories: Set<String>): List<Detection> {
+    private fun decode(buffer: FloatBuffer, sourceWidth: Int, sourceHeight: Int, threshold: Float,
+                       enabledCategories: Set<String>, categoryThresholds: Map<String, Float>): List<Detection> {
         val scale = min(INPUT_SIZE.toFloat() / sourceWidth, INPUT_SIZE.toFloat() / sourceHeight)
         val padX = (INPUT_SIZE - sourceWidth * scale) / 2f
         val padY = (INPUT_SIZE - sourceHeight * scale) / 2f
@@ -162,8 +184,10 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
                 val score = buffer.get((4 + classId) * CANDIDATES + index)
                 if (score > confidence) { confidence = score; classIndex = classId }
             }
-            if (confidence < threshold || classIndex < 0) continue
-            if (LABELS[classIndex] !in enabledCategories) continue
+            if (classIndex < 0) continue
+            val label = LABELS[classIndex]
+            if (label !in enabledCategories) continue
+            if (confidence < (categoryThresholds[label] ?: threshold).coerceIn(0.05f, 0.95f)) continue
             val centerX = buffer.get(index)
             val centerY = buffer.get(CANDIDATES + index)
             val width = buffer.get(2 * CANDIDATES + index)

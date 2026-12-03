@@ -960,6 +960,11 @@ class MainActivity : ComponentActivity() {
             .put("disableWarningWhenHeadphones", player.disableWarningWhenHeadphones)
             .put("smartProtectionEnabled", player.smartProtectionEnabled)
             .put("smartProtectionConfidence", player.smartProtectionConfidence.toDouble())
+            .put("smartProtectionAnusConfidence", player.smartProtectionAnusConfidence ?: JSONObject.NULL)
+            .put("smartProtectionMakeLoveConfidence", player.smartProtectionMakeLoveConfidence ?: JSONObject.NULL)
+            .put("smartProtectionNippleConfidence", player.smartProtectionNippleConfidence ?: JSONObject.NULL)
+            .put("smartProtectionPenisConfidence", player.smartProtectionPenisConfidence ?: JSONObject.NULL)
+            .put("smartProtectionVaginaConfidence", player.smartProtectionVaginaConfidence ?: JSONObject.NULL)
             .put("playerControlVisibility", player.playerControlVisibility)
             .put("showPlayerFileName", player.showPlayerFileName)
             .put("showPlayerSourceFolder", player.showPlayerSourceFolder)
@@ -999,6 +1004,11 @@ class MainActivity : ComponentActivity() {
         fun JSONObject.int(key: String, current: Int) = if (has(key)) optInt(key, current) else current
         fun JSONObject.long(key: String, current: Long) = if (has(key)) optLong(key, current) else current
         fun JSONObject.float(key: String, current: Float) = if (has(key)) optDouble(key, current.toDouble()).toFloat() else current
+        fun JSONObject.nullableFloat(key: String, current: Float?): Float? = when {
+            !has(key) -> current
+            isNull(key) -> null
+            else -> optDouble(key, current?.toDouble() ?: 0.45).toFloat().coerceIn(0.15f, 0.85f)
+        }
         fun JSONObject.string(key: String, current: String) = if (has(key)) optString(key, current) else current
 
         val oldGallery = galleryPreferences
@@ -1040,6 +1050,11 @@ class MainActivity : ComponentActivity() {
             disableWarningWhenHeadphones = json.bool("disableWarningWhenHeadphones", oldPlayer.disableWarningWhenHeadphones),
             smartProtectionEnabled = json.bool("smartProtectionEnabled", oldPlayer.smartProtectionEnabled),
             smartProtectionConfidence = json.float("smartProtectionConfidence", oldPlayer.smartProtectionConfidence).coerceIn(0.15f, 0.85f),
+            smartProtectionAnusConfidence = json.nullableFloat("smartProtectionAnusConfidence", oldPlayer.smartProtectionAnusConfidence),
+            smartProtectionMakeLoveConfidence = json.nullableFloat("smartProtectionMakeLoveConfidence", oldPlayer.smartProtectionMakeLoveConfidence),
+            smartProtectionNippleConfidence = json.nullableFloat("smartProtectionNippleConfidence", oldPlayer.smartProtectionNippleConfidence),
+            smartProtectionPenisConfidence = json.nullableFloat("smartProtectionPenisConfidence", oldPlayer.smartProtectionPenisConfidence),
+            smartProtectionVaginaConfidence = json.nullableFloat("smartProtectionVaginaConfidence", oldPlayer.smartProtectionVaginaConfidence),
             playerControlVisibility = json.string("playerControlVisibility", oldPlayer.playerControlVisibility).take(10000),
             showPlayerFileName = json.bool("showPlayerFileName", oldPlayer.showPlayerFileName),
             showPlayerSourceFolder = json.bool("showPlayerSourceFolder", oldPlayer.showPlayerSourceFolder),
@@ -3073,11 +3088,20 @@ private fun makeCensorFrame(frame: Bitmap, intensity: Int, blur: Boolean): Bitma
     return result
 }
 
+private fun PlayerPreferencesEntity.smartProtectionCategoryThresholds(): Map<String, Float> = buildMap {
+    smartProtectionAnusConfidence?.let { put("anus", it) }
+    smartProtectionMakeLoveConfidence?.let { put("make_love", it) }
+    smartProtectionNippleConfidence?.let { put("nipple", it) }
+    smartProtectionPenisConfidence?.let { put("penis", it) }
+    smartProtectionVaginaConfidence?.let { put("vagina", it) }
+}
+
 @Composable
 private fun SmartProtectionOverlay(
     texture: TextureView?,
     enabled: Boolean,
     confidence: Float,
+    categoryThresholds: Map<String, Float>,
     enabledCategories: Set<String>,
     censorStyle: String,
     censorIntensity: Int,
@@ -3130,7 +3154,7 @@ private fun SmartProtectionOverlay(
         latestReverseCensorBitmap.value?.takeIf { !it.isRecycled }?.recycle()
         latestCustomCensorBitmap.value?.takeIf { !it.isRecycled }?.recycle()
     } }
-    LaunchedEffect(texture, enabled, confidence, enabledCategories, videoKey) {
+    LaunchedEffect(texture, enabled, confidence, categoryThresholds, enabledCategories, videoKey) {
         detections = emptyList()
         censorPatches.forEach {
             if (!it.bitmap.isRecycled) it.bitmap.recycle()
@@ -3162,7 +3186,7 @@ private fun SmartProtectionOverlay(
                 }
                 if (frame != null) {
                     try {
-                        val result = detector.detect(frame, confidence, enabledCategories)
+                        val result = detector.detect(frame, confidence, enabledCategories, categoryThresholds)
                         val refinedDetections = tightenCensorBounds(frame, result.detections)
                         val currentDetections = when {
                             refinedDetections.isNotEmpty() -> {
@@ -3221,7 +3245,7 @@ private fun SmartProtectionOverlay(
                         if (now - last >= 60_000L && lastInferenceLog.compareAndSet(last, now)) {
                             AppDiagnostics.recordInformation(context, "Smart Protection", "YOLO inference timing",
                                 "A local frame inference completed",
-                                "model=${if (result.usedSegmentation) SmartProtectionDetector.SEGMENTATION_ASSET_NAME else SmartProtectionDetector.MODEL_NAME}; segmentation=${result.usedSegmentation}; elapsed_ms=${result.elapsedMs}; frame=${frame.width}x${frame.height}; confidence=$confidence; enabled_categories=${enabledCategories.size}")
+                                "model=${if (result.usedSegmentation) SmartProtectionDetector.SEGMENTATION_ASSET_NAME else SmartProtectionDetector.MODEL_NAME}; segmentation=${result.usedSegmentation}; provider=${result.executionProvider}; elapsed_ms=${result.elapsedMs}; frame=${frame.width}x${frame.height}; confidence=$confidence; enabled_categories=${enabledCategories.size}")
                         }
                         error = null
                         analyzed = true
@@ -3799,6 +3823,7 @@ private fun InAppVideoPlayer(
             texture = playerTextureView,
             enabled = preferences.smartProtectionEnabled,
             confidence = preferences.smartProtectionConfidence,
+            categoryThresholds = preferences.smartProtectionCategoryThresholds(),
             enabledCategories = buildSet {
                 if (preferences.protectAnus) add("anus")
                 if (preferences.protectMakeLove) add("make_love")
@@ -4728,6 +4753,37 @@ private fun GallerySettingsDialog(
                         }, valueRange = 0.15f..0.85f)
                         Text("Lower values cover more detections and may include false positives. Higher values are more selective and can miss some regions.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        SettingsSectionTitle("Category sensitivity", "Each category inherits the overall sensitivity until you adjust it here.")
+                        listOf(
+                            Triple("Anus", "anus", playerPreferences.smartProtectionAnusConfidence),
+                            Triple("Make love", "make_love", playerPreferences.smartProtectionMakeLoveConfidence),
+                            Triple("Nipple", "nipple", playerPreferences.smartProtectionNippleConfidence),
+                            Triple("Penis", "penis", playerPreferences.smartProtectionPenisConfidence),
+                            Triple("Vagina", "vagina", playerPreferences.smartProtectionVaginaConfidence)
+                        ).forEach { (name, label, customThreshold) ->
+                            val effectiveThreshold = customThreshold ?: playerPreferences.smartProtectionConfidence
+                            Text("$name · ${"%.2f".format(effectiveThreshold)}${if (customThreshold == null) " · overall" else ""}",
+                                style = MaterialTheme.typography.bodyMedium)
+                            Slider(value = effectiveThreshold, onValueChange = { value ->
+                                val threshold = value.coerceIn(0.15f, 0.85f)
+                                onSavePlayerPreferences(when (label) {
+                                    "anus" -> playerPreferences.copy(smartProtectionAnusConfidence = threshold)
+                                    "make_love" -> playerPreferences.copy(smartProtectionMakeLoveConfidence = threshold)
+                                    "nipple" -> playerPreferences.copy(smartProtectionNippleConfidence = threshold)
+                                    "penis" -> playerPreferences.copy(smartProtectionPenisConfidence = threshold)
+                                    else -> playerPreferences.copy(smartProtectionVaginaConfidence = threshold)
+                                })
+                            }, valueRange = 0.15f..0.85f)
+                            if (customThreshold != null) TextButton(onClick = {
+                                onSavePlayerPreferences(when (label) {
+                                    "anus" -> playerPreferences.copy(smartProtectionAnusConfidence = null)
+                                    "make_love" -> playerPreferences.copy(smartProtectionMakeLoveConfidence = null)
+                                    "nipple" -> playerPreferences.copy(smartProtectionNippleConfidence = null)
+                                    "penis" -> playerPreferences.copy(smartProtectionPenisConfidence = null)
+                                    else -> playerPreferences.copy(smartProtectionVaginaConfidence = null)
+                                })
+                            }) { Text("Use overall sensitivity") }
+                        }
                         SettingsSectionTitle("Model coverage")
                         Text("${SmartProtectionDetector.MODEL_NAME} · ${SmartProtectionDetector.MODEL_LICENSE}\n${SmartProtectionDetector.LABELS.joinToString(" · ")}",
                             style = MaterialTheme.typography.bodyMedium)
@@ -6369,6 +6425,7 @@ private fun ShortsFeed(
                 texture = shortsTextureView,
                 enabled = playerPreferences.smartProtectionEnabled && isActive,
                 confidence = playerPreferences.smartProtectionConfidence,
+                categoryThresholds = playerPreferences.smartProtectionCategoryThresholds(),
                 enabledCategories = buildSet {
                     if (playerPreferences.protectAnus) add("anus")
                     if (playerPreferences.protectMakeLove) add("make_love")

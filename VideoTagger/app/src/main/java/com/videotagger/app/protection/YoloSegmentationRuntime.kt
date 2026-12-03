@@ -1,20 +1,26 @@
 package com.videotagger.app.protection
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtException
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
+import com.videotagger.app.diagnostics.AppDiagnostics
 import java.io.File
 import java.nio.FloatBuffer
 
 /** ONNX Runtime adapter which discovers the actual exported YOLO segmentation tensor names/shapes. */
-class YoloSegmentationRuntime(modelFile: File, private val labels: List<String>) : AutoCloseable {
+class YoloSegmentationRuntime(context: Context, private val modelFile: File, private val labels: List<String>) : AutoCloseable {
+    private val appContext = context.applicationContext
     private val environment = OrtEnvironment.getEnvironment()
-    private val session: OrtSession
+    private var session: OrtSession
+    var executionProvider: String = "CPU"
+        private set
     private val inputName: String
     private val inputWidth: Int
     private val inputHeight: Int
@@ -22,9 +28,9 @@ class YoloSegmentationRuntime(modelFile: File, private val labels: List<String>)
     init {
         require(modelFile.isFile && modelFile.length() >= MIN_MODEL_BYTES) { "Segmentation ONNX model is missing or too small." }
         require(labels.isNotEmpty()) { "Segmentation model class list is empty." }
-        val options = OrtSession.SessionOptions().apply { setIntraOpNumThreads(2) }
-        session = try { environment.createSession(modelFile.absolutePath, options) }
-        finally { options.close() }
+        val loaded = SmartProtectionSessionFactory.create(appContext, modelFile, "Smart Protection segmentation")
+        session = loaded.session
+        executionProvider = loaded.provider
         val input = session.inputInfo.entries.singleOrNull()
             ?: run { session.close(); error("Segmentation model must have exactly one input tensor.") }
         inputName = input.key
@@ -40,13 +46,28 @@ class YoloSegmentationRuntime(modelFile: File, private val labels: List<String>)
         }
     }
 
-    fun detect(frame: Bitmap, threshold: Float, enabledCategories: Set<String>): List<YoloSegmentationInstance> {
+    fun detect(frame: Bitmap, threshold: Float, enabledCategories: Set<String>,
+               categoryThresholds: Map<String, Float>): List<YoloSegmentationInstance> {
         require(frame.width > 0 && frame.height > 0)
         val pixels = preprocess(frame)
         val tensor = OnnxTensor.createTensor(environment, FloatBuffer.wrap(pixels),
             longArrayOf(1, 3, inputHeight.toLong(), inputWidth.toLong()))
         try {
-            session.run(mapOf(inputName to tensor)).use { output ->
+            val output = try {
+                session.run(mapOf(inputName to tensor))
+            } catch (error: OrtException) {
+                if (executionProvider == "CPU") throw error
+                AppDiagnostics.recordWarning(appContext, "Smart Protection", "Running accelerated segmentation",
+                    "Hardware provider failed during inference; retrying on CPU",
+                    "provider=$executionProvider; ${error.message.orEmpty()}")
+                session.close()
+                val cpuSession = SmartProtectionSessionFactory.create(appContext, modelFile,
+                    "Smart Protection segmentation", forceCpu = true)
+                session = cpuSession.session
+                executionProvider = cpuSession.provider
+                session.run(mapOf(inputName to tensor))
+            }
+            output.use {
                 var detectionTensor: OnnxTensor? = null
                 var prototypeTensor: OnnxTensor? = null
                 var detectionShape: LongArray? = null
@@ -63,7 +84,7 @@ class YoloSegmentationRuntime(modelFile: File, private val labels: List<String>)
                 return YoloSegmentationDecoder(labels, inputWidth, inputHeight).decode(
                     det.floatBuffer.toFloatArray(), detectionShape ?: det.info.shape,
                     proto.floatBuffer.toFloatArray(), prototypeShape ?: proto.info.shape,
-                    frame.width, frame.height, threshold, enabledCategories
+                    frame.width, frame.height, threshold, enabledCategories, categoryThresholds
                 )
             }
         } finally { tensor.close() }
