@@ -179,6 +179,7 @@ import com.videotagger.app.browser.YtDlpEngine
 import com.videotagger.app.browser.YtDlpExtraction
 import com.videotagger.app.browser.YtDlpFormat
 import com.videotagger.app.protection.SmartProtectionDetector
+import com.videotagger.app.protection.SmartProtectionTuning
 import com.videotagger.app.protection.SmartProtectionGpuEffect
 import com.videotagger.app.protection.SmartProtectionGpuState
 import com.videotagger.app.protection.SmartProtectionModelManager

@@ -106,7 +106,7 @@ class SmartProtectionGpuState {
      * made from a frame up to [LOOKAHEAD_MS] ahead is accepted when nothing older exists. Frames with no
      * matching detection get an empty mask.
      */
-    @Synchronized fun maskFor(presentationTimeUs: Long): SmartProtectionMaskEntry {
+    @Synchronized internal fun maskFor(presentationTimeUs: Long): SmartProtectionMaskEntry {
         val ptsMs = presentationTimeUs / 1000L
         for (i in timeline.indices.reversed()) {
             if (timeline[i].positionMs <= ptsMs) return timeline[i]
