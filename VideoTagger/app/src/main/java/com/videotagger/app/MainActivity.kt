@@ -3233,6 +3233,15 @@ private fun PlayerPreferencesEntity.smartProtectionCategoryThresholds(): Map<Str
     smartProtectionVaginaConfidence?.let { put("vagina", it) }
 }
 
+private data class SmartOverlaySettings(
+    val confidence: Float,
+    val categoryThresholds: Map<String, Float>,
+    val enabledCategories: Set<String>,
+    val areaMode: String,
+    val samplingIntervalMs: Int,
+    val resizeMode: Int
+)
+
 @Composable
 private fun SmartProtectionOverlay(
     gpuState: SmartProtectionGpuState,
@@ -3332,10 +3341,17 @@ private fun SmartProtectionOverlay(
         gpuState.setCustomImage(null)
         customCensorBitmap?.takeIf { !it.isRecycled }?.recycle()
     } }
-    LaunchedEffect(texture, playbackPlayer, enabled, confidence, categoryThresholds, enabledCategories, areaMode,
-        samplingIntervalMs, videoKey, resizeMode) {
+    // Settings are read live through rememberUpdatedState, so changing them doesn't restart the loop.
+    // The loop restarts only when the texture, player, enabled state or video changes.
+    val latestSettings = rememberUpdatedState(SmartOverlaySettings(confidence, categoryThresholds, enabledCategories,
+        areaMode, samplingIntervalMs, resizeMode))
+    LaunchedEffect(texture, playbackPlayer, enabled, videoKey) {
+        val settings by latestSettings
+        val loopId = java.util.UUID.randomUUID().toString().take(6)
+        AppDiagnostics.recordInformation(context, "Smart Protection", "Detection loop started",
+            "A detection loop started", "loop=$loopId; texture=${System.identityHashCode(texture)}; player=${System.identityHashCode(playbackPlayer)}")
         detections = emptyList()
-        gpuState.setDetections(emptyList(), areaMode == "ACCURATE")
+        gpuState.setDetections(emptyList(), settings.areaMode == "ACCURATE")
         error = null
         analyzed = false
         inferenceTimeMs = 0L
@@ -3357,7 +3373,7 @@ private fun SmartProtectionOverlay(
             for (captured in frames) {
                 try {
                     val frame = captured.bitmap
-                    val result = detector.detect(frame, confidence, enabledCategories, categoryThresholds)
+                    val result = detector.detect(frame, settings.confidence, settings.enabledCategories, settings.categoryThresholds)
                     val refineStarted = System.nanoTime()
                     val refinedDetections = tightenCensorBounds(frame, result.detections)
                     val refineMs = (System.nanoTime() - refineStarted) / 1_000_000L
@@ -3381,7 +3397,7 @@ private fun SmartProtectionOverlay(
                     // Tagged with the frame's playback position so the GPU effect shows it on the matching frame.
                     val videoSpace = mapToVideoFrame(currentDetections, captured.videoAspect,
                         frame.width.toFloat() / frame.height, captured.resizeMode)
-                    gpuState.setDetections(videoSpace, areaMode == "ACCURATE", frame.width, frame.height, captured.positionMs)
+                    gpuState.setDetections(videoSpace, settings.areaMode == "ACCURATE", frame.width, frame.height, captured.positionMs)
                     withContext(Dispatchers.Main) {
                         detections = currentDetections
                         inferenceTimeMs = result.elapsedMs
@@ -3394,7 +3410,7 @@ private fun SmartProtectionOverlay(
                     if (now - last >= 60_000L && lastInferenceLog.compareAndSet(last, now)) {
                         AppDiagnostics.recordInformation(context, "Smart Protection", "YOLO inference timing",
                             "A local frame inference completed",
-                            "model=${if (result.usedSegmentation) SmartProtectionDetector.SEGMENTATION_ASSET_NAME else SmartProtectionDetector.MODEL_NAME}; segmentation=${result.usedSegmentation}; provider=${result.executionProvider}; elapsed_ms=${result.elapsedMs}; ${result.stageTimings}; refine_ms=$refineMs; samples=$samples; misses=$misses; errors=$errorCount; frame=${frame.width}x${frame.height}; confidence=$confidence; enabled_categories=${enabledCategories.size}")
+                            "model=${if (result.usedSegmentation) SmartProtectionDetector.SEGMENTATION_ASSET_NAME else SmartProtectionDetector.MODEL_NAME}; segmentation=${result.usedSegmentation}; provider=${result.executionProvider}; elapsed_ms=${result.elapsedMs}; ${result.stageTimings}; refine_ms=$refineMs; samples=$samples; misses=$misses; errors=$errorCount; frame=${frame.width}x${frame.height}; confidence=${settings.confidence}; enabled_categories=${settings.enabledCategories.size}; loop=$loopId")
                     }
                 } catch (failure: Exception) {
                     if (failure is kotlinx.coroutines.CancellationException) throw failure
@@ -3404,13 +3420,13 @@ private fun SmartProtectionOverlay(
                         detections = emptyList()
                         analyzed = true
                     }
-                    gpuState.setDetections(emptyList(), areaMode == "ACCURATE", 1, 1, captured.positionMs)
+                    gpuState.setDetections(emptyList(), settings.areaMode == "ACCURATE", 1, 1, captured.positionMs)
                     val now = System.currentTimeMillis()
                     val last = lastProtectionErrorLog.get()
                     if (now - last >= 60_000L && lastProtectionErrorLog.compareAndSet(last, now)) {
                         AppDiagnostics.recordError(context, "Smart Protection", "Running detector",
                             "Local model inference failed", failure,
-                            contextDetails = "model=${SmartProtectionDetector.MODEL_NAME}; confidence=$confidence; enabled_categories=${enabledCategories.joinToString(",")}")
+                            contextDetails = "model=${SmartProtectionDetector.MODEL_NAME}; confidence=${settings.confidence}; enabled_categories=${settings.enabledCategories.joinToString(",")}")
                     }
                     delay(1200)
                 } finally {
@@ -3428,11 +3444,11 @@ private fun SmartProtectionOverlay(
                         (positionDelta < -120L || positionDelta > 2_000L)
                     if (seekDiscontinuity) {
                         detections = emptyList()
-                        gpuState.setDetections(emptyList(), areaMode == "ACCURATE")
+                        gpuState.setDetections(emptyList(), settings.areaMode == "ACCURATE")
                         missedScans = 0
                     }
                     lastObservedPositionMs = positionMs
-                    val adaptive = samplingIntervalMs == -1
+                    val adaptive = settings.samplingIntervalMs == -1
                     if (adaptive) {
                         adaptiveCaptureMaxDimension = when {
                             adaptiveCaptureMaxDimension == 960 && inferenceTimeMs > 650L -> 800
@@ -3447,9 +3463,9 @@ private fun SmartProtectionOverlay(
                     val frameWidth = (surface.width * ratio).roundToInt().coerceAtLeast(1)
                     val frameHeight = (surface.height * ratio).roundToInt().coerceAtLeast(1)
                     val intervalMs = when {
-                        samplingIntervalMs == 0 -> 0L
+                        settings.samplingIntervalMs == 0 -> 0L
                         adaptive -> inferenceTimeMs.coerceIn(250L, 1_000L)
-                        else -> samplingIntervalMs.coerceIn(50, 1_000).toLong()
+                        else -> settings.samplingIntervalMs.coerceIn(50, 1_000).toLong()
                     }
                     val due = lastAnalyzedPositionMs == Long.MIN_VALUE || seekDiscontinuity ||
                         (intervalMs == 0L && positionMs != lastAnalyzedPositionMs) ||
@@ -3467,7 +3483,7 @@ private fun SmartProtectionOverlay(
                                     videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio / videoSize.height
                                 } else 0f
                                 if (videoSize.unappliedRotationDegrees % 180 != 0 && videoAspect > 0f) videoAspect = 1f / videoAspect
-                                if (!frames.trySend(SmartCapturedFrame(target, positionMs, videoAspect, resizeMode)).isSuccess) pool.release(target)
+                                if (!frames.trySend(SmartCapturedFrame(target, positionMs, videoAspect, settings.resizeMode)).isSuccess) pool.release(target)
                             }
                         } catch (failure: Exception) {
                             if (failure is kotlinx.coroutines.CancellationException) throw failure
@@ -3484,6 +3500,8 @@ private fun SmartProtectionOverlay(
                 delay(50)
             }
         } finally {
+            AppDiagnostics.recordInformation(context, "Smart Protection", "Detection loop stopped",
+                "A detection loop stopped", "loop=$loopId")
             frames.cancel()
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { worker.join() }
             pool.close()
