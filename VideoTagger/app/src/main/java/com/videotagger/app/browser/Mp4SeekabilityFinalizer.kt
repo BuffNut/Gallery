@@ -24,7 +24,7 @@ internal object Mp4SeekabilityFinalizer {
         if (!layout.hasMoof && layout.moovOffset < layout.firstMdatOffset) return Outcome(source, remuxed = false)
 
         val output = File(source.parentFile, "${source.nameWithoutExtension}.seekable.mp4")
-        runCatching {
+        return runCatching {
             if (output.exists()) output.delete()
             remux(source, output)
             val finalizedLayout = inspect(output)

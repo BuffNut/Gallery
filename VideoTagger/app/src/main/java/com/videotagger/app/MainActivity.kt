@@ -4694,7 +4694,7 @@ private fun LibrarySettingsPreview(videos: List<VideoEntry>, preferences: Galler
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
                             Text(buildList {
                                 if (preferences.showGridDuration) video.durationMs?.let { add(formatTime(it)) }
-                                if (preferences.showGridResolution) video.width?.let { w -> video.height?.let { add("${w}×${h}") } }
+                                if (preferences.showGridResolution) video.width?.let { w -> video.height?.let { h -> add("${w}x${h}") } }
                                 if (preferences.showGridSize) add(formatBytes(video.size))
                             }.joinToString(" · "), style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -7198,6 +7198,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         )
     }
 }
+}
 
 private val VIDEO_DETECTION_SCRIPT = """(function(){
   var xHosts=['x.com','www.x.com','twitter.com','www.twitter.com'];
@@ -7312,8 +7313,6 @@ private val VIDEO_DETECTION_SCRIPT = """(function(){
     target:firstVideo?postLink(firstPost||firstVideo.parentElement):location.href,
     mediaTitle:firstPost?(firstPost.innerText||'').trim().slice(0,160):document.title,thumbnail:thumb};
 })()"""
-
-}
 
 @Composable
 private fun PlayerRailAction(
