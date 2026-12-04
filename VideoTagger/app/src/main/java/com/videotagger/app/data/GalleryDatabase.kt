@@ -56,22 +56,28 @@ data class PlayerPreferencesEntity(
     @ColumnInfo(defaultValue = "0") val smartProtectionEnabled: Boolean = false,
     @ColumnInfo(defaultValue = "0.45") val smartProtectionConfidence: Float = 0.45f,
     @ColumnInfo(defaultValue = "NULL") val smartProtectionAnusConfidence: Float? = null,
-    @ColumnInfo(defaultValue = "NULL") val smartProtectionMakeLoveConfidence: Float? = null,
+    @ColumnInfo(defaultValue = "NULL") val smartProtectionNudeBreastsConfidence: Float? = null,
     @ColumnInfo(defaultValue = "NULL") val smartProtectionNippleConfidence: Float? = null,
     @ColumnInfo(defaultValue = "NULL") val smartProtectionPenisConfidence: Float? = null,
     @ColumnInfo(defaultValue = "NULL") val smartProtectionVaginaConfidence: Float? = null,
     @ColumnInfo(defaultValue = "1") val protectAnus: Boolean = true,
-    @ColumnInfo(defaultValue = "1") val protectMakeLove: Boolean = true,
+    @ColumnInfo(defaultValue = "1") val protectNudeBreasts: Boolean = true,
     @ColumnInfo(defaultValue = "1") val protectNipple: Boolean = true,
     @ColumnInfo(defaultValue = "1") val protectPenis: Boolean = true,
     @ColumnInfo(defaultValue = "1") val protectVagina: Boolean = true,
     @ColumnInfo(defaultValue = "1") val protectFace: Boolean = true,
     @ColumnInfo(defaultValue = "'SOLID'") val smartProtectionCensorStyle: String = "SOLID",
+    @ColumnInfo(defaultValue = "'ACCURATE'") val smartProtectionAreaMode: String = "ACCURATE",
     @ColumnInfo(defaultValue = "75") val smartProtectionCensorIntensity: Int = 75,
     @ColumnInfo(defaultValue = "-16777216") val smartProtectionCensorColor: Int = -16777216,
     @ColumnInfo(defaultValue = "''") val smartProtectionCustomImagePath: String = "",
+    @ColumnInfo(defaultValue = "'SINGLE'") val smartProtectionCustomImageMode: String = "SINGLE",
+    @ColumnInfo(defaultValue = "''") val smartProtectionCustomImageFolderUri: String = "",
+    @ColumnInfo(defaultValue = "'MANUAL'") val smartProtectionCustomImageRotation: String = "MANUAL",
+    @ColumnInfo(defaultValue = "15") val smartProtectionCustomImageIntervalSeconds: Int = 15,
     @ColumnInfo(defaultValue = "100") val smartProtectionCustomImageScale: Int = 100,
     @ColumnInfo(defaultValue = "0") val smartProtectionCustomImagePadding: Int = 0,
+    @ColumnInfo(defaultValue = "100") val smartProtectionCustomImageOpacity: Int = 100,
     @ColumnInfo(defaultValue = "0") val smartProtectionReverseMode: Boolean = false,
     @ColumnInfo(defaultValue = "1") val showPlayerFileName: Boolean = true,
     @ColumnInfo(defaultValue = "0") val showPlayerSourceFolder: Boolean = false,
@@ -374,7 +380,7 @@ interface TagDao {
     entities = [FolderSourceEntity::class, FolderRuleEntity::class, VideoEntity::class, TagEntity::class, VideoTagCrossRef::class,
         PlaybackPositionEntity::class, ShortsWatchedEntity::class, FolderPlaybackSettingsEntity::class,
         PlayerPreferencesEntity::class, ShortsPreferencesEntity::class, ShortsFilterRuleEntity::class, GalleryPreferencesEntity::class],
-    version = 22,
+    version = 27,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -543,6 +549,64 @@ abstract class GalleryDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE player_preferences ADD COLUMN protectFace INTEGER NOT NULL DEFAULT 1")
             }
         }
+        private val MIGRATION_22_23 = object : Migration(22, 23) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionAreaMode TEXT NOT NULL DEFAULT 'ACCURATE'")
+            }
+        }
+        private val MIGRATION_23_24 = object : Migration(23, 24) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionCustomImageOpacity INTEGER NOT NULL DEFAULT 100")
+            }
+        }
+        private val MIGRATION_24_25 = object : Migration(24, 25) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                data class Column(val name: String, val type: String, val notNull: Boolean, val defaultValue: String?, val primaryKey: Boolean)
+                val columns = ArrayList<Column>()
+                db.query("PRAGMA table_info(`player_preferences`)").use { cursor ->
+                    val nameIndex = cursor.getColumnIndexOrThrow("name")
+                    val typeIndex = cursor.getColumnIndexOrThrow("type")
+                    val notNullIndex = cursor.getColumnIndexOrThrow("notnull")
+                    val defaultIndex = cursor.getColumnIndexOrThrow("dflt_value")
+                    val primaryKeyIndex = cursor.getColumnIndexOrThrow("pk")
+                    while (cursor.moveToNext()) {
+                        val name = cursor.getString(nameIndex)
+                        if (name == "protectMakeLove" || name == "smartProtectionMakeLoveConfidence") continue
+                        columns += Column(name, cursor.getString(typeIndex), cursor.getInt(notNullIndex) != 0,
+                            if (cursor.isNull(defaultIndex)) null else cursor.getString(defaultIndex), cursor.getInt(primaryKeyIndex) != 0)
+                    }
+                }
+                check(columns.any { it.name == "id" && it.primaryKey }) { "player_preferences table is missing its primary key" }
+                val definitions = columns.joinToString(", ") { column ->
+                    val name = "`${column.name.replace("`", "``")}`"
+                    buildString {
+                        append(name).append(' ').append(column.type)
+                        if (column.notNull) append(" NOT NULL")
+                        column.defaultValue?.let { append(" DEFAULT ").append(it) }
+                        if (column.primaryKey) append(" PRIMARY KEY")
+                    }
+                }
+                val columnNames = columns.joinToString(", ") { "`${it.name.replace("`", "``")}`" }
+                db.execSQL("CREATE TABLE `player_preferences_new` ($definitions)")
+                db.execSQL("INSERT INTO `player_preferences_new` ($columnNames) SELECT $columnNames FROM `player_preferences`")
+                db.execSQL("DROP TABLE `player_preferences`")
+                db.execSQL("ALTER TABLE `player_preferences_new` RENAME TO `player_preferences`")
+            }
+        }
+        private val MIGRATION_25_26 = object : Migration(25, 26) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionNudeBreastsConfidence REAL DEFAULT NULL")
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN protectNudeBreasts INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+        private val MIGRATION_26_27 = object : Migration(26, 27) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionCustomImageMode TEXT NOT NULL DEFAULT 'SINGLE'")
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionCustomImageFolderUri TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionCustomImageRotation TEXT NOT NULL DEFAULT 'MANUAL'")
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionCustomImageIntervalSeconds INTEGER NOT NULL DEFAULT 15")
+            }
+        }
 
         @Volatile private var instance: GalleryDatabase? = null
 
@@ -551,7 +615,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                 context.applicationContext,
                 GalleryDatabase::class.java,
                 "gallery-library.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27).build().also { instance = it }
         }
     }
 }

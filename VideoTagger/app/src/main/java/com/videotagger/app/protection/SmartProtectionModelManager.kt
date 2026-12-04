@@ -48,6 +48,8 @@ object SmartProtectionModelManager {
     internal val models = listOf(
         SmartProtectionModelSpec("nipple", "nsfw-seg-breast-s.onnx", listOf("breast", "areola", "nipple"), "nipple",
             40_516_239L, "88fe160bc203e2cb6362e767e814e08f6702ef3cf35c6a237862a2ea39fda715"),
+        SmartProtectionModelSpec("nude_breasts", "nsfw-seg-breast-s.onnx", listOf("breast", "areola", "nipple"), "nude_breasts",
+            40_516_239L, "88fe160bc203e2cb6362e767e814e08f6702ef3cf35c6a237862a2ea39fda715"),
         SmartProtectionModelSpec("vagina", "nsfw-seg-vagina-s.onnx", listOf("vagina"), "vagina",
             40_513_115L, "75426f1c41e9dc41c5859af6697b895e98587603ea2e4957ebaca9e102bc4ba4"),
         SmartProtectionModelSpec("penis", "nsfw-seg-penis-s.onnx", listOf("penis"), "penis",
@@ -62,7 +64,7 @@ object SmartProtectionModelManager {
             .let { it.isFile && it.length() == spec.bytes }
 
     internal fun requestInstall(context: Context, enabledCategories: Set<String>, retry: Boolean = false) {
-        val needed = modelsFor(enabledCategories)
+        val needed = modelsFor(enabledCategories).distinctBy { it.fileName }
         if (needed.isEmpty()) return
         if (!retry && needed.all { isInstalled(context, it) }) return
         synchronized(jobGuard) {
@@ -90,7 +92,7 @@ object SmartProtectionModelManager {
     }
 
     /** Copies required packaged weights off the player analysis coroutine so box detection stays responsive. */
-    fun installedModelCount(context: Context): Int = models.count { spec ->
+    fun installedModelCount(context: Context): Int = models.distinctBy { it.fileName }.count { spec ->
         File(context.applicationContext.filesDir, "smart_protection/models/${spec.fileName}")
             .let { it.isFile && it.length() == spec.bytes }
     }

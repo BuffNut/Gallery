@@ -18,6 +18,8 @@ import com.google.mlkit.vision.face.FaceContour
 import com.google.mlkit.vision.face.FaceDetector
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.FloatBuffer
@@ -47,7 +49,7 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
     private var loadError: String? = null
     @Volatile private var closed = false
 
-    suspend fun detect(frame: Bitmap, threshold: Float, enabledCategories: Set<String> = (LABELS + "face").toSet(),
+    suspend fun detect(frame: Bitmap, threshold: Float, enabledCategories: Set<String> = (ACTIVE_BOX_CATEGORIES + "face").toSet(),
                        categoryThresholds: Map<String, Float> = emptyMap()): Result = withContext(Dispatchers.Default) {
         check(!closed) { "Protection detector is closed" }
         val started = System.nanoTime()
@@ -57,73 +59,105 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         val providers = LinkedHashSet<String>()
         val notices = ArrayList<String>()
         var usedSegmentation = false
-        for (spec in SmartProtectionModelManager.modelsFor(enabledCategories)) {
+        val segmentationSpecs = SmartProtectionModelManager.modelsFor(enabledCategories).groupBy { it.fileName }
+        for ((fileName, specs) in segmentationSpecs) {
+            val spec = specs.first()
+            currentCoroutineContext().ensureActive()
             if (!SmartProtectionModelManager.isInstalled(appContext, spec)) continue
             try {
-                val segmenter = synchronized(lock) { segmentationRuntimes[spec.id] } ?: run {
+                val segmenter = synchronized(lock) { segmentationRuntimes[fileName] } ?: run {
                     val modelFile = SmartProtectionModelManager.ensureInstalled(appContext, spec)
-                    synchronized(lock) { segmentationRuntimes[spec.id] ?: YoloSegmentationRuntime(appContext, modelFile, spec.sourceClasses)
-                        .also { segmentationRuntimes[spec.id] = it } }
+                    synchronized(lock) {
+                        checkOpen()
+                        segmentationRuntimes[fileName] ?: YoloSegmentationRuntime(appContext, modelFile, spec.sourceClasses)
+                        .also { segmentationRuntimes[fileName] = it } }
                 }
-                val selectedClasses = setOf(spec.category).intersect(spec.sourceClasses.toSet())
-                val instances = segmenter.detect(frame, threshold, selectedClasses, categoryThresholds)
+                val selectedClasses = specs.flatMap { modelSpec ->
+                    when (modelSpec.category) {
+                        "nude_breasts" -> listOf("breast")
+                        "nipple" -> listOf("nipple", "areola")
+                        else -> listOf(modelSpec.category)
+                    }
+                }.toSet().intersect(spec.sourceClasses.toSet())
+                val modelThresholds = categoryThresholds.toMutableMap().apply {
+                    categoryThresholds["nude_breasts"]?.let { put("breast", it) }
+                    categoryThresholds["nipple"]?.let { put("areola", it) }
+                }
+                currentCoroutineContext().ensureActive()
+                val instances = synchronized(lock) {
+                    checkOpen()
+                    segmenter.detect(frame, threshold, selectedClasses, modelThresholds)
+                }
                 detections += instances.map { instance ->
-                    Detection(instance.label, instance.confidence, instance.left, instance.top,
+                    Detection(when (instance.label) {
+                        "breast" -> "nude_breasts"
+                        "areola" -> "nipple"
+                        else -> instance.label
+                    },
+                        instance.confidence, instance.left, instance.top,
                         instance.right, instance.bottom, instance.mask)
                 }
-                protectedByMask += spec.category
+                protectedByMask += specs.map { it.category }
                 providers += segmenter.executionProvider
                 usedSegmentation = true
             } catch (failure: Exception) {
                 if (failure is kotlinx.coroutines.CancellationException) throw failure
-                notices += "${spec.category} segmentation unavailable; using box detection"
+                val categories = specs.joinToString(", ") { it.category }
+                notices += "$categories segmentation unavailable; using box detection"
                 AppDiagnostics.recordWarning(appContext, "Smart Protection", "Running specialized segmentation model",
                     "A category-specific model failed; the built-in detector will cover that category instead",
-                    "model=${spec.fileName}; ${failure.message.orEmpty()}")
+                    "model=$fileName; categories=$categories; ${failure.message.orEmpty()}")
             }
         }
 
         val uncovered = enabledCategories - protectedByMask
         if (uncovered.isNotEmpty()) {
-            val legacy = try { synchronized(lock) { loadSegmentationRuntimeIfAvailable() } } catch (failure: Exception) {
+            currentCoroutineContext().ensureActive()
+            val legacy = try { synchronized(lock) { checkOpen(); loadSegmentationRuntimeIfAvailable() } } catch (failure: Exception) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
                 notices += "Legacy segmentation unavailable; using box detection"
                 null
             }
             if (legacy != null) {
                 try {
-                    val instances = legacy.detect(frame, threshold, uncovered, categoryThresholds)
+                    val instances = synchronized(lock) {
+                        checkOpen()
+                        legacy.detect(frame, threshold, uncovered, categoryThresholds)
+                    }
                     detections += instances.map { instance -> Detection(instance.label, instance.confidence,
                         instance.left, instance.top, instance.right, instance.bottom, instance.mask) }
                     protectedByMask += uncovered
                     providers += legacy.executionProvider
                     usedSegmentation = true
                 } catch (failure: Exception) {
+                    if (failure is kotlinx.coroutines.CancellationException) throw failure
                     notices += "Legacy segmentation failed; using box detection"
                 }
             }
         }
 
+        currentCoroutineContext().ensureActive()
         val boxCategories = enabledCategories - protectedByMask
         if (boxCategories.isNotEmpty()) {
-            val model = synchronized(lock) { session ?: createSession().also { session = it } }
             val input = preprocess(frame)
             val tensor = OnnxTensor.createTensor(OrtEnvironment.getEnvironment(), FloatBuffer.wrap(input), longArrayOf(1, 3, INPUT_SIZE.toLong(), INPUT_SIZE.toLong()))
             try {
-                val output = try {
-                    model.run(mapOf(INPUT_NAME to tensor))
-                } catch (error: OrtException) {
-                    val failedProvider = synchronized(lock) { sessionProvider }
-                    if (failedProvider == "CPU") throw error
-                    AppDiagnostics.recordWarning(appContext, "Smart Protection", "Running accelerated inference",
-                        "Hardware provider failed during inference; retrying on CPU",
-                        "provider=$failedProvider; model=${MODEL_NAME}; ${error.message.orEmpty()}")
-                    val cpuModel = synchronized(lock) {
+                currentCoroutineContext().ensureActive()
+                val output = synchronized(lock) {
+                    checkOpen()
+                    val model = session ?: createSession().also { session = it }
+                    try {
+                        model.run(mapOf(INPUT_NAME to tensor))
+                    } catch (error: OrtException) {
+                        if (sessionProvider == "CPU") throw error
+                        AppDiagnostics.recordWarning(appContext, "Smart Protection", "Running accelerated inference",
+                            "Hardware provider failed during inference; retrying on CPU",
+                            "provider=$sessionProvider; model=${MODEL_NAME}; ${error.message.orEmpty()}")
                         session?.close()
                         session = null
                         forceCpuProvider = true
-                        createSession().also { session = it }
+                        createSession().also { session = it }.run(mapOf(INPUT_NAME to tensor))
                     }
-                    cpuModel.run(mapOf(INPUT_NAME to tensor))
                 }
                 output.use { result ->
                     val tensorOutput = result.get(OUTPUT_NAME).orElseThrow { IllegalStateException("Model output '$OUTPUT_NAME' is missing") } as OnnxTensor
@@ -139,14 +173,15 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         }
         if ("face" in enabledCategories) {
             try {
-                val detector = synchronized(lock) {
-                    faceDetector ?: FaceDetection.getClient(FaceDetectorOptions.Builder()
+                val faces = synchronized(lock) {
+                    checkOpen()
+                    val detector = faceDetector ?: FaceDetection.getClient(FaceDetectorOptions.Builder()
                         .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
                         .setContourMode(FaceDetectorOptions.CONTOUR_MODE_ALL)
                         .setMinFaceSize(0.06f)
                         .build()).also { faceDetector = it }
+                    Tasks.await(detector.process(InputImage.fromBitmap(frame, 0)))
                 }
-                val faces = Tasks.await(detector.process(InputImage.fromBitmap(frame, 0)))
                 faces.forEach { face ->
                     val bounds = face.boundingBox
                     val contour = createFaceContourMask(face, frame.width, frame.height)
@@ -166,6 +201,7 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
             }
         }
         val activeSegmentationModels = SmartProtectionModelManager.modelsFor(enabledCategories)
+            .distinctBy { it.fileName }
             .filterNot { SmartProtectionModelManager.isInstalled(appContext, it) }
         if (activeSegmentationModels.isNotEmpty()) {
             val progress = SmartProtectionModelManager.progress.value
@@ -222,6 +258,10 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
     }
 
     fun initializationError(): String? = loadError
+
+    private fun checkOpen() {
+        if (closed) throw kotlinx.coroutines.CancellationException("Protection detector is closed")
+    }
 
     private fun loadSegmentationRuntimeIfAvailable(): YoloSegmentationRuntime? {
         if (segmentationChecked) {
@@ -382,7 +422,9 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         private const val MAX_FACE_MASK_PIXELS = MAX_FACE_MASK_DIMENSION.toLong() * MAX_FACE_MASK_DIMENSION
         private const val IOU_THRESHOLD = 0.45f
         private const val LETTERBOX_COLOR = 0xFF727272.toInt()
-        val LABELS = listOf("anus", "make_love", "nipple", "penis", "vagina")
+        /** Model output slot 1 is retained only to preserve the trained class indices; it is disabled in Gallery. */
+        val LABELS = listOf("anus", "__disabled_class_1", "nipple", "penis", "vagina")
+        private val ACTIVE_BOX_CATEGORIES = listOf("anus", "nipple", "penis", "vagina")
 
         fun segmentationModelAvailable(context: Context): Boolean {
             val file = File(context.applicationContext.filesDir, SEGMENTATION_MODEL_FILE)

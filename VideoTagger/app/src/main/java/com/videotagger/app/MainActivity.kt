@@ -546,6 +546,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val protectionCensorFolderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            val persisted = runCatching { contentResolver.takePersistableUriPermission(uri, flags); true }.getOrDefault(false)
+            val folder = DocumentFile.fromTreeUri(this, uri)
+            if (!persisted || folder?.isDirectory != true) {
+                Toast.makeText(this, "Could not keep access to that image folder. Choose another folder.", Toast.LENGTH_LONG).show()
+            } else {
+                savePlayerPreferences(playerPreferences.copy(
+                    smartProtectionCustomImageMode = "FOLDER",
+                    smartProtectionCustomImageFolderUri = uri.toString(),
+                    smartProtectionCensorStyle = "CUSTOM_IMAGE"
+                ))
+            }
+        }
+    }
+
     private val tagBackupCreator = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) exportTagBackup(uri)
     }
@@ -616,6 +633,7 @@ class MainActivity : ComponentActivity() {
                             hasAllFilesAccess = hasAllFilesAccess,
                             onAddInternalStorage = ::addInternalStorage,
                             onAddFolder = { folderPicker.launch(null) },
+                            onChooseProtectionFolder = { protectionCensorFolderPicker.launch(null) },
                             onRemoveFolder = ::removeSource,
                             onLoadSubfolders = ::loadSubfolders,
                             onSetSubfolderIncluded = ::setSubfolderIncluded,
@@ -697,6 +715,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onSavePosition = ::savePlaybackPosition,
                                 onSavePlayerPreferences = ::savePlayerPreferences,
+                                onChooseProtectionFolder = { protectionCensorFolderPicker.launch(null) },
                                 onEditTags = ::editTags,
                                 onClose = {
                                     playingIndex = -1
@@ -950,8 +969,27 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun savePlayerPreferences(preferences: PlayerPreferencesEntity) {
+        val previousFolder = playerPreferences.smartProtectionCustomImageFolderUri
+        val nextFolder = preferences.smartProtectionCustomImageFolderUri
+        val previousCensorImage = playerPreferences.smartProtectionCustomImagePath
+        if (previousFolder.isNotBlank() && previousFolder != nextFolder) {
+            runCatching {
+                val oldUri = Uri.parse(previousFolder)
+                contentResolver.persistedUriPermissions.filter { it.uri == oldUri }.forEach { permission ->
+                    var flags = 0
+                    if (permission.isReadPermission) flags = flags or Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    if (permission.isWritePermission) flags = flags or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    if (flags != 0) contentResolver.releasePersistableUriPermission(permission.uri, flags)
+                }
+            }
+        }
         playerPreferences = preferences
-        lifecycleScope.launch { database.playerPreferencesDao().save(preferences) }
+        lifecycleScope.launch {
+            database.playerPreferencesDao().save(preferences)
+            if (previousCensorImage.isNotBlank() && previousCensorImage != preferences.smartProtectionCustomImagePath) {
+                withContext(Dispatchers.IO) { File(previousCensorImage).delete() }
+            }
+        }
     }
 
     private fun saveGalleryPreferences(preferences: GalleryPreferencesEntity) {
@@ -1045,8 +1083,13 @@ class MainActivity : ComponentActivity() {
             .put("disableWarningWhenHeadphones", player.disableWarningWhenHeadphones)
             .put("smartProtectionEnabled", player.smartProtectionEnabled)
             .put("smartProtectionConfidence", player.smartProtectionConfidence.toDouble())
+            .put("smartProtectionAreaMode", player.smartProtectionAreaMode)
+            .put("smartProtectionCustomImageOpacity", player.smartProtectionCustomImageOpacity)
+                .put("smartProtectionCustomImageMode", player.smartProtectionCustomImageMode)
+                .put("smartProtectionCustomImageRotation", player.smartProtectionCustomImageRotation)
+                .put("smartProtectionCustomImageIntervalSeconds", player.smartProtectionCustomImageIntervalSeconds)
             .put("smartProtectionAnusConfidence", player.smartProtectionAnusConfidence ?: JSONObject.NULL)
-            .put("smartProtectionMakeLoveConfidence", player.smartProtectionMakeLoveConfidence ?: JSONObject.NULL)
+            .put("smartProtectionNudeBreastsConfidence", player.smartProtectionNudeBreastsConfidence ?: JSONObject.NULL)
             .put("smartProtectionNippleConfidence", player.smartProtectionNippleConfidence ?: JSONObject.NULL)
             .put("smartProtectionPenisConfidence", player.smartProtectionPenisConfidence ?: JSONObject.NULL)
             .put("smartProtectionVaginaConfidence", player.smartProtectionVaginaConfidence ?: JSONObject.NULL)
@@ -1136,8 +1179,21 @@ class MainActivity : ComponentActivity() {
             disableWarningWhenHeadphones = json.bool("disableWarningWhenHeadphones", oldPlayer.disableWarningWhenHeadphones),
             smartProtectionEnabled = json.bool("smartProtectionEnabled", oldPlayer.smartProtectionEnabled),
             smartProtectionConfidence = json.float("smartProtectionConfidence", oldPlayer.smartProtectionConfidence).coerceIn(0.15f, 0.85f),
+            smartProtectionAreaMode = json.string("smartProtectionAreaMode", oldPlayer.smartProtectionAreaMode)
+                .takeIf { it in setOf("BOX", "ACCURATE") } ?: oldPlayer.smartProtectionAreaMode,
+            smartProtectionCustomImageOpacity = json.int("smartProtectionCustomImageOpacity", oldPlayer.smartProtectionCustomImageOpacity).coerceIn(0, 100),
+            // SAF grants are device-local and deliberately excluded from backups. Never restore
+            // folder mode without a usable persisted folder URI on this installation.
+            smartProtectionCustomImageMode = json.string("smartProtectionCustomImageMode", oldPlayer.smartProtectionCustomImageMode)
+                .takeIf { it in setOf("SINGLE", "FOLDER") }
+                ?.takeIf { it != "FOLDER" || oldPlayer.smartProtectionCustomImageFolderUri.isNotBlank() }
+                ?: if (oldPlayer.smartProtectionCustomImageFolderUri.isNotBlank()) oldPlayer.smartProtectionCustomImageMode else "SINGLE",
+            smartProtectionCustomImageRotation = json.string("smartProtectionCustomImageRotation", oldPlayer.smartProtectionCustomImageRotation)
+                .takeIf { it in setOf("EVERY_5_SECONDS", "EVERY_10_SECONDS", "EVERY_30_SECONDS", "EVERY_MINUTE", "EVERY_VIDEO", "EVERY_SESSION", "MANUAL", "CUSTOM_INTERVAL") }
+                ?: oldPlayer.smartProtectionCustomImageRotation,
+            smartProtectionCustomImageIntervalSeconds = json.int("smartProtectionCustomImageIntervalSeconds", oldPlayer.smartProtectionCustomImageIntervalSeconds).coerceIn(5, 3600),
             smartProtectionAnusConfidence = json.nullableFloat("smartProtectionAnusConfidence", oldPlayer.smartProtectionAnusConfidence),
-            smartProtectionMakeLoveConfidence = json.nullableFloat("smartProtectionMakeLoveConfidence", oldPlayer.smartProtectionMakeLoveConfidence),
+            smartProtectionNudeBreastsConfidence = json.nullableFloat("smartProtectionNudeBreastsConfidence", oldPlayer.smartProtectionNudeBreastsConfidence),
             smartProtectionNippleConfidence = json.nullableFloat("smartProtectionNippleConfidence", oldPlayer.smartProtectionNippleConfidence),
             smartProtectionPenisConfidence = json.nullableFloat("smartProtectionPenisConfidence", oldPlayer.smartProtectionPenisConfidence),
             smartProtectionVaginaConfidence = json.nullableFloat("smartProtectionVaginaConfidence", oldPlayer.smartProtectionVaginaConfidence),
@@ -1799,6 +1855,7 @@ private fun LibraryScreen(
     hasAllFilesAccess: Boolean,
     onAddInternalStorage: () -> Unit,
     onAddFolder: () -> Unit,
+    onChooseProtectionFolder: () -> Unit,
     onRemoveFolder: (FolderSource) -> Unit,
     onLoadSubfolders: (FolderSource, (List<SubfolderOption>) -> Unit) -> Unit,
     onSetSubfolderIncluded: (FolderSource, Uri, Boolean, (List<SubfolderOption>) -> Unit) -> Unit,
@@ -2163,6 +2220,7 @@ private fun LibraryScreen(
                 preferences = shortsPreferences, filterRules = shortsFilterRules,
                 playerPreferences = playerPreferences,
                 onSavePlayerPreferences = onSavePlayerPreferences,
+                onChooseProtectionFolder = onChooseProtectionFolder,
                 pendingQueue = pendingQueue,
                 onSetPendingQueue = onSetPendingQueue,
                 galleryPreferences = galleryPreferences,
@@ -2779,6 +2837,7 @@ private fun LibraryScreen(
         onPageChange = { settingsPage = it },
         galleryPreferences = galleryPreferences, onSaveGalleryPreferences = onSaveGalleryPreferences,
         playerPreferences = playerPreferences, onSavePlayerPreferences = onSavePlayerPreferences,
+        onChooseProtectionFolder = onChooseProtectionFolder,
         shortsPreferences = shortsPreferences, onSaveShortsPreferences = onSaveShortsPreferences,
         onFindDuplicates = { showAppSettings = false; showDuplicateResults = true; onFindDuplicates() },
         isFindingDuplicates = isFindingDuplicates,
@@ -3156,7 +3215,7 @@ private fun formatResolutionLabel(format: YtDlpFormat): String = formatResolutio
 
 /** Makes the reverse censor source once per sampled video frame, never per Compose draw. */
 private fun makeCensorFrame(frame: Bitmap, intensity: Int, blur: Boolean): Bitmap {
-    val reduction = (1f - intensity.coerceIn(1, 100) / 100f).coerceIn(0.08f, 0.65f)
+    val reduction = censorDownscaleFraction(intensity)
     val width = (frame.width * reduction).roundToInt().coerceAtLeast(2)
     val height = (frame.height * reduction).roundToInt().coerceAtLeast(2)
     val reduced = Bitmap.createScaledBitmap(frame, width, height, false)
@@ -3165,28 +3224,55 @@ private fun makeCensorFrame(frame: Bitmap, intensity: Int, blur: Boolean): Bitma
     return result
 }
 
+private fun censorDownscaleFraction(intensity: Int): Float {
+    val strength = intensity.coerceIn(1, 200)
+    return if (strength <= 100) (1f - strength / 100f).coerceIn(0.08f, 0.65f)
+    else (0.08f - ((strength - 100) / 100f) * 0.06f).coerceAtLeast(0.02f)
+}
+
 private fun PlayerPreferencesEntity.smartProtectionCategoryThresholds(): Map<String, Float> = buildMap {
     smartProtectionAnusConfidence?.let { put("anus", it) }
-    smartProtectionMakeLoveConfidence?.let { put("make_love", it) }
+    smartProtectionNudeBreastsConfidence?.let { put("nude_breasts", it) }
     smartProtectionNippleConfidence?.let { put("nipple", it) }
     smartProtectionPenisConfidence?.let { put("penis", it) }
     smartProtectionVaginaConfidence?.let { put("vagina", it) }
 }
 
+/** Video frames are sampled from the TextureView, whose FIT layout can be smaller than PlayerView. */
+private fun textureBoundsInPlayer(playerView: PlayerView, textureView: TextureView): android.graphics.RectF? {
+    if (textureView.width <= 0 || textureView.height <= 0) return null
+    val bounds = android.graphics.RectF(0f, 0f, textureView.width.toFloat(), textureView.height.toFloat())
+    var child: View = textureView
+    while (true) {
+        val parent = child.parent as? View ?: return null
+        bounds.offset(child.left.toFloat(), child.top.toFloat())
+        if (parent === playerView) return bounds
+        child = parent
+    }
+}
+
 @Composable
 private fun SmartProtectionOverlay(
     texture: TextureView?,
+    videoContentBounds: android.graphics.RectF? = null,
     enabled: Boolean,
     confidence: Float,
     categoryThresholds: Map<String, Float>,
     enabledCategories: Set<String>,
     censorStyle: String,
+    areaMode: String,
     censorIntensity: Int,
     censorColor: Int,
     reverseMode: Boolean,
     customImagePath: String,
     customImageScale: Int,
     customImagePadding: Int,
+    customImageOpacity: Int,
+    customImageMode: String,
+    customImageFolderUri: String,
+    customImageRotation: String,
+    customImageIntervalSeconds: Int,
+    customImageRefreshToken: Int,
     videoKey: String,
     zoom: Float,
     pan: Offset,
@@ -3197,11 +3283,15 @@ private fun SmartProtectionOverlay(
     val detector = remember(context) { SmartProtectionDetector(context) }
     val modelProgress by SmartProtectionModelManager.progress.collectAsState()
     var customCensorBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var folderCensorImages by remember(customImageFolderUri) { mutableStateOf<List<Uri>>(emptyList()) }
+    var selectedFolderCensorImage by remember(customImageFolderUri) { mutableStateOf<Uri?>(null) }
+    var invalidFolderCensorImages by remember(customImageFolderUri) { mutableStateOf<Set<Uri>>(emptySet()) }
     val latestCensorStyle = rememberUpdatedState(censorStyle)
     val latestCensorIntensity = rememberUpdatedState(censorIntensity)
     val latestCensorColor = rememberUpdatedState(censorColor)
     val latestCustomImageScale = rememberUpdatedState(customImageScale)
     val latestCustomImagePadding = rememberUpdatedState(customImagePadding)
+    val latestCustomImageOpacity = rememberUpdatedState(customImageOpacity)
     val latestReverseMode = rememberUpdatedState(reverseMode)
     var detections by remember { mutableStateOf<List<SmartProtectionDetector.Detection>>(emptyList()) }
     var censorPatches by remember { mutableStateOf<List<SmartCensorPatch>>(emptyList()) }
@@ -3216,13 +3306,51 @@ private fun SmartProtectionOverlay(
     val lastProtectionErrorLog = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     val lastInferenceLog = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     val lastRenderLog = remember { java.util.concurrent.atomic.AtomicLong(0L) }
-    LaunchedEffect(customImagePath) {
-        customCensorBitmap?.recycle()
-        customCensorBitmap = null
-        if (customImagePath.isNotBlank()) {
-            val decoded = withContext(Dispatchers.IO) { decodeCustomCensorBitmap(customImagePath, 1024) }
-            if (isActive) customCensorBitmap = decoded else decoded?.recycle()
+    LaunchedEffect(customImageFolderUri) {
+        invalidFolderCensorImages = emptySet()
+        folderCensorImages = withContext(Dispatchers.IO) { scanCustomCensorFolderImages(context, customImageFolderUri) }
+    }
+    LaunchedEffect(customImageMode, folderCensorImages, customImageRotation, customImageIntervalSeconds,
+        if (customImageRotation == "EVERY_VIDEO") videoKey else "playback-session", customImageRefreshToken) {
+        if (customImageMode != "FOLDER" || folderCensorImages.isEmpty()) {
+            selectedFolderCensorImage = null
+            return@LaunchedEffect
         }
+        fun selectNext() {
+            val current = selectedFolderCensorImage
+            val valid = folderCensorImages.filterNot { it in invalidFolderCensorImages }
+            val candidates = valid.filterNot { it == current }
+            selectedFolderCensorImage = (candidates.ifEmpty { valid }).randomOrNull()
+        }
+        selectNext()
+        val intervalMs = when (customImageRotation) {
+            "EVERY_5_SECONDS" -> 5_000L
+            "EVERY_10_SECONDS" -> 10_000L
+            "EVERY_30_SECONDS" -> 30_000L
+            "EVERY_MINUTE" -> 60_000L
+            "CUSTOM_INTERVAL" -> customImageIntervalSeconds.coerceIn(5, 3600) * 1000L
+            else -> null
+        }
+        if (intervalMs != null && folderCensorImages.size > 1) while (isActive) {
+            delay(intervalMs)
+            selectNext()
+        }
+    }
+    LaunchedEffect(customImagePath, customImageMode, selectedFolderCensorImage) {
+        val selectedUri = selectedFolderCensorImage.takeIf { customImageMode == "FOLDER" }
+        val decoded = withContext(Dispatchers.IO) {
+            selectedUri?.let { decodeCustomCensorBitmap(context, it, 1024) }
+                ?: customImagePath.takeIf { it.isNotBlank() }?.let { decodeCustomCensorBitmap(it, 1024) }
+        }
+        if (selectedUri != null && decoded == null) {
+            invalidFolderCensorImages = invalidFolderCensorImages + selectedUri
+            selectedFolderCensorImage = folderCensorImages.filterNot { it in invalidFolderCensorImages }.randomOrNull()
+        }
+        if (isActive) {
+            val previous = customCensorBitmap
+            customCensorBitmap = decoded
+            if (previous != null && previous !== decoded && !previous.isRecycled) previous.recycle()
+        } else decoded?.recycle()
     }
     DisposableEffect(detector) { onDispose {
         detector.close()
@@ -3233,7 +3361,7 @@ private fun SmartProtectionOverlay(
         latestReverseCensorBitmap.value?.takeIf { !it.isRecycled }?.recycle()
         latestCustomCensorBitmap.value?.takeIf { !it.isRecycled }?.recycle()
     } }
-    LaunchedEffect(texture, enabled, confidence, categoryThresholds, enabledCategories, videoKey) {
+    LaunchedEffect(texture, enabled, confidence, categoryThresholds, enabledCategories, areaMode, videoKey) {
         detections = emptyList()
         censorPatches.forEach {
             if (!it.bitmap.isRecycled) it.bitmap.recycle()
@@ -3284,11 +3412,12 @@ private fun SmartProtectionOverlay(
                         detections = currentDetections
                         val style = latestCensorStyle.value
                         val intensity = latestCensorIntensity.value
-                        val nextPatches = if ((style != "BLUR" && style != "PIXELATE") && currentDetections.none { it.mask != null }) emptyList() else withContext(Dispatchers.Default) {
+                        val nextPatches = if ((style != "BLUR" && style != "PIXELATE") &&
+                            (areaMode != "ACCURATE" || currentDetections.none { it.mask != null })) emptyList() else withContext(Dispatchers.Default) {
                             currentDetections.mapNotNull { region ->
-                                if (region.mask != null) return@mapNotNull createSegmentationCensorPatch(
+                                if (areaMode == "ACCURATE" && region.mask != null) return@mapNotNull createSegmentationCensorPatch(
                                     frame, region, style, intensity, latestCensorColor.value, latestCustomCensorBitmap.value,
-                                    latestCustomImageScale.value, latestCustomImagePadding.value)
+                                    latestCustomImageScale.value, latestCustomImagePadding.value, latestCustomImageOpacity.value)
                                 if (style != "BLUR" && style != "PIXELATE") return@mapNotNull null
                                 val left = (region.left * frame.width).toInt().coerceIn(0, frame.width - 1)
                                 val top = (region.top * frame.height).toInt().coerceIn(0, frame.height - 1)
@@ -3296,7 +3425,7 @@ private fun SmartProtectionOverlay(
                                 val bottom = (region.bottom * frame.height).toInt().coerceIn(top + 1, frame.height)
                                 val width = right - left
                                 val height = bottom - top
-                                val effectScale = (1f - intensity.coerceIn(1, 100) / 100f).coerceIn(0.08f, 0.65f)
+                                val effectScale = censorDownscaleFraction(intensity)
                                 val small = Bitmap.createBitmap(frame, left, top, width, height)
                                 val reduced = Bitmap.createScaledBitmap(small,
                                     (width * effectScale).roundToInt().coerceAtLeast(2),
@@ -3356,46 +3485,56 @@ private fun SmartProtectionOverlay(
                 translationY = pan.y + dragOffset
                 if (reverseMode) compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
             }) {
+                val contentLeft = videoContentBounds?.left?.takeIf { it.isFinite() } ?: 0f
+                val contentTop = videoContentBounds?.top?.takeIf { it.isFinite() } ?: 0f
+                val contentWidth = videoContentBounds?.width()?.takeIf { it.isFinite() && it > 0f } ?: size.width
+                val contentHeight = videoContentBounds?.height()?.takeIf { it.isFinite() && it > 0f } ?: size.height
+                fun overlayX(normalized: Float) = contentLeft + normalized * contentWidth
+                fun overlayY(normalized: Float) = contentTop + normalized * contentHeight
                 val renderStarted = android.os.SystemClock.elapsedRealtimeNanos()
                 if (reverseMode) {
                     when (censorStyle) {
                         "CUSTOM_IMAGE" -> customCensorBitmap?.takeIf { !it.isRecycled }?.let { bitmap ->
-                            val scale = maxOf(size.width / bitmap.width, size.height / bitmap.height)
+                            val scale = maxOf(contentWidth / bitmap.width, contentHeight / bitmap.height)
                             val drawWidth = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
                             val drawHeight = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
                             drawImage(bitmap.asImageBitmap(),
-                                dstOffset = IntOffset(((size.width - drawWidth) / 2f).roundToInt(),
-                                    ((size.height - drawHeight) / 2f).roundToInt()),
+                                dstOffset = IntOffset((contentLeft + (contentWidth - drawWidth) / 2f).roundToInt(),
+                                    (contentTop + (contentHeight - drawHeight) / 2f).roundToInt()),
                                 dstSize = IntSize(drawWidth, drawHeight),
+                                alpha = customImageOpacity.coerceIn(0, 100) / 100f,
                                 filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium)
-                        } ?: drawRect(Color(censorColor))
+                        } ?: drawRect(Color(censorColor), topLeft = Offset(contentLeft, contentTop),
+                            size = androidx.compose.ui.geometry.Size(contentWidth, contentHeight))
                         "BLUR", "PIXELATE" -> reverseCensorBitmap?.takeIf { !it.isRecycled }?.let { bitmap ->
-                            drawImage(bitmap.asImageBitmap(), dstOffset = IntOffset.Zero,
-                                dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1)),
+                            drawImage(bitmap.asImageBitmap(), dstOffset = IntOffset(contentLeft.roundToInt(), contentTop.roundToInt()),
+                                dstSize = IntSize(contentWidth.roundToInt().coerceAtLeast(1), contentHeight.roundToInt().coerceAtLeast(1)),
                                 filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium)
-                        } ?: drawRect(Color(censorColor))
-                        else -> drawRect(Color(censorColor))
+                        } ?: drawRect(Color(censorColor), topLeft = Offset(contentLeft, contentTop),
+                            size = androidx.compose.ui.geometry.Size(contentWidth, contentHeight))
+                        else -> drawRect(Color(censorColor), topLeft = Offset(contentLeft, contentTop),
+                            size = androidx.compose.ui.geometry.Size(contentWidth, contentHeight))
                     }
                     detections.forEach { region ->
-                        val patch = censorPatches.firstOrNull { it.matches(region) }
+                        val patch = if (areaMode == "ACCURATE" && region.mask != null) censorPatches.firstOrNull { it.matches(region) } else null
                         if (patch?.maskBitmap != null && !patch.maskBitmap.isRecycled) {
                             drawImage(patch.maskBitmap.asImageBitmap(),
-                                dstOffset = IntOffset((region.left * size.width).roundToInt(), (region.top * size.height).roundToInt()),
-                                dstSize = IntSize(((region.right - region.left) * size.width).roundToInt().coerceAtLeast(1),
-                                    ((region.bottom - region.top) * size.height).roundToInt().coerceAtLeast(1)),
+                                dstOffset = IntOffset(overlayX(region.left).roundToInt(), overlayY(region.top).roundToInt()),
+                                dstSize = IntSize(((region.right - region.left) * contentWidth).roundToInt().coerceAtLeast(1),
+                                    ((region.bottom - region.top) * contentHeight).roundToInt().coerceAtLeast(1)),
                                 blendMode = androidx.compose.ui.graphics.BlendMode.DstOut)
-                        } else if (region.mask == null) {
+                        } else if (areaMode == "BOX" || region.mask == null) {
                             drawRect(Color.Transparent,
-                                topLeft = Offset(region.left * size.width, region.top * size.height),
-                                size = androidx.compose.ui.geometry.Size((region.right - region.left) * size.width,
-                                    (region.bottom - region.top) * size.height),
+                                topLeft = Offset(overlayX(region.left), overlayY(region.top)),
+                                size = androidx.compose.ui.geometry.Size((region.right - region.left) * contentWidth,
+                                    (region.bottom - region.top) * contentHeight),
                                 blendMode = androidx.compose.ui.graphics.BlendMode.Clear)
                         }
                     }
                 } else detections.forEach { region ->
-                    val bounds = androidx.compose.ui.geometry.Rect(region.left * size.width, region.top * size.height,
-                        region.right * size.width, region.bottom * size.height)
-                    val segmentationPatch = if (region.mask != null) censorPatches.firstOrNull { it.matches(region) } else null
+                    val bounds = androidx.compose.ui.geometry.Rect(overlayX(region.left), overlayY(region.top),
+                        overlayX(region.right), overlayY(region.bottom))
+                    val segmentationPatch = if (areaMode == "ACCURATE" && region.mask != null) censorPatches.firstOrNull { it.matches(region) } else null
                     if (segmentationPatch?.bitmap?.isRecycled == false) {
                         drawImage(segmentationPatch.bitmap.asImageBitmap(),
                             dstOffset = IntOffset(bounds.left.roundToInt(), bounds.top.roundToInt()),
@@ -3412,13 +3551,14 @@ private fun SmartProtectionOverlay(
                         val drawHeight = (bitmap.height * fit).roundToInt().coerceAtLeast(1)
                         drawImage(bitmap.asImageBitmap(), dstOffset = IntOffset((bounds.center.x - drawWidth / 2f).roundToInt(),
                             (bounds.center.y - drawHeight / 2f).roundToInt()), dstSize = IntSize(drawWidth, drawHeight),
+                            alpha = customImageOpacity.coerceIn(0, 100) / 100f,
                             filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium)
                     } else if (censorStyle == "BLUR" || censorStyle == "PIXELATE") {
                         val patch = censorPatches.firstOrNull { it.matches(region) }
                         if (patch != null && !patch.bitmap.isRecycled) drawImage(patch.bitmap.asImageBitmap(),
-                            dstOffset = IntOffset((patch.left * size.width).toInt(), (patch.top * size.height).toInt()),
-                            dstSize = IntSize(((patch.right - patch.left) * size.width).toInt().coerceAtLeast(1),
-                                ((patch.bottom - patch.top) * size.height).toInt().coerceAtLeast(1)),
+                            dstOffset = IntOffset(overlayX(patch.left).toInt(), overlayY(patch.top).toInt()),
+                            dstSize = IntSize(((patch.right - patch.left) * contentWidth).toInt().coerceAtLeast(1),
+                                ((patch.bottom - patch.top) * contentHeight).toInt().coerceAtLeast(1)),
                             filterQuality = androidx.compose.ui.graphics.FilterQuality.None)
                         else drawRect(Color(censorColor), topLeft = Offset(bounds.left, bounds.top),
                             size = androidx.compose.ui.geometry.Size(bounds.width, bounds.height))
@@ -3436,6 +3576,14 @@ private fun SmartProtectionOverlay(
             }
             if (showStatus) {
                 val message = when {
+                    customImageMode == "FOLDER" && folderCensorImages.isEmpty() && customImagePath.isNotBlank() ->
+                        "Censor image folder unavailable · using saved image"
+                    customImageMode == "FOLDER" && folderCensorImages.isEmpty() ->
+                        "Censor image folder empty or unavailable · using solid mask"
+                    customImageMode == "FOLDER" && selectedFolderCensorImage == null && customImagePath.isNotBlank() ->
+                        "Censor images could not be opened · using saved image"
+                    customImageMode == "FOLDER" && selectedFolderCensorImage == null ->
+                        "Censor images could not be opened · using solid mask"
                     modelProgress.installing -> "Installing ${modelProgress.modelName} segmentation · ${modelProgress.percent}% · box protection active"
                     modelProgress.error != null -> "Segmentation model install failed · box protection active"
                     segmentationNotice != null -> segmentationNotice!!.take(100)
@@ -3470,7 +3618,8 @@ private fun createSegmentationCensorPatch(
     color: Int,
     customImage: Bitmap?,
     customScale: Int,
-    customPadding: Int
+    customPadding: Int,
+    customOpacity: Int
 ): SmartCensorPatch? {
     val mask = detection.mask ?: return null
     val left = (detection.left * frame.width).toInt().coerceIn(0, frame.width - 1)
@@ -3485,7 +3634,7 @@ private fun createSegmentationCensorPatch(
         base = when (style) {
             "BLUR", "PIXELATE" -> {
                 val source = Bitmap.createBitmap(frame, left, top, width, height)
-                val fraction = (1f - intensity.coerceIn(1, 100) / 100f).coerceIn(0.08f, 0.65f)
+                val fraction = censorDownscaleFraction(intensity)
                 val reduced = Bitmap.createScaledBitmap(source,
                     (width * fraction).roundToInt().coerceAtLeast(2), (height * fraction).roundToInt().coerceAtLeast(2), false)
                 if (source !== reduced) source.recycle()
@@ -3522,7 +3671,8 @@ private fun createSegmentationCensorPatch(
             val maskAlpha = (topAlpha * (1f - fy) + bottomAlpha * fy).roundToInt().coerceIn(0, 255)
             val index = y * width + x
             val original = patchPixels[index]
-            val alpha = ((original ushr 24) * maskAlpha / 255)
+            val opacity = if (style == "CUSTOM_IMAGE") customOpacity.coerceIn(0, 100) else 100
+            val alpha = ((original ushr 24) * maskAlpha * opacity / 25_500)
             patchPixels[index] = (alpha shl 24) or (original and 0x00ffffff)
             maskPixels[index] = (maskAlpha shl 24) or 0x00ffffff
         }
@@ -3547,6 +3697,30 @@ private fun decodeCustomCensorBitmap(path: String, maxDimension: Int): Bitmap? {
         inSampleSize = sample
         inPreferredConfig = Bitmap.Config.ARGB_8888
     })
+}
+
+private fun scanCustomCensorFolderImages(context: android.content.Context, folderUri: String): List<Uri> {
+    if (folderUri.isBlank()) return emptyList()
+    val root = runCatching { DocumentFile.fromTreeUri(context, Uri.parse(folderUri)) }.getOrNull()
+        ?.takeIf { it.isDirectory } ?: return emptyList()
+    return runCatching {
+        root.listFiles().asSequence().filter { file ->
+            file.isFile && (file.length() == 0L || file.length() in 1..16_777_216L) &&
+                file.name?.substringAfterLast('.', "")?.lowercase() in setOf("png", "jpg", "jpeg", "webp")
+        }.sortedBy { it.name?.lowercase().orEmpty() }.map { it.uri }.toList()
+    }.getOrDefault(emptyList())
+}
+
+private fun decodeCustomCensorBitmap(context: android.content.Context, uri: Uri, maxDimension: Int): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    runCatching { context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth > 8192 || bounds.outHeight > 8192) return null
+    var sample = 1
+    while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > maxDimension) sample *= 2
+    return runCatching {
+        context.contentResolver.openInputStream(uri)?.use { input -> BitmapFactory.decodeStream(input, null,
+            BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888 }) }
+    }.getOrNull()
 }
 
 private fun persistCustomCensorImage(context: android.content.Context, uri: Uri): String? {
@@ -3665,10 +3839,27 @@ private fun InAppVideoPlayer(
     volumeWarningThreshold: Int,
     onSavePosition: (String, Long) -> Unit,
     onSavePlayerPreferences: (PlayerPreferencesEntity) -> Unit,
+    onChooseProtectionFolder: () -> Unit,
     onEditTags: (Set<String>, Set<Long>, Boolean) -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
+    var inPlayerCensorFolderCount by remember(preferences.smartProtectionCustomImageFolderUri) { mutableIntStateOf(0) }
+    LaunchedEffect(preferences.smartProtectionCustomImageFolderUri) {
+        inPlayerCensorFolderCount = withContext(Dispatchers.IO) {
+            scanCustomCensorFolderImages(context, preferences.smartProtectionCustomImageFolderUri).size
+        }
+    }
+    val inPlayerCensorImageScope = rememberCoroutineScope()
+    val inPlayerCensorImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) inPlayerCensorImageScope.launch {
+            val savedPath = withContext(Dispatchers.IO) { persistCustomCensorImage(context, uri) }
+            if (savedPath != null) {
+                onSavePlayerPreferences(preferences.copy(smartProtectionCustomImagePath = savedPath,
+                    smartProtectionCustomImageMode = "SINGLE", smartProtectionCensorStyle = "CUSTOM_IMAGE"))
+            } else Toast.makeText(context, "Could not save this censor image.", Toast.LENGTH_LONG).show()
+        }
+    }
     val externalAudioConnected = rememberExternalAudioOutputConnected()
     val latestPlayerPreferences = rememberUpdatedState(preferences)
     val latestExternalAudioConnected = rememberUpdatedState(externalAudioConnected)
@@ -3707,12 +3898,19 @@ private fun InAppVideoPlayer(
     var controlsLocked by remember { mutableStateOf(false) }
     KeepScreenAwakeDuringPlayback(isPlaying)
     var playerTextureView by remember { mutableStateOf<TextureView?>(null) }
+    var playerVideoContentBounds by remember { mutableStateOf<android.graphics.RectF?>(null) }
+    fun updatePlayerVideoBounds(playerView: PlayerView) {
+        val texture = playerView.videoSurfaceView as? TextureView
+        playerTextureView = texture
+        playerVideoContentBounds = texture?.let { textureBoundsInPlayer(playerView, it) }
+    }
     var fillMode by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
     var repeatCurrent by remember { mutableStateOf(false) }
     val repeatCurrentState = rememberUpdatedState(repeatCurrent)
     var showSpeedMenu by remember { mutableStateOf(false) }
     var showPlayerSettings by remember { mutableStateOf(false) }
+    var customImageRefreshToken by remember { mutableIntStateOf(0) }
     var showPlayerTagPicker by remember { mutableStateOf(false) }
     var showPlaybackQueue by remember { mutableStateOf(false) }
     var showPlaybackEnded by remember { mutableStateOf(false) }
@@ -3903,34 +4101,44 @@ private fun InAppVideoPlayer(
                 resizeMode = if (fillMode) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
                 setPlayer(player)
                 setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                playerTextureView = videoSurfaceView as? TextureView
+                updatePlayerVideoBounds(this)
+                addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updatePlayerVideoBounds(this) }
+                (videoSurfaceView as? TextureView)?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updatePlayerVideoBounds(this) }
             } },
                 update = {
                 it.player = player
                 it.resizeMode = if (fillMode) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
-                playerTextureView = it.videoSurfaceView as? TextureView
+                updatePlayerVideoBounds(it)
             }
         )
         SmartProtectionOverlay(
             texture = playerTextureView,
+            videoContentBounds = playerVideoContentBounds,
             enabled = preferences.smartProtectionEnabled,
             confidence = preferences.smartProtectionConfidence,
             categoryThresholds = preferences.smartProtectionCategoryThresholds(),
             enabledCategories = buildSet {
                 if (preferences.protectAnus) add("anus")
-                if (preferences.protectMakeLove) add("make_love")
+                if (preferences.protectNudeBreasts) add("nude_breasts")
                 if (preferences.protectNipple) add("nipple")
                 if (preferences.protectPenis) add("penis")
                 if (preferences.protectVagina) add("vagina")
                 if (preferences.protectFace) add("face")
             },
             censorStyle = preferences.smartProtectionCensorStyle,
+            areaMode = preferences.smartProtectionAreaMode,
             censorIntensity = preferences.smartProtectionCensorIntensity,
             censorColor = preferences.smartProtectionCensorColor,
             reverseMode = preferences.smartProtectionReverseMode,
             customImagePath = preferences.smartProtectionCustomImagePath,
             customImageScale = preferences.smartProtectionCustomImageScale,
             customImagePadding = preferences.smartProtectionCustomImagePadding,
+            customImageOpacity = preferences.smartProtectionCustomImageOpacity,
+            customImageMode = preferences.smartProtectionCustomImageMode,
+            customImageFolderUri = preferences.smartProtectionCustomImageFolderUri,
+            customImageRotation = preferences.smartProtectionCustomImageRotation,
+            customImageIntervalSeconds = preferences.smartProtectionCustomImageIntervalSeconds,
+            customImageRefreshToken = customImageRefreshToken,
             videoKey = queueState.value.getOrNull(currentIndex)?.uri?.toString().orEmpty(),
             zoom = videoZoom,
             pan = Offset(videoPan.x + if (videoZoom <= 1.001f) playerDragOffset else 0f, videoPan.y),
@@ -4259,9 +4467,135 @@ private fun InAppVideoPlayer(
         ) }
         if (showPlayerSettings) AlertDialog(
             onDismissRequest = { showPlayerSettings = false },
-            title = { Text("Player gestures") },
+            title = { Text("Player and Smart Protection") },
             text = {
-                Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
+                    Text("Smart Protection", style = MaterialTheme.typography.titleSmall)
+                    PreferenceSwitch("Protect video frames", preferences.smartProtectionEnabled) {
+                        onSavePlayerPreferences(preferences.copy(smartProtectionEnabled = it))
+                    }
+                    listOf(
+                        Triple("Anus", "anus", preferences.protectAnus),
+                        Triple("Nude breasts", "nude_breasts", preferences.protectNudeBreasts),
+                        Triple("Nipple", "nipple", preferences.protectNipple),
+                        Triple("Penis", "penis", preferences.protectPenis),
+                        Triple("Vagina", "vagina", preferences.protectVagina),
+                        Triple("Face", "face", preferences.protectFace)
+                    ).forEach { (name, label, checked) ->
+                        PreferenceSwitch(name, checked) { enabled ->
+                            onSavePlayerPreferences(when (label) {
+                                "anus" -> preferences.copy(protectAnus = enabled)
+                                "nude_breasts" -> preferences.copy(protectNudeBreasts = enabled)
+                                "nipple" -> preferences.copy(protectNipple = enabled)
+                                "penis" -> preferences.copy(protectPenis = enabled)
+                                "vagina" -> preferences.copy(protectVagina = enabled)
+                                else -> preferences.copy(protectFace = enabled)
+                            })
+                        }
+                    }
+                    Text("Censor area", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("BOX" to "Box", "ACCURATE" to "Accurate").forEach { (mode, label) ->
+                            FilterChip(selected = preferences.smartProtectionAreaMode == mode,
+                                onClick = { onSavePlayerPreferences(preferences.copy(smartProtectionAreaMode = mode)) },
+                                label = { Text(label) })
+                        }
+                    }
+                    Text(if (preferences.smartProtectionAreaMode == "ACCURATE")
+                        "Uses model masks where supplied; other detections remain boxes."
+                    else "Uses rectangular boxes for every detection.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Censor style", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("SOLID" to "Solid", "BLUR" to "Blur", "PIXELATE" to "Pixelate", "CUSTOM_IMAGE" to "Image")
+                            .forEach { (style, label) ->
+                                FilterChip(selected = preferences.smartProtectionCensorStyle == style, onClick = {
+                                    if (style == "CUSTOM_IMAGE" && preferences.smartProtectionCustomImagePath.isBlank() &&
+                                        preferences.smartProtectionCustomImageFolderUri.isBlank())
+                                        inPlayerCensorImagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
+                                    else onSavePlayerPreferences(preferences.copy(smartProtectionCensorStyle = style))
+                                }, label = { Text(label) })
+                            }
+                    }
+                    if (preferences.smartProtectionCensorStyle == "CUSTOM_IMAGE") {
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf("SINGLE" to "Single", "FOLDER" to "Folder").forEach { (mode, label) ->
+                                FilterChip(selected = preferences.smartProtectionCustomImageMode == mode,
+                                    onClick = {
+                                        if (mode == "FOLDER" && preferences.smartProtectionCustomImageFolderUri.isBlank()) onChooseProtectionFolder()
+                                        else if (mode == "SINGLE" && preferences.smartProtectionCustomImagePath.isBlank())
+                                            inPlayerCensorImagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
+                                        else onSavePlayerPreferences(preferences.copy(smartProtectionCustomImageMode = mode))
+                                    }, label = { Text(label) })
+                            }
+                        }
+                        if (preferences.smartProtectionCustomImageMode == "FOLDER") {
+                            val folderName = runCatching {
+                                DocumentFile.fromTreeUri(context, Uri.parse(preferences.smartProtectionCustomImageFolderUri))?.name
+                            }.getOrNull() ?: "No folder selected"
+                            Text("$folderName · $inPlayerCensorFolderCount images", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                TextButton(onClick = onChooseProtectionFolder) { Text(if (preferences.smartProtectionCustomImageFolderUri.isBlank()) "Choose folder" else "Change folder") }
+                                TextButton(enabled = preferences.smartProtectionCustomImageFolderUri.isNotBlank(), onClick = {
+                                    onSavePlayerPreferences(preferences.copy(smartProtectionCustomImageFolderUri = "",
+                                        smartProtectionCustomImageMode = "SINGLE",
+                                        smartProtectionCensorStyle = if (preferences.smartProtectionCustomImagePath.isBlank()) "SOLID" else "CUSTOM_IMAGE"))
+                                }) { Text("Remove") }
+                            }
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                listOf("EVERY_5_SECONDS" to "5s", "EVERY_10_SECONDS" to "10s", "EVERY_30_SECONDS" to "30s",
+                                    "EVERY_MINUTE" to "1m", "EVERY_VIDEO" to "Video", "EVERY_SESSION" to "Session", "MANUAL" to "Manual",
+                                    "CUSTOM_INTERVAL" to "Custom").forEach { (mode, label) ->
+                                    FilterChip(selected = preferences.smartProtectionCustomImageRotation == mode,
+                                        onClick = { onSavePlayerPreferences(preferences.copy(smartProtectionCustomImageRotation = mode)) },
+                                        label = { Text(label) })
+                                }
+                            }
+                            if (preferences.smartProtectionCustomImageRotation == "CUSTOM_INTERVAL") {
+                                Text("Custom interval · ${preferences.smartProtectionCustomImageIntervalSeconds}s", style = MaterialTheme.typography.bodySmall)
+                                Slider(value = preferences.smartProtectionCustomImageIntervalSeconds.toFloat(), onValueChange = {
+                                    onSavePlayerPreferences(preferences.copy(smartProtectionCustomImageIntervalSeconds = it.roundToInt().coerceIn(5, 3600)))
+                                }, valueRange = 5f..3600f)
+                            }
+                            TextButton(onClick = { customImageRefreshToken++ }, enabled = inPlayerCensorFolderCount > 1) {
+                                Text("Choose another image now")
+                            }
+                        }
+                        Text(if (preferences.smartProtectionCustomImageMode == "FOLDER") "The image folder is read-only and stays on this device."
+                            else if (preferences.smartProtectionCustomImagePath.isBlank()) "No custom image selected" else "Custom image is saved on this device.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TextButton(onClick = { inPlayerCensorImagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp")) }) {
+                                Text(if (preferences.smartProtectionCustomImagePath.isBlank()) "Choose image" else "Replace image")
+                            }
+                            TextButton(enabled = preferences.smartProtectionCustomImagePath.isNotBlank(), onClick = {
+                                val previous = preferences.smartProtectionCustomImagePath
+                                onSavePlayerPreferences(preferences.copy(smartProtectionCustomImagePath = "", smartProtectionCensorStyle = "SOLID"))
+                                if (previous.isNotBlank()) animationScope.launch(Dispatchers.IO) { File(previous).delete() }
+                            }) { Text("Reset") }
+                        }
+                        Text("Image scale · ${preferences.smartProtectionCustomImageScale}%", style = MaterialTheme.typography.bodySmall)
+                        Slider(value = preferences.smartProtectionCustomImageScale.toFloat(), onValueChange = {
+                            onSavePlayerPreferences(preferences.copy(smartProtectionCustomImageScale = it.roundToInt().coerceIn(50, 200)))
+                        }, valueRange = 50f..200f)
+                        Text("Padding · ${preferences.smartProtectionCustomImagePadding}%", style = MaterialTheme.typography.bodySmall)
+                        Slider(value = preferences.smartProtectionCustomImagePadding.toFloat(), onValueChange = {
+                            onSavePlayerPreferences(preferences.copy(smartProtectionCustomImagePadding = it.roundToInt().coerceIn(0, 40)))
+                        }, valueRange = 0f..40f)
+                        Text("Image opacity · ${preferences.smartProtectionCustomImageOpacity}%", style = MaterialTheme.typography.bodySmall)
+                        Slider(value = preferences.smartProtectionCustomImageOpacity.toFloat(), onValueChange = {
+                            onSavePlayerPreferences(preferences.copy(smartProtectionCustomImageOpacity = it.roundToInt().coerceIn(0, 100)))
+                        }, valueRange = 0f..100f)
+                    }
+                    Text("Censor strength · ${preferences.smartProtectionCensorIntensity}%", style = MaterialTheme.typography.bodySmall)
+                    Slider(value = preferences.smartProtectionCensorIntensity.toFloat(), onValueChange = {
+                        onSavePlayerPreferences(preferences.copy(smartProtectionCensorIntensity = it.roundToInt().coerceIn(1, 200)))
+                    }, valueRange = 1f..200f)
+                    PreferenceSwitch("Reverse censor mode", preferences.smartProtectionReverseMode) {
+                        onSavePlayerPreferences(preferences.copy(smartProtectionReverseMode = it))
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
                     Text("Info panel", style = MaterialTheme.typography.titleSmall)
                     PreferenceSwitch("File name", preferences.showPlayerFileName) {
                         onSavePlayerPreferences(preferences.copy(showPlayerFileName = it))
@@ -4543,6 +4877,7 @@ private fun GallerySettingsDialog(
     onSaveGalleryPreferences: (GalleryPreferencesEntity) -> Unit,
     playerPreferences: PlayerPreferencesEntity,
     onSavePlayerPreferences: (PlayerPreferencesEntity) -> Unit,
+    onChooseProtectionFolder: () -> Unit,
     shortsPreferences: ShortsPreferencesEntity,
     onSaveShortsPreferences: (ShortsPreferencesEntity) -> Unit,
     onFindDuplicates: () -> Unit,
@@ -4569,23 +4904,33 @@ private fun GallerySettingsDialog(
         }
     }
     var customCensorPreview by remember { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(playerPreferences.smartProtectionCustomImagePath) {
+    var censorFolderImageCount by remember(playerPreferences.smartProtectionCustomImageFolderUri) { mutableIntStateOf(0) }
+    LaunchedEffect(playerPreferences.smartProtectionCustomImageFolderUri) {
+        censorFolderImageCount = withContext(Dispatchers.IO) {
+            scanCustomCensorFolderImages(context, playerPreferences.smartProtectionCustomImageFolderUri).size
+        }
+    }
+    LaunchedEffect(playerPreferences.smartProtectionCustomImagePath, playerPreferences.smartProtectionCustomImageMode,
+        playerPreferences.smartProtectionCustomImageFolderUri) {
         customCensorPreview?.recycle()
-        customCensorPreview = playerPreferences.smartProtectionCustomImagePath.takeIf { it.isNotBlank() }?.let { path ->
-            val decoded = withContext(Dispatchers.IO) { decodeCustomCensorBitmap(path, 512) }
+        customCensorPreview = withContext(Dispatchers.IO) {
+            if (playerPreferences.smartProtectionCustomImageMode == "FOLDER") {
+                scanCustomCensorFolderImages(context, playerPreferences.smartProtectionCustomImageFolderUri)
+                    .firstOrNull()?.let { decodeCustomCensorBitmap(context, it, 512) }
+            } else playerPreferences.smartProtectionCustomImagePath.takeIf { it.isNotBlank() }
+                ?.let { decodeCustomCensorBitmap(it, 512) }
+        }.let { decoded ->
             if (isActive) decoded else { decoded?.recycle(); null }
         }
     }
     DisposableEffect(Unit) { onDispose { customCensorPreview?.recycle() } }
     val customImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) coroutineScope.launch {
-            val oldPath = playerPreferences.smartProtectionCustomImagePath
             val savedPath = withContext(Dispatchers.IO) { persistCustomCensorImage(context, uri) }
             if (savedPath == null) Toast.makeText(context, "Choose a valid PNG, JPG, or WebP image smaller than 16 MB.", Toast.LENGTH_LONG).show()
             else {
                 onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImagePath = savedPath,
-                    smartProtectionCensorStyle = "CUSTOM_IMAGE"))
-                if (oldPath.isNotBlank() && oldPath != savedPath) withContext(Dispatchers.IO) { File(oldPath).delete() }
+                    smartProtectionCustomImageMode = "SINGLE", smartProtectionCensorStyle = "CUSTOM_IMAGE"))
             }
         }
     }
@@ -4768,7 +5113,7 @@ private fun GallerySettingsDialog(
                         }
                         listOf(
                             Triple("Anus", "anus", playerPreferences.protectAnus),
-                            Triple("Make love", "make_love", playerPreferences.protectMakeLove),
+                            Triple("Nude breasts", "nude_breasts", playerPreferences.protectNudeBreasts),
                             Triple("Nipple", "nipple", playerPreferences.protectNipple),
                             Triple("Penis", "penis", playerPreferences.protectPenis),
                             Triple("Vagina", "vagina", playerPreferences.protectVagina),
@@ -4777,7 +5122,7 @@ private fun GallerySettingsDialog(
                             SettingsSwitchCard(name, "${if (checked) "On" else "Off"} · ${if (checked) "Censor" else "Leave visible"} detections for this category.", Icons.Default.Shield, checked) { enabled ->
                                 onSavePlayerPreferences(when (label) {
                                     "anus" -> playerPreferences.copy(protectAnus = enabled)
-                                    "make_love" -> playerPreferences.copy(protectMakeLove = enabled)
+                                    "nude_breasts" -> playerPreferences.copy(protectNudeBreasts = enabled)
                                     "nipple" -> playerPreferences.copy(protectNipple = enabled)
                                     "penis" -> playerPreferences.copy(protectPenis = enabled)
                                     "face" -> playerPreferences.copy(protectFace = enabled)
@@ -4785,17 +5130,34 @@ private fun GallerySettingsDialog(
                                 })
                             }
                         }
+                        Text("Nude breasts uses the breast mask from the bundled segmentation model; Nipple remains an independent category using its own class mask.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 4.dp))
                         SettingsSwitchCard("Reverse censor mode",
                             "Censor the full video frame, then reveal detected regions. Blur and pixelation use the current frame; solid uses the selected mask color.",
                             Icons.Default.Shield, playerPreferences.smartProtectionReverseMode) {
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionReverseMode = it))
                         }
                         SettingsSectionTitle("Censor appearance", "Choose how detected regions are obscured in the regular player and Shorts.")
+                        Text("Detection area", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 3.dp))
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("BOX" to "Box style", "ACCURATE" to "Segmentation / accurate").forEach { (mode, title) ->
+                                FilterChip(selected = playerPreferences.smartProtectionAreaMode == mode,
+                                    onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionAreaMode = mode)) },
+                                    label = { Text(title) })
+                            }
+                        }
+                        Text(if (playerPreferences.smartProtectionAreaMode == "ACCURATE")
+                            "Uses real model masks when available. Categories without a mask fall back to their detection box."
+                        else "Censors each detection as a rectangle, even when the model also supplies a mask.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 5.dp))
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf("SOLID" to "Solid", "BLUR" to "Blur", "PIXELATE" to "Pixelate", "CUSTOM_IMAGE" to "Custom image").forEach { (style, title) ->
                                 FilterChip(selected = playerPreferences.smartProtectionCensorStyle == style,
                                     onClick = {
-                                        if (style == "CUSTOM_IMAGE" && playerPreferences.smartProtectionCustomImagePath.isBlank())
+                                        if (style == "CUSTOM_IMAGE" && playerPreferences.smartProtectionCustomImagePath.isBlank() &&
+                                            playerPreferences.smartProtectionCustomImageFolderUri.isBlank())
                                             customImagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
                                         else onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorStyle = style))
                                     },
@@ -4805,12 +5167,12 @@ private fun GallerySettingsDialog(
                         Text("Solid replaces each region with the selected color. Blur softens image detail; Pixelate breaks it into blocks. Custom image places your selected picture over each region.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp, bottom = 5.dp))
-                        Text("Blur / pixelation intensity · ${playerPreferences.smartProtectionCensorIntensity}%", style = MaterialTheme.typography.bodyMedium)
+                        Text("Blur / pixelation strength · ${playerPreferences.smartProtectionCensorIntensity}%", style = MaterialTheme.typography.bodyMedium)
                         Text("Controls blur softness and pixel block size. Higher values produce stronger obscuring.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Slider(value = playerPreferences.smartProtectionCensorIntensity.toFloat(), onValueChange = { value ->
-                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorIntensity = value.roundToInt().coerceIn(1, 100)))
-                        }, valueRange = 1f..100f)
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorIntensity = value.roundToInt().coerceIn(1, 200)))
+                        }, valueRange = 1f..200f)
                         Text("Solid mask color", style = MaterialTheme.typography.labelLarge)
                         Text("Used by Solid and as the fallback while a custom image is unavailable.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -4824,6 +5186,50 @@ private fun GallerySettingsDialog(
                             }
                         }
                         SettingsSectionTitle("Custom image censor", "Use a transparent sticker or image over each detected region. Images are copied into private app storage and remain on this device.")
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("SINGLE" to "Single image", "FOLDER" to "Image folder").forEach { (mode, label) ->
+                                FilterChip(selected = playerPreferences.smartProtectionCustomImageMode == mode,
+                                    onClick = {
+                                        if (mode == "FOLDER" && playerPreferences.smartProtectionCustomImageFolderUri.isBlank()) onChooseProtectionFolder()
+                                        else if (mode == "SINGLE" && playerPreferences.smartProtectionCustomImagePath.isBlank())
+                                            customImagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
+                                        else onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageMode = mode,
+                                            smartProtectionCensorStyle = "CUSTOM_IMAGE"))
+                                    }, label = { Text(label) })
+                            }
+                        }
+                        if (playerPreferences.smartProtectionCustomImageMode == "FOLDER") {
+                            Text(if (playerPreferences.smartProtectionCustomImageFolderUri.isBlank()) "No folder selected"
+                                else "${DocumentFile.fromTreeUri(context, Uri.parse(playerPreferences.smartProtectionCustomImageFolderUri))?.name ?: "Selected folder"} · $censorFolderImageCount images",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(onClick = onChooseProtectionFolder, modifier = Modifier.weight(1f)) {
+                                    Text(if (playerPreferences.smartProtectionCustomImageFolderUri.isBlank()) "Choose folder" else "Change folder")
+                                }
+                                TextButton(onClick = { onSavePlayerPreferences(playerPreferences.copy(
+                                    smartProtectionCustomImageFolderUri = "", smartProtectionCustomImageMode = "SINGLE",
+                                    smartProtectionCensorStyle = if (playerPreferences.smartProtectionCustomImagePath.isBlank()) "SOLID" else "CUSTOM_IMAGE")) },
+                                    enabled = playerPreferences.smartProtectionCustomImageFolderUri.isNotBlank()) { Text("Remove") }
+                            }
+                            Text("Rotate image", style = MaterialTheme.typography.labelLarge)
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                listOf("EVERY_5_SECONDS" to "5s", "EVERY_10_SECONDS" to "10s", "EVERY_30_SECONDS" to "30s",
+                                    "EVERY_MINUTE" to "1m", "EVERY_VIDEO" to "Video", "EVERY_SESSION" to "Session", "MANUAL" to "Manual",
+                                    "CUSTOM_INTERVAL" to "Custom").forEach { (mode, label) ->
+                                    FilterChip(selected = playerPreferences.smartProtectionCustomImageRotation == mode,
+                                        onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageRotation = mode)) },
+                                        label = { Text(label) })
+                                }
+                            }
+                            if (playerPreferences.smartProtectionCustomImageRotation == "CUSTOM_INTERVAL") {
+                                Text("Custom interval · ${playerPreferences.smartProtectionCustomImageIntervalSeconds}s",
+                                    style = MaterialTheme.typography.bodySmall)
+                                Slider(value = playerPreferences.smartProtectionCustomImageIntervalSeconds.toFloat(),
+                                    onValueChange = { onSavePlayerPreferences(playerPreferences.copy(
+                                        smartProtectionCustomImageIntervalSeconds = it.roundToInt().coerceIn(5, 3600))) },
+                                    valueRange = 5f..3600f)
+                            }
+                        }
                         Surface(Modifier.fillMaxWidth().height(112.dp), shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant) {
                             Box(contentAlignment = Alignment.Center) {
@@ -4836,13 +5242,11 @@ private fun GallerySettingsDialog(
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { customImagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp")) },
                                 modifier = Modifier.weight(1f)) {
-                                Text(if (playerPreferences.smartProtectionCustomImagePath.isBlank()) "Choose image" else "Replace image")
+                            Text(if (playerPreferences.smartProtectionCustomImagePath.isBlank()) "Choose image" else "Replace image")
                             }
                             TextButton(onClick = {
-                                val oldPath = playerPreferences.smartProtectionCustomImagePath
                                 onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImagePath = "",
                                     smartProtectionCensorStyle = "SOLID"))
-                                if (oldPath.isNotBlank()) coroutineScope.launch(Dispatchers.IO) { File(oldPath).delete() }
                             }, enabled = playerPreferences.smartProtectionCustomImagePath.isNotBlank()) { Text("Reset") }
                         }
                         Text("Image scale · ${playerPreferences.smartProtectionCustomImageScale}%", style = MaterialTheme.typography.bodyMedium)
@@ -4857,6 +5261,10 @@ private fun GallerySettingsDialog(
                         Slider(value = playerPreferences.smartProtectionCustomImagePadding.toFloat(), onValueChange = { value ->
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImagePadding = value.roundToInt().coerceIn(0, 40)))
                         }, valueRange = 0f..40f)
+                        Text("Image opacity · ${playerPreferences.smartProtectionCustomImageOpacity}%", style = MaterialTheme.typography.bodyMedium)
+                        Slider(value = playerPreferences.smartProtectionCustomImageOpacity.toFloat(), onValueChange = { value ->
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageOpacity = value.roundToInt().coerceIn(0, 100)))
+                        }, valueRange = 0f..100f)
                         SettingsSectionTitle("Detection sensitivity · ${"%.2f".format(playerPreferences.smartProtectionConfidence)}")
                         Slider(value = playerPreferences.smartProtectionConfidence, onValueChange = { value ->
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionConfidence = value.coerceIn(0.15f, 0.85f)))
@@ -4866,7 +5274,7 @@ private fun GallerySettingsDialog(
                         SettingsSectionTitle("Category sensitivity", "Each category inherits the overall sensitivity until you adjust it here.")
                         listOf(
                             Triple("Anus", "anus", playerPreferences.smartProtectionAnusConfidence),
-                            Triple("Make love", "make_love", playerPreferences.smartProtectionMakeLoveConfidence),
+                            Triple("Nude breasts", "nude_breasts", playerPreferences.smartProtectionNudeBreastsConfidence),
                             Triple("Nipple", "nipple", playerPreferences.smartProtectionNippleConfidence),
                             Triple("Penis", "penis", playerPreferences.smartProtectionPenisConfidence),
                             Triple("Vagina", "vagina", playerPreferences.smartProtectionVaginaConfidence)
@@ -4878,7 +5286,7 @@ private fun GallerySettingsDialog(
                                 val threshold = value.coerceIn(0.15f, 0.85f)
                                 onSavePlayerPreferences(when (label) {
                                     "anus" -> playerPreferences.copy(smartProtectionAnusConfidence = threshold)
-                                    "make_love" -> playerPreferences.copy(smartProtectionMakeLoveConfidence = threshold)
+                                    "nude_breasts" -> playerPreferences.copy(smartProtectionNudeBreastsConfidence = threshold)
                                     "nipple" -> playerPreferences.copy(smartProtectionNippleConfidence = threshold)
                                     "penis" -> playerPreferences.copy(smartProtectionPenisConfidence = threshold)
                                     else -> playerPreferences.copy(smartProtectionVaginaConfidence = threshold)
@@ -4887,7 +5295,7 @@ private fun GallerySettingsDialog(
                             if (customThreshold != null) TextButton(onClick = {
                                 onSavePlayerPreferences(when (label) {
                                     "anus" -> playerPreferences.copy(smartProtectionAnusConfidence = null)
-                                    "make_love" -> playerPreferences.copy(smartProtectionMakeLoveConfidence = null)
+                                    "nude_breasts" -> playerPreferences.copy(smartProtectionNudeBreastsConfidence = null)
                                     "nipple" -> playerPreferences.copy(smartProtectionNippleConfidence = null)
                                     "penis" -> playerPreferences.copy(smartProtectionPenisConfidence = null)
                                     else -> playerPreferences.copy(smartProtectionVaginaConfidence = null)
@@ -4895,9 +5303,9 @@ private fun GallerySettingsDialog(
                             }) { Text("Use overall sensitivity") }
                         }
                         SettingsSectionTitle("Model coverage")
-                        Text("${SmartProtectionDetector.MODEL_NAME} · ${SmartProtectionDetector.MODEL_LICENSE}\n${SmartProtectionDetector.LABELS.joinToString(" · ")}",
+                        Text("${SmartProtectionDetector.MODEL_NAME} · ${SmartProtectionDetector.MODEL_LICENSE}\n${SmartProtectionDetector.LABELS.filterNot { it.startsWith("__") }.joinToString(" · ")}",
                             style = MaterialTheme.typography.bodyMedium)
-                        Text("${SmartProtectionModelManager.installedModelCount(context)} of 3 NSFW-API YOLO11s segmentation models installed. Breast anatomy, vagina, and penis models are included in the app and copied to private storage on first use (about 40.5 MB each), with SHA-256 verification. Anus and Make love use the five-class detector; Face uses on-device ML Kit face-outline detection.",
+                        Text("${SmartProtectionModelManager.installedModelCount(context)} of 3 anatomy segmentation models installed. Nipple/breast, vagina, and penis masks are included in the app and copied to private storage on first use (about 40.5 MB each), with SHA-256 verification. Anus uses the built-in box detector; Face uses on-device ML Kit face-outline detection.",
                             Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (modelProgress.installing) Text("Installing ${modelProgress.modelName} segmentation model · ${modelProgress.percent}%",
@@ -4909,7 +5317,7 @@ private fun GallerySettingsDialog(
                             TextButton(onClick = { SmartProtectionModelManager.requestInstall(context,
                                 setOf("nipple", "vagina", "penis"), retry = true) }) { Text("Retry model installation") }
                         }
-                        Text("Nipple, vagina, and penis use pixel-level instance masks when their models are installed. Anus, Make love, and Face currently use detection boxes.",
+                        Text("Nipple, vagina, and penis use pixel-level instance masks when their models are installed. Anus uses detection boxes. Face uses the ML Kit face contour when available and falls back to the face box.",
                             Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -5198,7 +5606,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     var showTabSwitcher by remember { mutableStateOf(false) }
     var showFindInPage by remember { mutableStateOf(false) }
     var findText by remember { mutableStateOf("") }
-    var desktopSite by remember { mutableStateOf(false) }
+    var desktopSite by remember { mutableStateOf(preferences.getBoolean("desktop_site", false)) }
     var javaScriptEnabled by remember { mutableStateOf(preferences.getBoolean("javascript", true)) }
     var autoDownloadLiked by remember { mutableStateOf(preferences.getBoolean("auto_like_download", false)) }
     var autoWifiOnly by remember { mutableStateOf(preferences.getBoolean("auto_wifi_only", true)) }
@@ -5227,6 +5635,22 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     var activeTabId by remember { mutableIntStateOf(0) }
     var nextTabId by remember { mutableIntStateOf(1) }
     val activeTab = tabs.first { it.id == activeTabId }
+    val mobileUserAgent = remember(context) { android.webkit.WebSettings.getDefaultUserAgent(context) }
+    val desktopUserAgent = remember(mobileUserAgent) {
+        val chromeVersion = Regex("Chrome/[^ )]+").find(mobileUserAgent)?.value ?: "Chrome/131.0.0.0"
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) $chromeVersion Safari/537.36"
+    }
+    fun applyBrowserMode(view: WebView, desktop: Boolean) {
+        view.settings.apply {
+            userAgentString = if (desktop) desktopUserAgent else mobileUserAgent
+            useWideViewPort = desktop
+            loadWithOverviewMode = !desktop
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
+            textZoom = 100
+        }
+    }
     fun navigate(value: String) {
         val target = value.trim().let { input ->
             if (input.startsWith("https://") || input.startsWith("http://")) input
@@ -5519,9 +5943,14 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                         }
                     })
                     DropdownMenuItem(text = { Text(if (desktopSite) "Mobile site" else "Desktop site") }, onClick = {
-                        menu = false; desktopSite = !desktopSite
-                        webView?.settings?.apply { useWideViewPort = desktopSite; loadWithOverviewMode = desktopSite }
-                        webView?.reload()
+                        menu = false
+                        desktopSite = !desktopSite
+                        preferences.edit().putBoolean("desktop_site", desktopSite).apply()
+                        webView?.let { view ->
+                            applyBrowserMode(view, desktopSite)
+                            (view.url ?: address).takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                                ?.let(view::loadUrl)
+                        }
                     })
                     DropdownMenuItem(text = { Text("Find in page") }, onClick = { menu = false; showFindInPage = true })
                     DropdownMenuItem(text = { Text("Browser settings") }, onClick = { menu = false; showBrowserSettings = true })
@@ -5544,6 +5973,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 settings.javaScriptEnabled = javaScriptEnabled
                 settings.domStorageEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false
+                applyBrowserMode(this, desktopSite)
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                 WebViewCompat.addWebMessageListener(this, "GalleryDownloadBridge",
@@ -5681,6 +6111,50 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                         view.evaluateJavascript(VIDEO_DETECTION_SCRIPT, null)
                     }
                 }
+                setDownloadListener { downloadUrl, userAgent, contentDisposition, mimeType, _ ->
+                    val mediaUri = runCatching { Uri.parse(downloadUrl) }.getOrNull()
+                    val pageUrl = url ?: activeTab.url
+                    if (mediaUri == null || mediaUri.scheme !in setOf("http", "https") || mediaUri.host.isNullOrBlank()) {
+                        Toast.makeText(context, "This page returned an invalid download address.", Toast.LENGTH_LONG).show()
+                        return@setDownloadListener
+                    }
+                    val extension = mediaUri.path?.substringAfterLast('.', "")?.lowercase().orEmpty()
+                    val contentType = mimeType.orEmpty().substringBefore(';').trim().lowercase()
+                    val manifest = extension in setOf("m3u8", "mpd") ||
+                        contentType in setOf("application/vnd.apple.mpegurl", "application/x-mpegurl", "application/dash+xml")
+                    if (manifest) {
+                        ytDlpTarget = YtDlpTarget(java.util.UUID.randomUUID().toString(), downloadUrl, pageUrl,
+                            view.title?.take(160)?.ifBlank { "Video" } ?: "Video", userAgent.ifBlank { view.settings.userAgentString },
+                            exportCookies(pageUrl))
+                        return@setDownloadListener
+                    }
+                    val filename = android.webkit.URLUtil.guessFileName(downloadUrl, contentDisposition, mimeType)
+                        .replace(Regex("[^A-Za-z0-9._ -]"), "_").take(120).ifBlank { "media.${extension.ifBlank { "mp4" }}" }
+                    runCatching {
+                        val manager = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as? DownloadManager
+                            ?: error("Android's download service is unavailable.")
+                        val request = DownloadManager.Request(mediaUri).setTitle(filename)
+                            .setDescription("From ${Uri.parse(pageUrl).host ?: "web"}")
+                            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                            .setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "GalleryDownloads/$filename")
+                        CookieManager.getInstance().getCookie(downloadUrl)?.let { request.addRequestHeader("Cookie", it) }
+                        request.addRequestHeader("User-Agent", userAgent.ifBlank { view.settings.userAgentString })
+                        request.addRequestHeader("Referer", pageUrl)
+                        manager.enqueue(request)
+                    }.onSuccess { id ->
+                        val ids = preferences.getString("download_ids", "").orEmpty().split(',').mapNotNull { it.toLongOrNull() }.toMutableSet()
+                        ids.add(id)
+                        preferences.edit().putString("download_ids", ids.joinToString(","))
+                            .putString("download_url_$id", downloadUrl).putString("download_referrer_$id", pageUrl)
+                            .putString("download_site_$id", Uri.parse(pageUrl).host.orEmpty()).putString("download_title_$id", filename)
+                            .putLong("download_requested_at_$id", System.currentTimeMillis()).apply()
+                        Toast.makeText(context, "Download started: $filename", Toast.LENGTH_SHORT).show()
+                    }.onFailure { failure ->
+                        AppDiagnostics.recordError(context, "Downloads", "Starting browser media download",
+                            "Android could not queue the requested media", failure, contextDetails = "host=${mediaUri.host}; URL and cookies omitted.")
+                        Toast.makeText(context, "Could not start download: ${failure.message ?: "unknown error"}", Toast.LENGTH_LONG).show()
+                    }
+                }
                 webChromeClient = object : WebChromeClient() {
                     override fun onProgressChanged(view: WebView, newProgress: Int) { if (activeTabId == activeTab.id) progress = newProgress }
                     override fun onShowCustomView(view: View, callback: CustomViewCallback) {
@@ -5697,6 +6171,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
             }).also { activeTab.webView = it; webView = it }
         }, modifier = Modifier.fillMaxSize(), update = { view ->
             webView = view; activeTab.webView = view
+            applyBrowserMode(view, desktopSite)
             if (view.settings.javaScriptEnabled != javaScriptEnabled) view.settings.javaScriptEnabled = javaScriptEnabled
         }) }
         if (!addressFocused && detectedVideoCount + detectedStreamCount > 0) {
@@ -6330,6 +6805,7 @@ private fun ShortsFeed(
     preferences: ShortsPreferencesEntity,
     playerPreferences: PlayerPreferencesEntity,
     onSavePlayerPreferences: (PlayerPreferencesEntity) -> Unit,
+    onChooseProtectionFolder: () -> Unit,
     pendingQueue: List<VideoEntry>,
     onSetPendingQueue: (List<VideoEntry>) -> Unit,
     galleryPreferences: GalleryPreferencesEntity,
@@ -6348,6 +6824,20 @@ private fun ShortsFeed(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    var shortsCensorFolderImageCount by remember(playerPreferences.smartProtectionCustomImageFolderUri) { mutableIntStateOf(0) }
+    LaunchedEffect(playerPreferences.smartProtectionCustomImageFolderUri) {
+        shortsCensorFolderImageCount = withContext(Dispatchers.IO) {
+            scanCustomCensorFolderImages(context, playerPreferences.smartProtectionCustomImageFolderUri).size
+        }
+    }
+    val shortsCensorImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val savedPath = persistCustomCensorImage(context, uri)
+            if (savedPath == null) Toast.makeText(context, "Could not save this censor image.", Toast.LENGTH_LONG).show()
+            else onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImagePath = savedPath,
+                smartProtectionCustomImageMode = "SINGLE", smartProtectionCensorStyle = "CUSTOM_IMAGE"))
+        }
+    }
     val externalAudioConnected = rememberExternalAudioOutputConnected()
     val player = remember { ExoPlayer.Builder(context).build() }
     LaunchedEffect(isActive) { if (!isActive) player.pause() }
@@ -6369,10 +6859,17 @@ private fun ShortsFeed(
         }
     }
     var shortsTextureView by remember { mutableStateOf<TextureView?>(null) }
+    var shortsVideoContentBounds by remember { mutableStateOf<android.graphics.RectF?>(null) }
+    fun updateShortsVideoBounds(playerView: PlayerView) {
+        val texture = playerView.videoSurfaceView as? TextureView
+        shortsTextureView = texture
+        shortsVideoContentBounds = texture?.let { textureBoundsInPlayer(playerView, it) }
+    }
     var shortsZoom by remember(activeIndex) { mutableFloatStateOf(1f) }
     var shortsPan by remember(activeIndex) { mutableStateOf(Offset.Zero) }
     var controlsVisible by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var customImageRefreshToken by remember { mutableIntStateOf(0) }
     var showExhausted by remember { mutableStateOf(false) }
     var showVolumeWarning by remember { mutableStateOf(false) }
     var volumeWarningShown by remember { mutableStateOf(false) }
@@ -6542,35 +7039,45 @@ private fun ShortsFeed(
                         else AspectRatioFrameLayout.RESIZE_MODE_FIT
                     setPlayer(player)
                     setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                    shortsTextureView = videoSurfaceView as? TextureView
+                    updateShortsVideoBounds(this)
+                    addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateShortsVideoBounds(this) }
+                    (videoSurfaceView as? TextureView)?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateShortsVideoBounds(this) }
                 } },
                 update = {
                     it.player = player
                     it.resizeMode = if (preferences.scaling == "STRETCH") AspectRatioFrameLayout.RESIZE_MODE_FILL
                         else AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    shortsTextureView = it.videoSurfaceView as? TextureView
+                    updateShortsVideoBounds(it)
                 }
             )
             SmartProtectionOverlay(
                 texture = shortsTextureView,
+                videoContentBounds = shortsVideoContentBounds,
                 enabled = playerPreferences.smartProtectionEnabled && isActive,
                 confidence = playerPreferences.smartProtectionConfidence,
                 categoryThresholds = playerPreferences.smartProtectionCategoryThresholds(),
                 enabledCategories = buildSet {
                     if (playerPreferences.protectAnus) add("anus")
-                    if (playerPreferences.protectMakeLove) add("make_love")
+                if (playerPreferences.protectNudeBreasts) add("nude_breasts")
                     if (playerPreferences.protectNipple) add("nipple")
                     if (playerPreferences.protectPenis) add("penis")
                     if (playerPreferences.protectVagina) add("vagina")
                     if (playerPreferences.protectFace) add("face")
                 },
                 censorStyle = playerPreferences.smartProtectionCensorStyle,
+                areaMode = playerPreferences.smartProtectionAreaMode,
                 censorIntensity = playerPreferences.smartProtectionCensorIntensity,
                 censorColor = playerPreferences.smartProtectionCensorColor,
                 reverseMode = playerPreferences.smartProtectionReverseMode,
                 customImagePath = playerPreferences.smartProtectionCustomImagePath,
                 customImageScale = playerPreferences.smartProtectionCustomImageScale,
                 customImagePadding = playerPreferences.smartProtectionCustomImagePadding,
+                customImageOpacity = playerPreferences.smartProtectionCustomImageOpacity,
+                customImageMode = playerPreferences.smartProtectionCustomImageMode,
+                customImageFolderUri = playerPreferences.smartProtectionCustomImageFolderUri,
+                customImageRotation = playerPreferences.smartProtectionCustomImageRotation,
+                customImageIntervalSeconds = playerPreferences.smartProtectionCustomImageIntervalSeconds,
+                customImageRefreshToken = customImageRefreshToken,
                 videoKey = shortsQueue.getOrNull(activeIndex)?.uri?.toString().orEmpty(),
                 zoom = shortsZoom,
                 pan = shortsPan,
@@ -6780,6 +7287,106 @@ private fun ShortsFeed(
         title = { Text("Shorts settings") },
         text = {
             Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+                Text("Smart Protection", style = MaterialTheme.typography.titleSmall)
+                PreferenceSwitch("Protect video frames", playerPreferences.smartProtectionEnabled) {
+                    onSavePlayerPreferences(playerPreferences.copy(smartProtectionEnabled = it))
+                }
+                listOf(
+                    Triple("Anus", "anus", playerPreferences.protectAnus),
+                    Triple("Nude breasts", "nude_breasts", playerPreferences.protectNudeBreasts),
+                    Triple("Nipple", "nipple", playerPreferences.protectNipple),
+                    Triple("Penis", "penis", playerPreferences.protectPenis),
+                    Triple("Vagina", "vagina", playerPreferences.protectVagina),
+                    Triple("Face", "face", playerPreferences.protectFace)
+                ).forEach { (label, category, checked) ->
+                    PreferenceSwitch(label, checked) { enabled -> onSavePlayerPreferences(when (category) {
+                        "anus" -> playerPreferences.copy(protectAnus = enabled)
+                        "nude_breasts" -> playerPreferences.copy(protectNudeBreasts = enabled)
+                        "nipple" -> playerPreferences.copy(protectNipple = enabled)
+                        "penis" -> playerPreferences.copy(protectPenis = enabled)
+                        "vagina" -> playerPreferences.copy(protectVagina = enabled)
+                        else -> playerPreferences.copy(protectFace = enabled)
+                    }) }
+                }
+                Text("Censor area", style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf("BOX" to "Box", "ACCURATE" to "Accurate").forEach { (mode, label) ->
+                        FilterChip(selected = playerPreferences.smartProtectionAreaMode == mode,
+                            onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionAreaMode = mode)) },
+                            label = { Text(label) })
+                    }
+                }
+                if (playerPreferences.smartProtectionAreaMode == "ACCURATE") Text(
+                    "Uses pixel masks for supported categories; other detections fall back to boxes.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Censor style", style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf("SOLID" to "Solid", "BLUR" to "Blur", "PIXELATE" to "Pixelate", "CUSTOM_IMAGE" to "Image").forEach { (style, label) ->
+                        FilterChip(selected = playerPreferences.smartProtectionCensorStyle == style, onClick = {
+                            if (style == "CUSTOM_IMAGE" && playerPreferences.smartProtectionCustomImagePath.isBlank() &&
+                                playerPreferences.smartProtectionCustomImageFolderUri.isBlank())
+                                shortsCensorImagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
+                            else onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorStyle = style))
+                        }, label = { Text(label) })
+                    }
+                }
+                Text("Censor strength · ${playerPreferences.smartProtectionCensorIntensity}%", style = MaterialTheme.typography.bodySmall)
+                Slider(value = playerPreferences.smartProtectionCensorIntensity.toFloat(), onValueChange = {
+                    onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorIntensity = it.roundToInt().coerceIn(1, 200)))
+                }, valueRange = 1f..200f)
+                if (playerPreferences.smartProtectionCensorStyle == "CUSTOM_IMAGE") {
+                    Text("Custom censor image", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("SINGLE" to "Single image", "FOLDER" to "Image folder").forEach { (mode, label) ->
+                            FilterChip(selected = playerPreferences.smartProtectionCustomImageMode == mode, onClick = {
+                                if (mode == "FOLDER" && playerPreferences.smartProtectionCustomImageFolderUri.isBlank()) onChooseProtectionFolder()
+                                else if (mode == "SINGLE" && playerPreferences.smartProtectionCustomImagePath.isBlank())
+                                    shortsCensorImagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
+                                else onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageMode = mode))
+                            }, label = { Text(label) })
+                        }
+                    }
+                    if (playerPreferences.smartProtectionCustomImageMode == "FOLDER") {
+                        Text("${runCatching { DocumentFile.fromTreeUri(context, Uri.parse(playerPreferences.smartProtectionCustomImageFolderUri))?.name }.getOrNull() ?: "No folder selected"} · $shortsCensorFolderImageCount images",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(onClick = onChooseProtectionFolder) { Text("Choose / change folder") }
+                            TextButton(onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageFolderUri = "",
+                                smartProtectionCustomImageMode = "SINGLE", smartProtectionCensorStyle =
+                                    if (playerPreferences.smartProtectionCustomImagePath.isBlank()) "SOLID" else "CUSTOM_IMAGE")) }) { Text("Remove") }
+                        }
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf("EVERY_5_SECONDS" to "5s", "EVERY_10_SECONDS" to "10s", "EVERY_30_SECONDS" to "30s", "EVERY_MINUTE" to "1m",
+                                "EVERY_VIDEO" to "Video", "EVERY_SESSION" to "Session", "MANUAL" to "Manual", "CUSTOM_INTERVAL" to "Custom").forEach { (mode, label) ->
+                                FilterChip(selected = playerPreferences.smartProtectionCustomImageRotation == mode,
+                                    onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageRotation = mode)) },
+                                    label = { Text(label) })
+                            }
+                        }
+                        if (playerPreferences.smartProtectionCustomImageRotation == "CUSTOM_INTERVAL") {
+                            Text("Custom interval · ${playerPreferences.smartProtectionCustomImageIntervalSeconds}s", style = MaterialTheme.typography.bodySmall)
+                            Slider(value = playerPreferences.smartProtectionCustomImageIntervalSeconds.toFloat(), onValueChange = {
+                                onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageIntervalSeconds = it.roundToInt().coerceIn(5, 3600)))
+                            }, valueRange = 5f..3600f)
+                        }
+                        Text("Image opacity · ${playerPreferences.smartProtectionCustomImageOpacity}%", style = MaterialTheme.typography.bodySmall)
+                        Slider(value = playerPreferences.smartProtectionCustomImageOpacity.toFloat(), onValueChange = {
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageOpacity = it.roundToInt().coerceIn(0, 100)))
+                        }, valueRange = 0f..100f)
+                        TextButton(onClick = { customImageRefreshToken++ }, enabled = shortsCensorFolderImageCount > 1) {
+                            Text("Choose another image now")
+                        }
+                    } else {
+                        TextButton(onClick = { shortsCensorImagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp")) }) {
+                            Text(if (playerPreferences.smartProtectionCustomImagePath.isBlank()) "Choose image" else "Replace image")
+                        }
+                        Text("Image opacity · ${playerPreferences.smartProtectionCustomImageOpacity}%", style = MaterialTheme.typography.bodySmall)
+                        Slider(value = playerPreferences.smartProtectionCustomImageOpacity.toFloat(), onValueChange = {
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageOpacity = it.roundToInt().coerceIn(0, 100)))
+                        }, valueRange = 0f..100f)
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Text("Maximum duration", style = MaterialTheme.typography.titleSmall)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(15000L to "15 sec", 30000L to "30 sec", 60000L to "1 min", Long.MAX_VALUE to "Any").forEach { (limit, label) ->
