@@ -5630,6 +5630,7 @@ private data class BrowserDownloadListEntry(
     val direct: BrowserDownload? = null, val work: androidx.work.WorkInfo? = null
 )
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BrowserDownloadRow(
     title: String,
@@ -6081,7 +6082,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
             return false
         }
         val duplicateWork = runCatching { workManager.getWorkInfosByTag(YtDlpDownloadWorker.TAG).get().any { work ->
-            work.inputData.getString(YtDlpDownloadWorker.KEY_URL) == url && work.state in setOf(
+            preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_URL}", null) == url && work.state in setOf(
                 androidx.work.WorkInfo.State.ENQUEUED, androidx.work.WorkInfo.State.RUNNING,
                 androidx.work.WorkInfo.State.BLOCKED, androidx.work.WorkInfo.State.SUCCEEDED)
         } }.getOrDefault(false)
@@ -6720,12 +6721,12 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         val visibleWorkInfos = ytDlpWorkInfos.filter { work ->
             val title = work.outputData.getString("output_title") ?: work.outputData.getString(YtDlpDownloadWorker.KEY_TITLE)
                 ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_TITLE}", null).orEmpty()
-            val host = Uri.parse(work.inputData.getString(YtDlpDownloadWorker.KEY_URL).orEmpty()).host.orEmpty()
-            val format = work.inputData.getString("format_label").orEmpty()
+            val host = Uri.parse(preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_URL}", null).orEmpty()).host.orEmpty()
+            val format = preferences.getString("ytdlp_${work.id}_format_label", null).orEmpty()
             (downloadTab != "Active" || isWorkActive(work)) &&
                 (downloadTab != "Completed" || work.state == androidx.work.WorkInfo.State.SUCCEEDED) &&
                 (query.isBlank() || title.contains(query, ignoreCase = true) || host.contains(query, ignoreCase = true) ||
-                    format.contains(query, ignoreCase = true) || work.inputData.getString(YtDlpDownloadWorker.KEY_KIND).orEmpty().contains(query, ignoreCase = true))
+                    format.contains(query, ignoreCase = true) || preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_KIND}", null).orEmpty().contains(query, ignoreCase = true))
         }
         val sortedDownloadEntries = buildList {
             visibleDownloads.forEach { item ->
@@ -7028,9 +7029,9 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                 },
                                 thumbnailUri = work.outputData.getString("output_uri")
                                     ?: work.outputData.getString(YtDlpDownloadWorker.KEY_THUMBNAIL)
-                                    ?: work.inputData.getString(YtDlpDownloadWorker.KEY_THUMBNAIL)
+                                    ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_THUMBNAIL}", null)
                                     ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_THUMBNAIL}", null),
-                                format = work.inputData.getString("format_label").orEmpty(),
+                                format = preferences.getString("ytdlp_${work.id}_format_label", null).orEmpty(),
                                 eta = if (active && speed > 0.0 && total > downloaded) {
                                     val seconds = ((total - downloaded) / speed).toLong().coerceAtLeast(0L)
                                     "${seconds / 60}m ${seconds % 60}s"
@@ -7067,9 +7068,9 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                         .putString(YtDlpDownloadWorker.KEY_REFERER, work.outputData.getString(YtDlpDownloadWorker.KEY_REFERER) ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_REFERER}", null))
                                         .putString(YtDlpDownloadWorker.KEY_COOKIE_FILE, work.outputData.getString(YtDlpDownloadWorker.KEY_COOKIE_FILE) ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_COOKIE_FILE}", null))
                                         .putString(YtDlpDownloadWorker.KEY_KIND, work.outputData.getString(YtDlpDownloadWorker.KEY_KIND) ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_KIND}", null))
-                                        .putString(YtDlpDownloadWorker.KEY_THUMBNAIL, work.inputData.getString(YtDlpDownloadWorker.KEY_THUMBNAIL)
+                                        .putString(YtDlpDownloadWorker.KEY_THUMBNAIL, preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_THUMBNAIL}", null)
                                             ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_THUMBNAIL}", null))
-                                        .putString("format_label", work.inputData.getString("format_label"))
+                                        .putString("format_label", preferences.getString("ytdlp_${work.id}_format_label", null))
                                         .build()
                                     val retry = androidx.work.OneTimeWorkRequestBuilder<YtDlpDownloadWorker>().setInputData(retryInput)
                                         .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 15, java.util.concurrent.TimeUnit.SECONDS)
