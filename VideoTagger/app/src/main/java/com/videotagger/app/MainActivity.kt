@@ -7313,6 +7313,8 @@ private val VIDEO_DETECTION_SCRIPT = """(function(){
     mediaTitle:firstPost?(firstPost.innerText||'').trim().slice(0,160):document.title,thumbnail:thumb};
 })()"""
 
+}
+
 @Composable
 private fun PlayerRailAction(
     label: String,
