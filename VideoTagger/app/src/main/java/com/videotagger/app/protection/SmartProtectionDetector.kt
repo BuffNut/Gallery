@@ -36,7 +36,7 @@ object SmartProtectionTuning {
     /** Smallest face as a fraction of frame width. Baseline is 0.06. */
     @Volatile var faceMinSizeFraction: Float = 0.06f
     /** Longest side of the analysed frame in pixels. Baseline is 960. */
-    @Volatile var detectionMaxDimension: Int = 960
+    @Volatile var detectionMaxDimension: Int = 1280
 }
 
 /** Local YOLO and ML Kit detectors. Frames and results stay on-device. */
