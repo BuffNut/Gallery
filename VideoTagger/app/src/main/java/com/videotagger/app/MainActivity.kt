@@ -1087,6 +1087,7 @@ class MainActivity : ComponentActivity() {
             .put("disableWarningWhenHeadphones", player.disableWarningWhenHeadphones)
             .put("smartProtectionEnabled", player.smartProtectionEnabled)
             .put("smartProtectionConfidence", player.smartProtectionConfidence.toDouble())
+            .put("smartProtectionSamplingIntervalMs", player.smartProtectionSamplingIntervalMs)
             .put("smartProtectionAreaMode", player.smartProtectionAreaMode)
             .put("smartProtectionCustomImageOpacity", player.smartProtectionCustomImageOpacity)
                 .put("smartProtectionCustomImageMode", player.smartProtectionCustomImageMode)
@@ -1183,6 +1184,8 @@ class MainActivity : ComponentActivity() {
             disableWarningWhenHeadphones = json.bool("disableWarningWhenHeadphones", oldPlayer.disableWarningWhenHeadphones),
             smartProtectionEnabled = json.bool("smartProtectionEnabled", oldPlayer.smartProtectionEnabled),
             smartProtectionConfidence = json.float("smartProtectionConfidence", oldPlayer.smartProtectionConfidence).coerceIn(0.15f, 0.85f),
+            smartProtectionSamplingIntervalMs = json.int("smartProtectionSamplingIntervalMs", oldPlayer.smartProtectionSamplingIntervalMs)
+                .takeIf { it == -1 || it == 0 || it in 50..1000 } ?: oldPlayer.smartProtectionSamplingIntervalMs,
             smartProtectionAreaMode = json.string("smartProtectionAreaMode", oldPlayer.smartProtectionAreaMode)
                 .takeIf { it in setOf("BOX", "ACCURATE") } ?: oldPlayer.smartProtectionAreaMode,
             smartProtectionCustomImageOpacity = json.int("smartProtectionCustomImageOpacity", oldPlayer.smartProtectionCustomImageOpacity).coerceIn(0, 100),
@@ -3229,6 +3232,8 @@ private fun PlayerPreferencesEntity.smartProtectionCategoryThresholds(): Map<Str
 private fun SmartProtectionOverlay(
     gpuState: SmartProtectionGpuState,
     texture: TextureView?,
+    playbackPlayer: Player,
+    samplingIntervalMs: Int,
     enabled: Boolean,
     confidence: Float,
     categoryThresholds: Map<String, Float>,
@@ -3321,7 +3326,8 @@ private fun SmartProtectionOverlay(
         gpuState.setCustomImage(null)
         customCensorBitmap?.takeIf { !it.isRecycled }?.recycle()
     } }
-    LaunchedEffect(texture, enabled, confidence, categoryThresholds, enabledCategories, areaMode, videoKey) {
+    LaunchedEffect(texture, playbackPlayer, enabled, confidence, categoryThresholds, enabledCategories, areaMode,
+        samplingIntervalMs, videoKey) {
         detections = emptyList()
         gpuState.setDetections(emptyList(), areaMode == "ACCURATE")
         error = null
@@ -3329,70 +3335,120 @@ private fun SmartProtectionOverlay(
         inferenceTimeMs = 0L
         if (!enabled) return@LaunchedEffect
         var missedScans = 0
-        while (isActive) {
-            val surface = texture
-            if (surface != null && surface.isAvailable && surface.width > 0 && surface.height > 0) {
-                val ratio = minOf(1f, 960f / max(surface.width, surface.height).toFloat())
-                val frameWidth = (surface.width * ratio).roundToInt().coerceAtLeast(1)
-                val frameHeight = (surface.height * ratio).roundToInt().coerceAtLeast(1)
-                val frame = try { surface.getBitmap(frameWidth, frameHeight) } catch (failure: Exception) {
-                    val now = System.currentTimeMillis()
-                    val last = lastProtectionErrorLog.get()
-                    if (now - last >= 60_000L && lastProtectionErrorLog.compareAndSet(last, now)) {
-                        AppDiagnostics.recordError(context, "Smart Protection", "Extracting video frame",
-                            "Could not capture a frame for local analysis", failure,
-                            contextDetails = "model=${SmartProtectionDetector.MODEL_NAME}; frame=${frameWidth}x${frameHeight}")
-                    }
-                    null
-                }
-                if (frame != null) {
-                    try {
-                        val result = detector.detect(frame, confidence, enabledCategories, categoryThresholds)
-                        val refinedDetections = tightenCensorBounds(frame, result.detections)
-                        val currentDetections = when {
-                            refinedDetections.isNotEmpty() -> {
-                                missedScans = 0
-                                smoothCensorDetections(detections, refinedDetections)
-                            }
-                            detections.isNotEmpty() && missedScans == 0 -> {
-                                missedScans++
-                                detections
-                            }
-                            else -> {
-                                missedScans++
-                                emptyList()
-                            }
-                        }
-                        detections = currentDetections
-                        gpuState.setDetections(currentDetections, areaMode == "ACCURATE", frame.width, frame.height)
-                        inferenceTimeMs = result.elapsedMs
-                        segmentationNotice = result.segmentationNotice
-                        val now = System.currentTimeMillis()
-                        val last = lastInferenceLog.get()
-                        if (now - last >= 60_000L && lastInferenceLog.compareAndSet(last, now)) {
-                            AppDiagnostics.recordInformation(context, "Smart Protection", "YOLO inference timing",
-                                "A local frame inference completed",
-                                "model=${if (result.usedSegmentation) SmartProtectionDetector.SEGMENTATION_ASSET_NAME else SmartProtectionDetector.MODEL_NAME}; segmentation=${result.usedSegmentation}; provider=${result.executionProvider}; elapsed_ms=${result.elapsedMs}; frame=${frame.width}x${frame.height}; confidence=$confidence; enabled_categories=${enabledCategories.size}")
-                        }
-                        error = null
-                        analyzed = true
-                    } catch (failure: Exception) {
-                        if (failure is kotlinx.coroutines.CancellationException) throw failure
-                        error = failure.message ?: "Detector could not analyze this frame"
+        var lastAnalyzedPositionMs = Long.MIN_VALUE
+        var lastObservedPositionMs = Long.MIN_VALUE
+        var captureBitmap: Bitmap? = null
+        var captureWidth = 0
+        var captureHeight = 0
+        var adaptiveCaptureMaxDimension = 960
+        try {
+            while (isActive) {
+                val surface = texture
+                if (surface != null && surface.isAvailable && surface.width > 0 && surface.height > 0) {
+                    val positionMs = playbackPlayer.currentPosition.coerceAtLeast(0L)
+                    val positionDelta = if (lastObservedPositionMs == Long.MIN_VALUE) 0L else positionMs - lastObservedPositionMs
+                    val seekDiscontinuity = lastObservedPositionMs != Long.MIN_VALUE &&
+                        (positionDelta < -120L || positionDelta > 2_000L)
+                    if (seekDiscontinuity) {
                         detections = emptyList()
-                        val now = System.currentTimeMillis()
-                        val last = lastProtectionErrorLog.get()
-                        if (now - last >= 60_000L && lastProtectionErrorLog.compareAndSet(last, now)) {
-                            AppDiagnostics.recordError(context, "Smart Protection", "Running detector",
-                                "Local model inference failed", failure,
-                                contextDetails = "model=${SmartProtectionDetector.MODEL_NAME}; confidence=$confidence; enabled_categories=${enabledCategories.joinToString(",")}")
+                        gpuState.setDetections(emptyList(), areaMode == "ACCURATE")
+                        missedScans = 0
+                    }
+                    lastObservedPositionMs = positionMs
+                    val adaptive = samplingIntervalMs == -1
+                    if (adaptive) {
+                        adaptiveCaptureMaxDimension = when {
+                            adaptiveCaptureMaxDimension == 960 && inferenceTimeMs > 650L -> 800
+                            adaptiveCaptureMaxDimension == 800 && inferenceTimeMs > 650L -> 640
+                            adaptiveCaptureMaxDimension == 640 && inferenceTimeMs < 350L -> 800
+                            adaptiveCaptureMaxDimension == 800 && inferenceTimeMs < 350L -> 960
+                            else -> adaptiveCaptureMaxDimension
                         }
-                        analyzed = true
-                        delay(1200)
-                    } finally { frame.recycle() }
+                    }
+                    val maxDimension = if (adaptive) adaptiveCaptureMaxDimension else 960
+                    val ratio = minOf(1f, maxDimension / max(surface.width, surface.height).toFloat())
+                    val frameWidth = (surface.width * ratio).roundToInt().coerceAtLeast(1)
+                    val frameHeight = (surface.height * ratio).roundToInt().coerceAtLeast(1)
+                    val resized = captureBitmap == null || captureWidth != frameWidth || captureHeight != frameHeight
+                    val intervalMs = when {
+                        samplingIntervalMs == 0 -> 0L
+                        adaptive -> inferenceTimeMs.coerceIn(250L, 1_000L)
+                        else -> samplingIntervalMs.coerceIn(50, 1_000).toLong()
+                    }
+                    val due = lastAnalyzedPositionMs == Long.MIN_VALUE || seekDiscontinuity || resized ||
+                        (intervalMs == 0L && positionMs != lastAnalyzedPositionMs) ||
+                        positionMs - lastAnalyzedPositionMs >= intervalMs
+                    if (due) {
+                        if (resized) {
+                            captureBitmap?.takeIf { !it.isRecycled }?.recycle()
+                            captureBitmap = Bitmap.createBitmap(frameWidth, frameHeight, Bitmap.Config.ARGB_8888)
+                            captureWidth = frameWidth
+                            captureHeight = frameHeight
+                        }
+                        try {
+                            val frame = withContext(Dispatchers.IO) { surface.getBitmap(captureBitmap!!) }
+                            lastAnalyzedPositionMs = positionMs
+                            try {
+                                val result = detector.detect(frame, confidence, enabledCategories, categoryThresholds)
+                                val refinedDetections = withContext(Dispatchers.Default) { tightenCensorBounds(frame, result.detections) }
+                                val currentDetections = when {
+                                    refinedDetections.isNotEmpty() -> {
+                                        missedScans = 0
+                                        smoothCensorDetections(detections, refinedDetections)
+                                    }
+                                    detections.isNotEmpty() && missedScans == 0 -> {
+                                        missedScans++
+                                        detections
+                                    }
+                                    else -> {
+                                        missedScans++
+                                        emptyList()
+                                    }
+                                }
+                                detections = currentDetections
+                                withContext(Dispatchers.Default) { gpuState.setDetections(currentDetections, areaMode == "ACCURATE", frame.width, frame.height) }
+                                inferenceTimeMs = result.elapsedMs
+                                segmentationNotice = result.segmentationNotice
+                                val now = System.currentTimeMillis()
+                                val last = lastInferenceLog.get()
+                                if (now - last >= 60_000L && lastInferenceLog.compareAndSet(last, now)) {
+                                    AppDiagnostics.recordInformation(context, "Smart Protection", "YOLO inference timing",
+                                        "A local frame inference completed",
+                                        "model=${if (result.usedSegmentation) SmartProtectionDetector.SEGMENTATION_ASSET_NAME else SmartProtectionDetector.MODEL_NAME}; segmentation=${result.usedSegmentation}; provider=${result.executionProvider}; elapsed_ms=${result.elapsedMs}; frame=${frame.width}x${frame.height}; confidence=$confidence; enabled_categories=${enabledCategories.size}")
+                                }
+                                error = null
+                                analyzed = true
+                            } catch (failure: Exception) {
+                                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                                error = failure.message ?: "Detector could not analyze this frame"
+                                detections = emptyList()
+                                gpuState.setDetections(emptyList(), areaMode == "ACCURATE")
+                                val now = System.currentTimeMillis()
+                                val last = lastProtectionErrorLog.get()
+                                if (now - last >= 60_000L && lastProtectionErrorLog.compareAndSet(last, now)) {
+                                    AppDiagnostics.recordError(context, "Smart Protection", "Running detector",
+                                        "Local model inference failed", failure,
+                                        contextDetails = "model=${SmartProtectionDetector.MODEL_NAME}; confidence=$confidence; enabled_categories=${enabledCategories.joinToString(",")}")
+                                }
+                                analyzed = true
+                                delay(1200)
+                            }
+                        } catch (failure: Exception) {
+                            if (failure is kotlinx.coroutines.CancellationException) throw failure
+                            val now = System.currentTimeMillis()
+                            val last = lastProtectionErrorLog.get()
+                            if (now - last >= 60_000L && lastProtectionErrorLog.compareAndSet(last, now)) {
+                                AppDiagnostics.recordError(context, "Smart Protection", "Extracting video frame",
+                                    "Could not capture a frame for local analysis", failure,
+                                    contextDetails = "model=${SmartProtectionDetector.MODEL_NAME}; frame=${frameWidth}x${frameHeight}")
+                            }
+                        }
+                    }
                 }
+                delay(50)
             }
-            delay(400)
+        } finally {
+            captureBitmap?.takeIf { !it.isRecycled }?.recycle()
         }
     }
     if (enabled) {
@@ -3856,6 +3912,8 @@ private fun InAppVideoPlayer(
         SmartProtectionOverlay(
             gpuState = smartProtectionGpuState,
             texture = playerTextureView,
+            playbackPlayer = player,
+            samplingIntervalMs = preferences.smartProtectionSamplingIntervalMs,
             enabled = preferences.smartProtectionEnabled,
             confidence = preferences.smartProtectionConfidence,
             categoryThresholds = preferences.smartProtectionCategoryThresholds(),
@@ -4637,6 +4695,7 @@ private fun GallerySettingsDialog(
     var selectedDiagnostic by remember { mutableStateOf<DiagnosticEvent?>(null) }
     var confirmClearDiagnostics by remember { mutableStateOf(false) }
     var diagnosticLoggingEnabled by remember { mutableStateOf(AppDiagnostics.isEnabled(context)) }
+    var showAdvancedAiSettings by remember { mutableStateOf(false) }
     LaunchedEffect(page) {
         if (page == "diagnostics") {
             diagnosticEvents = withContext(Dispatchers.IO) { AppDiagnostics.load(context) }
@@ -5060,6 +5119,29 @@ private fun GallerySettingsDialog(
                         Text("Nipple, vagina, and penis use pixel-level instance masks when their models are installed. Anus uses detection boxes. Face uses the ML Kit face contour when available and falls back to the face box.",
                             Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        HorizontalDivider(Modifier.padding(top = 10.dp))
+                        TextButton(onClick = { showAdvancedAiSettings = !showAdvancedAiSettings },
+                            modifier = Modifier.fillMaxWidth()) {
+                            Text(if (showAdvancedAiSettings) "Advanced AI Settings  /  Hide" else "Advanced AI Settings  /  Show")
+                        }
+                        if (showAdvancedAiSettings) {
+                            SettingsSectionTitle("Frame sampling", "Sampling is aligned to the video timeline. Slow inference skips stale frames instead of building a queue; the same saved cadence is used by regular playback and Shorts.")
+                            val samplingOptions = listOf(
+                                -1 to "Adaptive", 50 to "50 ms", 100 to "100 ms", 150 to "150 ms", 200 to "200 ms",
+                                300 to "300 ms", 400 to "400 ms", 500 to "500 ms", 750 to "750 ms", 1000 to "1 s", 0 to "Every frame"
+                            )
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                samplingOptions.forEach { (interval, label) ->
+                                    FilterChip(selected = playerPreferences.smartProtectionSamplingIntervalMs == interval,
+                                        onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionSamplingIntervalMs = interval)) },
+                                        label = { Text(label) })
+                                }
+                            }
+                            Text("Adaptive mode reduces capture resolution when inference is slow and adjusts the timeline interval to detector latency. All capture sizes preserve the source frame aspect ratio; YOLO preprocessing letterboxes portrait and landscape frames before inference.",
+                                Modifier.padding(top = 5.dp), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                     "shorts" -> {
                         SettingsSectionTitle("Feed")
@@ -6938,6 +7020,8 @@ private fun ShortsFeed(
             SmartProtectionOverlay(
                 gpuState = smartProtectionGpuState,
                 texture = shortsTextureView,
+                playbackPlayer = player,
+                samplingIntervalMs = playerPreferences.smartProtectionSamplingIntervalMs,
                 enabled = playerPreferences.smartProtectionEnabled && isActive,
                 confidence = playerPreferences.smartProtectionConfidence,
                 categoryThresholds = playerPreferences.smartProtectionCategoryThresholds(),

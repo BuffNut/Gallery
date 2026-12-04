@@ -38,6 +38,13 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
 
     private val appContext = context.applicationContext
     private val lock = Any()
+    private val preprocessLock = Any()
+    private val preprocessPixels = IntArray(INPUT_SIZE * INPUT_SIZE)
+    private val preprocessValues = FloatArray(INPUT_SIZE * INPUT_SIZE * 3)
+    private val preprocessPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+    private val preprocessRect = android.graphics.Rect()
+    private var preprocessBitmap: Bitmap? = null
+    private var preprocessCanvas: Canvas? = null
     private var session: OrtSession? = null
     private var sessionProvider = "CPU"
     private var forceCpuProvider = false
@@ -318,33 +325,27 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         }
     }
 
-    private fun preprocess(source: Bitmap): FloatArray {
+    private fun preprocess(source: Bitmap): FloatArray = synchronized(preprocessLock) {
         val scale = min(INPUT_SIZE.toFloat() / source.width, INPUT_SIZE.toFloat() / source.height)
         val scaledWidth = (source.width * scale).toInt().coerceAtLeast(1)
         val scaledHeight = (source.height * scale).toInt().coerceAtLeast(1)
         val left = (INPUT_SIZE - scaledWidth) / 2
         val top = (INPUT_SIZE - scaledHeight) / 2
-        val canvasBitmap = Bitmap.createBitmap(INPUT_SIZE, INPUT_SIZE, Bitmap.Config.ARGB_8888)
-        try {
-            Canvas(canvasBitmap).apply {
-                drawColor(LETTERBOX_COLOR)
-                val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
-                drawBitmap(source, null, android.graphics.Rect(left, top, left + scaledWidth, top + scaledHeight), paint)
-            }
-            val pixels = IntArray(INPUT_SIZE * INPUT_SIZE)
-            canvasBitmap.getPixels(pixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE)
-            val planeSize = INPUT_SIZE * INPUT_SIZE
-            val values = FloatArray(planeSize * 3)
-            for (i in pixels.indices) {
-                val color = pixels[i]
-                values[i] = Color.red(color) / 255f
-                values[planeSize + i] = Color.green(color) / 255f
-                values[planeSize * 2 + i] = Color.blue(color) / 255f
-            }
-            return values
-        } finally {
-            canvasBitmap.recycle()
+        val bitmap = preprocessBitmap ?: Bitmap.createBitmap(INPUT_SIZE, INPUT_SIZE, Bitmap.Config.ARGB_8888)
+            .also { preprocessBitmap = it; preprocessCanvas = Canvas(it) }
+        val canvas = preprocessCanvas ?: Canvas(bitmap).also { preprocessCanvas = it }
+        canvas.drawColor(LETTERBOX_COLOR)
+        preprocessRect.set(left, top, left + scaledWidth, top + scaledHeight)
+        canvas.drawBitmap(source, null, preprocessRect, preprocessPaint)
+        bitmap.getPixels(preprocessPixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE)
+        val planeSize = INPUT_SIZE * INPUT_SIZE
+        for (i in preprocessPixels.indices) {
+            val color = preprocessPixels[i]
+            preprocessValues[i] = Color.red(color) / 255f
+            preprocessValues[planeSize + i] = Color.green(color) / 255f
+            preprocessValues[planeSize * 2 + i] = Color.blue(color) / 255f
         }
+        preprocessValues
     }
 
     private fun decode(buffer: FloatBuffer, sourceWidth: Int, sourceHeight: Int, threshold: Float,
@@ -400,6 +401,11 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
             segmentationRuntimes.clear()
             legacySegmentationRuntime?.close(); legacySegmentationRuntime = null
             faceDetector?.close(); faceDetector = null
+        }
+        synchronized(preprocessLock) {
+            preprocessBitmap?.takeIf { !it.isRecycled }?.recycle()
+            preprocessBitmap = null
+            preprocessCanvas = null
         }
     }
 
