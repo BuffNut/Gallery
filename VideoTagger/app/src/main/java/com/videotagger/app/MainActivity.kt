@@ -3356,7 +3356,7 @@ private fun SmartProtectionOverlay(
         analyzed = false
         inferenceTimeMs = 0L
         if (!enabled) return@LaunchedEffect
-        var missedScans = 0
+        val tracks = mutableListOf<SmartTrack>()
         var lastAnalyzedPositionMs = Long.MIN_VALUE
         var lastObservedPositionMs = Long.MIN_VALUE
         var adaptiveCaptureMaxDimension = 960
@@ -3380,20 +3380,8 @@ private fun SmartProtectionOverlay(
                     samples++
                     if (refinedDetections.isEmpty()) misses++
                     val previous = detections
-                    val currentDetections = when {
-                        refinedDetections.isNotEmpty() -> {
-                            missedScans = 0
-                            smoothCensorDetections(previous, refinedDetections)
-                        }
-                        previous.isNotEmpty() && missedScans == 0 -> {
-                            missedScans++
-                            previous
-                        }
-                        else -> {
-                            missedScans++
-                            emptyList()
-                        }
-                    }
+                    val smoothed = smoothCensorDetections(previous, refinedDetections)
+                    val currentDetections = updateSmartTracks(tracks, smoothed)
                     // Tagged with the frame's playback position so the GPU effect shows it on the matching frame.
                     val videoSpace = mapToVideoFrame(currentDetections, captured.videoAspect,
                         frame.width.toFloat() / frame.height, captured.resizeMode)
@@ -3415,6 +3403,7 @@ private fun SmartProtectionOverlay(
                 } catch (failure: Exception) {
                     if (failure is kotlinx.coroutines.CancellationException) throw failure
                     errorCount++
+                    tracks.clear()
                     withContext(Dispatchers.Main) {
                         error = failure.message ?: "Detector could not analyze this frame"
                         detections = emptyList()
@@ -3445,7 +3434,7 @@ private fun SmartProtectionOverlay(
                     if (seekDiscontinuity) {
                         detections = emptyList()
                         gpuState.setDetections(emptyList(), settings.areaMode == "ACCURATE")
-                        missedScans = 0
+                        tracks.clear()
                     }
                     lastObservedPositionMs = positionMs
                     val adaptive = settings.samplingIntervalMs == -1
@@ -3712,6 +3701,50 @@ private fun smoothCensorDetections(
         right = detection.right * 0.72f + match.right * 0.28f,
         bottom = detection.bottom * 0.72f + match.bottom * 0.28f
     )
+}
+
+/** Most checks a face may go unmatched before its track is dropped. */
+private const val MAX_BRIDGED_CHECKS = 3
+
+private class SmartTrack(var detection: SmartProtectionDetector.Detection, var velocityX: Float,
+    var velocityY: Float, var unmatchedChecks: Int)
+
+private fun moveDetection(d: SmartProtectionDetector.Detection, dx: Float, dy: Float): SmartProtectionDetector.Detection {
+    val width = d.right - d.left
+    val height = d.bottom - d.top
+    val left = (d.left + dx).coerceIn(0f, 1f - width)
+    val top = (d.top + dy).coerceIn(0f, 1f - height)
+    return d.copy(left = left, top = top, right = left + width, bottom = top + height)
+}
+
+/**
+ * Keeps a track per face across checks. A matched detection updates its track. An unmatched track keeps moving
+ * along its last velocity for up to MAX_BRIDGED_CHECKS checks, so one missed check doesn't clear the blur.
+ */
+private fun updateSmartTracks(tracks: MutableList<SmartTrack>,
+    detections: List<SmartProtectionDetector.Detection>): List<SmartProtectionDetector.Detection> {
+    val unmatched = detections.toMutableList()
+    val next = ArrayList<SmartTrack>(detections.size + tracks.size)
+    for (track in tracks) {
+        val old = track.detection
+        val best = unmatched.filter { it.label == old.label }.maxByOrNull { censorBoxIou(old, it) }
+        if (best != null && censorBoxIou(old, best) >= 0.1f) {
+            unmatched.remove(best)
+            track.velocityX = (best.left + best.right) / 2f - (old.left + old.right) / 2f
+            track.velocityY = (best.top + best.bottom) / 2f - (old.top + old.bottom) / 2f
+            track.detection = best
+            track.unmatchedChecks = 0
+            next += track
+        } else if (track.unmatchedChecks < MAX_BRIDGED_CHECKS) {
+            track.unmatchedChecks++
+            track.detection = moveDetection(old, track.velocityX, track.velocityY)
+            next += track
+        }
+    }
+    for (detection in unmatched) next += SmartTrack(detection, 0f, 0f, 0)
+    tracks.clear()
+    tracks += next
+    return next.map { it.detection }
 }
 
 private fun censorBoxIou(a: SmartProtectionDetector.Detection, b: SmartProtectionDetector.Detection): Float {

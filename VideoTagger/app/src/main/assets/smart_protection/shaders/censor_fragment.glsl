@@ -1,7 +1,6 @@
 precision mediump float;
 varying vec2 vTexSamplingCoord;
 uniform sampler2D uVideo;
-uniform sampler2D uDetectionMap;
 uniform sampler2D uCustomImage;
 uniform vec2 uTexelSize;
 uniform float uBlockPixels;
@@ -14,6 +13,11 @@ uniform float uOpacity;
 uniform int uEffect;
 uniform int uEnabled;
 uniform int uReverse;
+uniform int uBoxCount;
+// Each box: left, bottom, right, top in texture space (bottom-up).
+uniform vec4 uBoxes[40];
+// Each box: x = 1 for an elliptical (face) region, y = box width/height in video pixels.
+uniform vec4 uBoxInfo[40];
 
 vec4 blurVideo(vec2 uv) {
   vec2 d = uTexelSize * uBlurRadius;
@@ -33,8 +37,30 @@ void main() {
   vec2 uv = clamp(vTexSamplingCoord, vec2(0.0), vec2(1.0));
   vec4 original = texture2D(uVideo, uv);
   if (uEnabled == 0) { gl_FragColor = original; return; }
-  vec4 region = texture2D(uDetectionMap, uv);
-  float mask = uReverse == 1 ? 1.0 - region.r : region.r;
+
+  float mask = 0.0;
+  vec2 local = vec2(0.0);
+  float boxAspect = 1.0;
+  for (int i = 0; i < 40; i++) {
+    if (i >= uBoxCount) break;
+    vec4 b = uBoxes[i];
+    if (uv.x < b.x || uv.x > b.z || uv.y < b.y || uv.y > b.w) continue;
+    if (uBoxInfo[i].x > 0.5) {
+      vec2 center = vec2(b.x + b.z, b.y + b.w) * 0.5;
+      vec2 radius = vec2(b.z - b.x, b.w - b.y) * 0.5;
+      vec2 q = (uv - center) / radius;
+      if (dot(q, q) > 1.0) continue;
+    }
+    mask = 1.0;
+    local = vec2((uv.x - b.x) / (b.z - b.x), (b.w - uv.y) / (b.w - b.y));
+    boxAspect = uBoxInfo[i].y;
+    break;
+  }
+  if (uReverse == 1) {
+    mask = 1.0 - mask;
+    local = uv;
+    boxAspect = uVideoAspect;
+  }
   if (mask <= 0.003) { gl_FragColor = original; return; }
 
   vec4 censored = original;
@@ -47,8 +73,6 @@ void main() {
   } else if (uEffect == 2) {
     censored = blurVideo(uv);
   } else if (uEffect == 3) {
-    vec2 local = uReverse == 1 ? uv : vec2(region.g, region.b);
-    float boxAspect = uReverse == 1 ? uVideoAspect : max(region.a * 10.0, 0.1);
     vec2 fit = vec2(1.0);
     if (uImageAspect > boxAspect) fit.y = boxAspect / uImageAspect;
     else fit.x = uImageAspect / boxAspect;
