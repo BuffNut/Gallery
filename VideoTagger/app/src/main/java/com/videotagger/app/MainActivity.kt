@@ -6111,6 +6111,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                         view.evaluateJavascript(VIDEO_DETECTION_SCRIPT, null)
                     }
                 }
+                val browserWebView = this
                 setDownloadListener { downloadUrl, userAgent, contentDisposition, mimeType, _ ->
                     val mediaUri = runCatching { Uri.parse(downloadUrl) }.getOrNull()
                     val pageUrl = url ?: activeTab.url
@@ -6124,7 +6125,8 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                         contentType in setOf("application/vnd.apple.mpegurl", "application/x-mpegurl", "application/dash+xml")
                     if (manifest) {
                         ytDlpTarget = YtDlpTarget(java.util.UUID.randomUUID().toString(), downloadUrl, pageUrl,
-                            view.title?.take(160)?.ifBlank { "Video" } ?: "Video", userAgent.ifBlank { view.settings.userAgentString },
+                            browserWebView.title?.take(160)?.ifBlank { "Video" } ?: "Video",
+                            userAgent.orEmpty().ifBlank { browserWebView.settings.userAgentString.orEmpty() },
                             exportCookies(pageUrl))
                         return@setDownloadListener
                     }
@@ -6138,7 +6140,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                             .setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "GalleryDownloads/$filename")
                         CookieManager.getInstance().getCookie(downloadUrl)?.let { request.addRequestHeader("Cookie", it) }
-                        request.addRequestHeader("User-Agent", userAgent.ifBlank { view.settings.userAgentString })
+                        request.addRequestHeader("User-Agent", userAgent.orEmpty().ifBlank { browserWebView.settings.userAgentString.orEmpty() })
                         request.addRequestHeader("Referer", pageUrl)
                         manager.enqueue(request)
                     }.onSuccess { id ->
