@@ -3248,6 +3248,7 @@ private fun SmartProtectionOverlay(
     censorIntensity: Int,
     censorColor: Int,
     reverseMode: Boolean,
+    resizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT,
     customImagePath: String,
     customImageScale: Int,
     customImagePadding: Int,
@@ -3332,7 +3333,7 @@ private fun SmartProtectionOverlay(
         customCensorBitmap?.takeIf { !it.isRecycled }?.recycle()
     } }
     LaunchedEffect(texture, playbackPlayer, enabled, confidence, categoryThresholds, enabledCategories, areaMode,
-        samplingIntervalMs, videoKey) {
+        samplingIntervalMs, videoKey, resizeMode) {
         detections = emptyList()
         gpuState.setDetections(emptyList(), areaMode == "ACCURATE")
         error = null
@@ -3349,6 +3350,9 @@ private fun SmartProtectionOverlay(
             pool.release(dropped.bitmap)
         }
         // Detection runs off the main thread; capture keeps sampling while it works.
+        var samples = 0
+        var misses = 0
+        var errorCount = 0
         val worker = launch(Dispatchers.Default) {
             for (captured in frames) {
                 try {
@@ -3357,6 +3361,8 @@ private fun SmartProtectionOverlay(
                     val refineStarted = System.nanoTime()
                     val refinedDetections = tightenCensorBounds(frame, result.detections)
                     val refineMs = (System.nanoTime() - refineStarted) / 1_000_000L
+                    samples++
+                    if (refinedDetections.isEmpty()) misses++
                     val previous = detections
                     val currentDetections = when {
                         refinedDetections.isNotEmpty() -> {
@@ -3373,7 +3379,9 @@ private fun SmartProtectionOverlay(
                         }
                     }
                     // Tagged with the frame's playback position so the GPU effect shows it on the matching frame.
-                    gpuState.setDetections(currentDetections, areaMode == "ACCURATE", frame.width, frame.height, captured.positionMs)
+                    val videoSpace = mapToVideoFrame(currentDetections, captured.videoAspect,
+                        frame.width.toFloat() / frame.height, captured.resizeMode)
+                    gpuState.setDetections(videoSpace, areaMode == "ACCURATE", frame.width, frame.height, captured.positionMs)
                     withContext(Dispatchers.Main) {
                         detections = currentDetections
                         inferenceTimeMs = result.elapsedMs
@@ -3386,10 +3394,11 @@ private fun SmartProtectionOverlay(
                     if (now - last >= 60_000L && lastInferenceLog.compareAndSet(last, now)) {
                         AppDiagnostics.recordInformation(context, "Smart Protection", "YOLO inference timing",
                             "A local frame inference completed",
-                            "model=${if (result.usedSegmentation) SmartProtectionDetector.SEGMENTATION_ASSET_NAME else SmartProtectionDetector.MODEL_NAME}; segmentation=${result.usedSegmentation}; provider=${result.executionProvider}; elapsed_ms=${result.elapsedMs}; ${result.stageTimings}; refine_ms=$refineMs; frame=${frame.width}x${frame.height}; confidence=$confidence; enabled_categories=${enabledCategories.size}")
+                            "model=${if (result.usedSegmentation) SmartProtectionDetector.SEGMENTATION_ASSET_NAME else SmartProtectionDetector.MODEL_NAME}; segmentation=${result.usedSegmentation}; provider=${result.executionProvider}; elapsed_ms=${result.elapsedMs}; ${result.stageTimings}; refine_ms=$refineMs; samples=$samples; misses=$misses; errors=$errorCount; frame=${frame.width}x${frame.height}; confidence=$confidence; enabled_categories=${enabledCategories.size}")
                     }
                 } catch (failure: Exception) {
                     if (failure is kotlinx.coroutines.CancellationException) throw failure
+                    errorCount++
                     withContext(Dispatchers.Main) {
                         error = failure.message ?: "Detector could not analyze this frame"
                         detections = emptyList()
@@ -3453,7 +3462,12 @@ private fun SmartProtectionOverlay(
                                 pool.release(target)
                             } else {
                                 lastAnalyzedPositionMs = positionMs
-                                if (!frames.trySend(SmartCapturedFrame(target, positionMs)).isSuccess) pool.release(target)
+                                val videoSize = playbackPlayer.videoSize
+                                var videoAspect = if (videoSize.height > 0) {
+                                    videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio / videoSize.height
+                                } else 0f
+                                if (videoSize.unappliedRotationDegrees % 180 != 0 && videoAspect > 0f) videoAspect = 1f / videoAspect
+                                if (!frames.trySend(SmartCapturedFrame(target, positionMs, videoAspect, resizeMode)).isSuccess) pool.release(target)
                             }
                         } catch (failure: Exception) {
                             if (failure is kotlinx.coroutines.CancellationException) throw failure
@@ -3579,7 +3593,29 @@ private fun persistCustomCensorImage(context: android.content.Context, uri: Uri)
     } finally { temp.delete() }
 }
 
-private class SmartCapturedFrame(val bitmap: Bitmap, val positionMs: Long)
+private class SmartCapturedFrame(val bitmap: Bitmap, val positionMs: Long, val videoAspect: Float, val resizeMode: Int)
+
+/**
+ * Maps boxes from TextureView space onto the decoded video frame. Fit letterboxes the video inside the view and
+ * Fill crops it, so a box found in the view must be re-expressed in video coordinates before the GPU effect uses it.
+ */
+private fun mapToVideoFrame(detections: List<SmartProtectionDetector.Detection>, videoAspect: Float, viewAspect: Float,
+    resizeMode: Int): List<SmartProtectionDetector.Detection> {
+    if (videoAspect <= 0f || viewAspect <= 0f || resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FILL) return detections
+    val ratio = videoAspect / viewAspect
+    val fit = resizeMode != AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+    val (fractionX, fractionY) = if ((ratio > 1f) == fit) Pair(1f, 1f / ratio) else Pair(ratio, 1f)
+    val originX = (1f - fractionX) / 2f
+    val originY = (1f - fractionY) / 2f
+    return detections.mapNotNull { d ->
+        val left = ((d.left - originX) / fractionX).coerceIn(0f, 1f)
+        val right = ((d.right - originX) / fractionX).coerceIn(0f, 1f)
+        val top = ((d.top - originY) / fractionY).coerceIn(0f, 1f)
+        val bottom = ((d.bottom - originY) / fractionY).coerceIn(0f, 1f)
+        if (right <= left || bottom <= top) null else d.copy(left = left, top = top, right = right, bottom = bottom)
+    }
+}
+
 
 /** Reuses capture bitmaps so each sample doesn't allocate a new full-frame bitmap. */
 private class SmartFramePool(private val maxFree: Int = 3) {
@@ -3965,6 +4001,7 @@ private fun InAppVideoPlayer(
             texture = playerTextureView,
             playbackPlayer = player,
             samplingIntervalMs = preferences.smartProtectionSamplingIntervalMs,
+            resizeMode = if (fillMode) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT,
             enabled = preferences.smartProtectionEnabled,
             confidence = preferences.smartProtectionConfidence,
             categoryThresholds = preferences.smartProtectionCategoryThresholds(),
@@ -7658,6 +7695,7 @@ private fun ShortsFeed(
                 gpuState = smartProtectionGpuState,
                 texture = shortsTextureView,
                 playbackPlayer = player,
+                resizeMode = if (preferences.scaling == "STRETCH") AspectRatioFrameLayout.RESIZE_MODE_FILL else AspectRatioFrameLayout.RESIZE_MODE_FIT,
                 samplingIntervalMs = playerPreferences.smartProtectionSamplingIntervalMs,
                 enabled = playerPreferences.smartProtectionEnabled && isActive,
                 confidence = playerPreferences.smartProtectionConfidence,
