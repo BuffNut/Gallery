@@ -3392,7 +3392,9 @@ private fun SmartProtectionOverlay(
                             lastAnalyzedPositionMs = positionMs
                             try {
                                 val result = detector.detect(frame, confidence, enabledCategories, categoryThresholds)
+                                val refineStarted = System.nanoTime()
                                 val refinedDetections = withContext(Dispatchers.Default) { tightenCensorBounds(frame, result.detections) }
+                                val refineMs = (System.nanoTime() - refineStarted) / 1_000_000L
                                 val currentDetections = when {
                                     refinedDetections.isNotEmpty() -> {
                                         missedScans = 0
@@ -3416,7 +3418,7 @@ private fun SmartProtectionOverlay(
                                 if (now - last >= 60_000L && lastInferenceLog.compareAndSet(last, now)) {
                                     AppDiagnostics.recordInformation(context, "Smart Protection", "YOLO inference timing",
                                         "A local frame inference completed",
-                                        "model=${if (result.usedSegmentation) SmartProtectionDetector.SEGMENTATION_ASSET_NAME else SmartProtectionDetector.MODEL_NAME}; segmentation=${result.usedSegmentation}; provider=${result.executionProvider}; elapsed_ms=${result.elapsedMs}; frame=${frame.width}x${frame.height}; confidence=$confidence; enabled_categories=${enabledCategories.size}")
+                                        "model=${if (result.usedSegmentation) SmartProtectionDetector.SEGMENTATION_ASSET_NAME else SmartProtectionDetector.MODEL_NAME}; segmentation=${result.usedSegmentation}; provider=${result.executionProvider}; elapsed_ms=${result.elapsedMs}; ${result.stageTimings}; refine_ms=$refineMs; frame=${frame.width}x${frame.height}; confidence=$confidence; enabled_categories=${enabledCategories.size}")
                                 }
                                 error = null
                                 analyzed = true

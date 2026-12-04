@@ -34,7 +34,7 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
     )
     data class Result(val width: Int, val height: Int, val detections: List<Detection>, val elapsedMs: Long,
                       val usedSegmentation: Boolean = false, val executionProvider: String = "CPU",
-                      val segmentationNotice: String? = null)
+                      val segmentationNotice: String? = null, val stageTimings: String = "")
 
     private val appContext = context.applicationContext
     private val lock = Any()
@@ -66,6 +66,8 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         val providers = LinkedHashSet<String>()
         val notices = ArrayList<String>()
         var usedSegmentation = false
+        var yoloMs = 0L
+        var faceMs = 0L
         val segmentationSpecs = SmartProtectionModelManager.modelsFor(enabledCategories).groupBy { it.fileName }
         for ((fileName, specs) in segmentationSpecs) {
             val spec = specs.first()
@@ -144,7 +146,9 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         }
 
         currentCoroutineContext().ensureActive()
-        val boxCategories = enabledCategories - protectedByMask
+        // Face is detected by ML Kit below; running YOLO for it only wastes inference time.
+        val boxCategories = enabledCategories - protectedByMask - "face"
+        val yoloStarted = System.nanoTime()
         if (boxCategories.isNotEmpty()) {
             val input = preprocess(frame)
             val tensor = OnnxTensor.createTensor(OrtEnvironment.getEnvironment(), FloatBuffer.wrap(input), longArrayOf(1, 3, INPUT_SIZE.toLong(), INPUT_SIZE.toLong()))
@@ -178,6 +182,8 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
                 providers += synchronized(lock) { sessionProvider }
             } finally { tensor.close() }
         }
+        yoloMs = (System.nanoTime() - yoloStarted) / 1_000_000L
+        val faceStarted = System.nanoTime()
         if ("face" in enabledCategories) {
             try {
                 val faces = synchronized(lock) {
@@ -207,6 +213,7 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
                     "On-device face detection failed for this frame", failure.message.orEmpty())
             }
         }
+        faceMs = (System.nanoTime() - faceStarted) / 1_000_000L
         val activeSegmentationModels = SmartProtectionModelManager.modelsFor(enabledCategories)
             .distinctBy { it.fileName }
             .filterNot { SmartProtectionModelManager.isInstalled(appContext, it) }
@@ -217,7 +224,8 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         }
         Result(frame.width, frame.height, detections, (System.nanoTime() - started) / 1_000_000L,
             usedSegmentation = usedSegmentation, executionProvider = providers.joinToString(" + ").ifBlank { "CPU" },
-            segmentationNotice = notices.distinct().takeIf { it.isNotEmpty() }?.joinToString(" · "))
+            segmentationNotice = notices.distinct().takeIf { it.isNotEmpty() }?.joinToString(" · "),
+            stageTimings = "yolo_ms=$yoloMs; face_ms=$faceMs")
     }
 
     /** Converts ML Kit's face-oval contour to a compact pixel mask; other faces fall back to their detector box. */
