@@ -26,12 +26,14 @@ import android.os.Bundle
 import android.provider.Settings
 import android.provider.DocumentsContract
 import android.util.LruCache
+import android.os.SystemClock
 import android.view.TextureView
 import android.view.View
 import android.widget.FrameLayout
 import android.view.Window
 import java.security.MessageDigest
 import java.io.File
+import java.io.FileOutputStream
 import java.util.Date
 import java.util.WeakHashMap
 import java.text.DateFormat
@@ -115,6 +117,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.*
@@ -186,6 +189,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlin.coroutines.coroutineContext
 import kotlin.math.max
 import kotlin.math.roundToLong
@@ -384,14 +388,94 @@ private fun providerSupportsTrash(context: android.content.Context, uri: Uri): B
 }
 
 private object ThumbnailCache {
+    private val foregroundDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(3)
+    private val prefetchDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val writesSinceTrim = java.util.concurrent.atomic.AtomicInteger()
     private val cache = object : LruCache<String, Bitmap>(
-        (Runtime.getRuntime().maxMemory() / 8 / 1024).toInt()
+        (Runtime.getRuntime().maxMemory() / 24 / 1024).toInt().coerceIn(16 * 1024, 48 * 1024)
     ) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
     fun get(key: String): Bitmap? = cache.get(key)
     fun put(key: String, bitmap: Bitmap) { cache.put(key, bitmap) }
+
+    suspend fun load(context: android.content.Context, video: VideoEntry, key: String, prefetchOnly: Boolean): Bitmap? =
+        withContext(if (prefetchOnly) prefetchDispatcher else foregroundDispatcher) {
+            cache.get(key)?.let { return@withContext it }
+            val directory = File(context.cacheDir, "video-thumbnails").apply { if (!exists()) mkdirs() }
+            val diskFile = File(directory, "${key.sha256()}.jpg")
+            if (diskFile.isFile) {
+                val options = BitmapFactory.Options().apply { inSampleSize = 1 }
+                val diskBitmap = runCatching { BitmapFactory.decodeFile(diskFile.absolutePath, options) }.getOrNull()
+                if (diskBitmap != null) {
+                    diskFile.setLastModified(System.currentTimeMillis())
+                    cache.put(key, diskBitmap)
+                    return@withContext diskBitmap
+                }
+                diskFile.delete()
+            }
+            coroutineContext.ensureActive()
+            val providerThumbnail = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching { context.contentResolver.loadThumbnail(video.uri, android.util.Size(480, 480), null) }.getOrNull()
+            } else null
+            val decoded = providerThumbnail ?: runCatching {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    if (video.uri.scheme == "file") retriever.setDataSource(video.uri.path!!)
+                    else retriever.setDataSource(context, video.uri)
+                    val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+                    val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+                    val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                    val sourceWidth = if (rotation % 180 != 0) height else width
+                    val sourceHeight = if (rotation % 180 != 0) width else height
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && sourceWidth != null && sourceHeight != null &&
+                        sourceWidth > 0 && sourceHeight > 0) {
+                        val scale = minOf(1f, 480f / max(sourceWidth, sourceHeight))
+                        retriever.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            (sourceWidth * scale).toInt().coerceAtLeast(1), (sourceHeight * scale).toInt().coerceAtLeast(1))
+                    } else {
+                        retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { source ->
+                            val scale = minOf(1f, 480f / max(source.width, source.height))
+                            if (scale >= 1f) source else Bitmap.createScaledBitmap(source,
+                                (source.width * scale).toInt().coerceAtLeast(1), (source.height * scale).toInt().coerceAtLeast(1), true)
+                                .also { if (it !== source) source.recycle() }
+                        }
+                    }
+                } finally { retriever.release() }
+            }.getOrNull()
+            coroutineContext.ensureActive()
+            decoded?.let { bitmap ->
+                cache.put(key, bitmap)
+                val temp = File(directory, "${diskFile.name}.tmp")
+                runCatching {
+                    FileOutputStream(temp).use { output ->
+                        bitmap.compress(Bitmap.CompressFormat.JPEG, 88, output)
+                        output.fd.sync()
+                    }
+                    if (!temp.renameTo(diskFile)) temp.delete()
+                }
+                if (writesSinceTrim.incrementAndGet() >= 24) {
+                    writesSinceTrim.set(0)
+                    trimDiskCache(directory)
+                }
+            }
+            decoded
+        }
+
+    private fun trimDiskCache(directory: File) {
+        val files = directory.listFiles()?.filter { it.isFile && it.extension == "jpg" } ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= 160L * 1024 * 1024) return
+        files.sortedBy { it.lastModified() }.forEach { file ->
+            if (total <= 128L * 1024 * 1024) return
+            val size = file.length()
+            if (file.delete()) total -= size
+        }
+    }
+
+    private fun String.sha256(): String = MessageDigest.getInstance("SHA-256").digest(toByteArray())
+        .joinToString("") { "%02x".format(it) }
 }
 
 class MainActivity : ComponentActivity() {
@@ -1924,10 +2008,11 @@ private fun LibraryScreen(
                 )
                 Text(
                     when (currentTab) {
-                        LibraryTab.FOLDERS -> if (folderContentsOpen) "${displayedVideos.size} videos" else "${sources.size} folders · ${visibleVideos.size} videos"
+                        LibraryTab.FOLDERS -> if (folderContentsOpen) formatVideoStats(displayedVideos)
+                            else "${sources.size} folders · ${formatVideoStats(visibleVideos)}"
                         LibraryTab.SHORTS -> "Swipe to browse"
                         LibraryTab.TAGS -> "Organize your videos"
-                        LibraryTab.QUEUE -> "${pendingQueue.size} videos · Manual order"
+                        LibraryTab.QUEUE -> "${formatVideoStats(pendingQueue)} · Manual order"
                         LibraryTab.BROWSER -> "Browse the web"
                     },
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1997,7 +2082,7 @@ private fun LibraryScreen(
                     verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     item {
                         FolderBrowseRow(
-                            name = "All videos", detail = "${visibleVideos.size} videos · All folders", thumbnail = visibleVideos.firstOrNull(),
+                            name = "All videos", detail = "${formatVideoStats(visibleVideos)} · All folders", thumbnail = visibleVideos.firstOrNull(),
                             onClick = { selectedSource = null; folderContentsOpen = true }
                         )
                     }
@@ -2005,7 +2090,7 @@ private fun LibraryScreen(
                         val folderVideos = visibleVideos.filter { it.sourceUri == source.uri }
                         FolderBrowseRow(
                             name = source.name,
-                            detail = "${folderVideos.size} ${if (folderVideos.size == 1) "video" else "videos"} · Local folder",
+                            detail = "${formatVideoStats(folderVideos)} · Local folder",
                             thumbnail = folderVideos.firstOrNull(),
                             onClick = { selectedSource = source.uri; folderContentsOpen = true }
                         )
@@ -2095,7 +2180,7 @@ private fun LibraryScreen(
             Column(Modifier.weight(1f).fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text("${pendingQueue.size} queued", Modifier.weight(1f),
+                    Text(formatVideoStats(pendingQueue, "queued"), Modifier.weight(1f),
                         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     TextButton(onClick = { showQueueManager = true }) { Icon(Icons.Default.Add, null); Text("Add videos") }
                     TextButton(onClick = onPlayQueue, enabled = pendingQueue.isNotEmpty()) { Icon(Icons.Default.PlayArrow, null); Text("Play") }
@@ -2979,36 +3064,25 @@ private fun VideoMetadataLabel(video: VideoEntry, preferences: GalleryPreference
 private fun VideoThumbnail(
     video: VideoEntry,
     modifier: Modifier = Modifier,
-    contentScale: ContentScale = ContentScale.Crop
+    contentScale: ContentScale = ContentScale.Crop,
+    prefetchOnly: Boolean = false
 ) {
     val context = LocalContext.current
-    val key = "${video.uri}:${video.modified}:${video.size}"
-    val bitmap by produceState<Bitmap?>(initialValue = ThumbnailCache.get(key), key1 = key) {
+    val itemKey = "${video.uri}:${video.modified}:${video.size}"
+    val bitmap by produceState<Bitmap?>(initialValue = ThumbnailCache.get(itemKey), key1 = itemKey) {
         if (value == null) {
-            value = withContext(Dispatchers.IO) {
-                ThumbnailCache.get(key) ?: run {
-                    val providerThumbnail = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        runCatching { context.contentResolver.loadThumbnail(video.uri, android.util.Size(480, 270), null) }.getOrNull()
-                    } else null
-                    (providerThumbnail ?: runCatching {
-                        val retriever = MediaMetadataRetriever()
-                        try {
-                            if (video.uri.scheme == "file") retriever.setDataSource(video.uri.path!!)
-                            else retriever.setDataSource(context, video.uri)
-                            retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                        } finally { retriever.release() }
-                    }.getOrNull())?.also { ThumbnailCache.put(key, it) }
-                }
-            }
+            value = ThumbnailCache.load(context, video, itemKey, prefetchOnly)
         }
     }
-    Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-        if (bitmap != null) {
-            Image(bitmap!!.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(),
-                contentScale = contentScale)
-        } else {
-            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(32.dp))
+    key(itemKey) {
+        Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+            if (bitmap != null) {
+                Image(bitmap!!.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(),
+                    contentScale = contentScale)
+            } else {
+                Icon(Icons.Default.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(32.dp))
+            }
         }
     }
 }
@@ -3615,6 +3689,15 @@ private fun InAppVideoPlayer(
     var videoZoom by remember(currentIndex) { mutableFloatStateOf(1f) }
     var videoPan by remember(currentIndex) { mutableStateOf(Offset.Zero) }
     var controlsVisible by remember { mutableStateOf(true) }
+    val sessionStartedAt = remember { SystemClock.elapsedRealtime() }
+    var sessionElapsedMs by remember { mutableLongStateOf(0L) }
+    var sessionTimerVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(sessionStartedAt) {
+        while (isActive) {
+            sessionElapsedMs = (SystemClock.elapsedRealtime() - sessionStartedAt).coerceAtLeast(0L)
+            delay(1000L)
+        }
+    }
     var controlsExpanded by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(true) }
     var position by remember { mutableLongStateOf(0L) }
@@ -3806,7 +3889,7 @@ private fun InAppVideoPlayer(
 
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
         listOf(currentIndex - 1, currentIndex + 1).filter { it in queueState.value.indices }.forEach { index ->
-            VideoThumbnail(queueState.value[index], Modifier.size(1.dp).alpha(0f))
+        VideoThumbnail(queueState.value[index], Modifier.size(1.dp).alpha(0f), prefetchOnly = true)
         }
         AndroidView(
             modifier = Modifier.fillMaxSize().graphicsLayer {
@@ -3977,6 +4060,16 @@ private fun InAppVideoPlayer(
                     style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp))
             }
         }
+        if (sessionTimerVisible && !controlsLocked) Surface(
+            Modifier.align(Alignment.TopCenter).padding(top = 72.dp),
+            shape = RoundedCornerShape(18.dp), color = Color.Black.copy(alpha = 0.62f)
+        ) {
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Default.Timer, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                Text(formatSessionTime(sessionElapsedMs), color = Color.White, style = MaterialTheme.typography.labelLarge)
+            }
+        }
         AnimatedVisibility(visible = controlsVisible, enter = fadeIn(tween(160)), exit = fadeOut(tween(120)),
             modifier = Modifier.fillMaxSize()) {
           Box(Modifier.fillMaxSize()) {
@@ -3987,6 +4080,10 @@ private fun InAppVideoPlayer(
                 IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White) }
                 Text("Video ${currentIndex + 1} of ${queueState.value.size}", color = Color.White.copy(alpha = 0.88f),
                     style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                IconButton(onClick = { sessionTimerVisible = !sessionTimerVisible }) {
+                    Icon(Icons.Default.Timer, contentDescription = if (sessionTimerVisible) "Hide session timer" else "Show session timer",
+                        tint = if (sessionTimerVisible) MaterialTheme.colorScheme.primary else Color.White)
+                }
                 IconButton(onClick = {
                     onSavePlayerPreferences(preferences.copy(smartProtectionEnabled = !preferences.smartProtectionEnabled))
                 }) { Icon(Icons.Default.Shield, contentDescription = if (preferences.smartProtectionEnabled) "Disable Smart Protection" else "Enable Smart Protection",
@@ -4339,7 +4436,7 @@ private fun PlaybackQueueDialog(
     var showAdd by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Playback queue · ${videos.size}") },
+        title = { Text("Playback queue · ${formatVideoStats(videos)}") },
         text = {
             Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
                 videos.forEachIndexed { index, video -> key(video.uri.toString()) {
@@ -6259,9 +6356,18 @@ private fun ShortsFeed(
     var transitioningShort by remember { mutableStateOf(false) }
     var transitionPreviewIndex by remember { mutableIntStateOf(-1) }
     var pinnedTransitionPreview by remember { mutableStateOf(false) }
-    var shortsVideoReady by remember { mutableStateOf(false) }
+    var shortsReadyToken by remember { mutableStateOf<String?>(null) }
     var shortsViewportHeight by remember { mutableFloatStateOf(1f) }
     var activeIndex by remember { mutableIntStateOf(0) }
+    val shortsSessionStartedAt = remember { SystemClock.elapsedRealtime() }
+    var shortsSessionElapsedMs by remember { mutableLongStateOf(0L) }
+    var shortsSessionTimerVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(shortsSessionStartedAt) {
+        while (isActive) {
+            shortsSessionElapsedMs = (SystemClock.elapsedRealtime() - shortsSessionStartedAt).coerceAtLeast(0L)
+            delay(1000L)
+        }
+    }
     var shortsTextureView by remember { mutableStateOf<TextureView?>(null) }
     var shortsZoom by remember(activeIndex) { mutableFloatStateOf(1f) }
     var shortsPan by remember(activeIndex) { mutableStateOf(Offset.Zero) }
@@ -6310,6 +6416,9 @@ private fun ShortsFeed(
         val unseen = eligibleVideos.filter { !preferences.excludeWatched || includeWatchedForSession || it.uri.toString() !in sessionWatched }
         if (preferences.shuffle) unseen.shuffled() else unseen
     }
+    val activeShortUri = shortsQueue.getOrNull(activeIndex)?.uri?.toString()
+    val activeShortToken = activeShortUri?.let { "$activeIndex|$it" }
+    val shortsVideoReady = activeShortToken != null && shortsReadyToken == activeShortToken
     val latestQueue = rememberUpdatedState(shortsQueue)
     val latestIndex = rememberUpdatedState(activeIndex)
 
@@ -6320,9 +6429,10 @@ private fun ShortsFeed(
                 if (playing) latestQueue.value.getOrNull(latestIndex.value)?.let(onMarkWatched)
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY &&
-                    player.currentMediaItem?.localConfiguration?.uri == latestQueue.value.getOrNull(latestIndex.value)?.uri) {
-                    shortsVideoReady = true
+                val readyUri = player.currentMediaItem?.localConfiguration?.uri?.toString()
+                val currentUri = latestQueue.value.getOrNull(latestIndex.value)?.uri?.toString()
+                if (playbackState == Player.STATE_READY && readyUri != null && readyUri == currentUri) {
+                    shortsReadyToken = "${latestIndex.value}|$readyUri"
                     pinnedTransitionPreview = false
                     transitionPreviewIndex = -1
                 }
@@ -6349,7 +6459,7 @@ private fun ShortsFeed(
         if (shortsQueue.isNotEmpty()) {
             activeIndex = activeIndex.coerceIn(0, shortsQueue.lastIndex)
             val video = shortsQueue[activeIndex]
-            shortsVideoReady = false
+            shortsReadyToken = null
             try {
                 player.setMediaItem(MediaItem.fromUri(video.uri))
                 player.prepare()
@@ -6417,7 +6527,7 @@ private fun ShortsFeed(
     Box(modifier.fillMaxSize().background(Color.Black)) {
         if (shortsQueue.isNotEmpty()) {
         listOf(activeIndex - 1, activeIndex + 1).filter { it in shortsQueue.indices }.forEach { index ->
-            VideoThumbnail(shortsQueue[index], Modifier.size(1.dp).alpha(0f))
+            VideoThumbnail(shortsQueue[index], Modifier.size(1.dp).alpha(0f), prefetchOnly = true)
         }
         AndroidView(
             modifier = Modifier.fillMaxSize().graphicsLayer {
@@ -6570,6 +6680,16 @@ private fun ShortsFeed(
                         }
                     }
                 })
+            if (shortsSessionTimerVisible) Surface(
+                Modifier.align(Alignment.TopCenter).padding(top = 72.dp),
+                shape = RoundedCornerShape(18.dp), color = Color.Black.copy(alpha = 0.62f)
+            ) {
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Default.Timer, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Text(formatSessionTime(shortsSessionElapsedMs), color = Color.White, style = MaterialTheme.typography.labelLarge)
+                }
+            }
             if (controlsVisible) {
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.22f)))
                 Row(Modifier.fillMaxWidth().align(Alignment.TopCenter)
@@ -6580,6 +6700,10 @@ private fun ShortsFeed(
                         Text("Shorts", color = Color.White, style = MaterialTheme.typography.titleMedium)
                         Text("${activeIndex + 1} of ${shortsQueue.size}", color = Color.White.copy(alpha = 0.75f),
                             style = MaterialTheme.typography.labelSmall)
+                    }
+                    IconButton(onClick = { shortsSessionTimerVisible = !shortsSessionTimerVisible }) {
+                        Icon(Icons.Default.Timer, contentDescription = if (shortsSessionTimerVisible) "Hide session timer" else "Show session timer",
+                            tint = if (shortsSessionTimerVisible) MaterialTheme.colorScheme.primary else Color.White)
                     }
                     IconButton(onClick = {
                         onSavePlayerPreferences(playerPreferences.copy(smartProtectionEnabled = !playerPreferences.smartProtectionEnabled))
@@ -6825,4 +6949,32 @@ private fun formatTime(milliseconds: Long): String {
     val seconds = totalSeconds % 60
     return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, seconds)
     else "%d:%02d".format(minutes, seconds)
+}
+
+private fun formatCombinedDuration(milliseconds: Long): String {
+    val seconds = milliseconds.coerceAtLeast(0L) / 1000L
+    val hours = seconds / 3600L
+    val minutes = (seconds % 3600L) / 60L
+    val remainder = seconds % 60L
+    return when {
+        hours > 0L -> "${hours}h ${minutes}m"
+        minutes > 0L -> "${minutes}m ${remainder}s"
+        else -> "${remainder}s"
+    }
+}
+
+private fun formatSessionTime(milliseconds: Long): String {
+    val seconds = (milliseconds / 1000L).coerceAtLeast(0L)
+    val hours = seconds / 3600L
+    val minutes = (seconds % 3600L) / 60L
+    val remainder = seconds % 60L
+    return if (hours > 0L) "%02d:%02d:%02d".format(hours, minutes, remainder)
+    else "%02d:%02d".format(minutes, remainder)
+}
+
+private fun formatVideoStats(videos: List<VideoEntry>, countLabel: String = "videos"): String {
+    val duration = videos.sumOf { it.durationMs?.coerceAtLeast(0L) ?: 0L }
+    val unknownCount = videos.count { it.durationMs == null }
+    val unknownSuffix = if (unknownCount == 0) "" else " · $unknownCount duration${if (unknownCount == 1) "" else "s"} unavailable"
+    return "${videos.size} $countLabel · ${formatCombinedDuration(duration)}$unknownSuffix"
 }
