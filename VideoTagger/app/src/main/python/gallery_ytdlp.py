@@ -58,7 +58,8 @@ def inspect_formats(url, user_agent, cookie_file):
                 "tbr": item.get("tbr") or 0,
             })
         formats.sort(key=lambda row: (row["has_video"], row["has_audio"], row["height"], row["tbr"]), reverse=True)
-        return json.dumps({"ok": True, "title": info.get("title") or "Video", "formats": formats})
+        return json.dumps({"ok": True, "title": info.get("title") or "Video",
+                           "thumbnail": info.get("thumbnail") or "", "formats": formats})
     except Exception as error:
         return json.dumps({"ok": False, "error": str(error)[:500]})
 

@@ -14,7 +14,7 @@ data class YtDlpFormat(
     val formatNote: String
 )
 
-data class YtDlpExtraction(val title: String, val formats: List<YtDlpFormat>)
+data class YtDlpExtraction(val title: String, val formats: List<YtDlpFormat>, val thumbnailUrl: String? = null)
 
 object YtDlpEngine {
     fun inspect(context: Context, url: String, userAgent: String, cookieFile: String?): YtDlpExtraction {
@@ -48,7 +48,8 @@ object YtDlpEngine {
                 )
             }
             if (formats.isEmpty()) throw IllegalStateException("This page has no downloadable audio or video formats.")
-            return YtDlpExtraction(json.optString("title", "Video"), formats)
+            val thumbnail = json.optString("thumbnail").takeIf { it.startsWith("https://") || it.startsWith("http://") }
+            return YtDlpExtraction(json.optString("title", "Video"), formats, thumbnail)
         } catch (error: Exception) {
             AppDiagnostics.recordError(context, "Downloads", "Extract available formats", "Media format extraction failed", error,
                 contextDetails = "URL and cookie values are intentionally omitted.")

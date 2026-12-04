@@ -144,6 +144,7 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
                 .putString("output_title", safeTitle).putString(KEY_TITLE, safeTitle).putString("output_source", "yt-dlp")
                 .putString("output_url", url).putString("output_format", formatId)
                 .putString("output_kind", inputData.getString(KEY_KIND).orEmpty())
+                .putString(KEY_THUMBNAIL, inputData.getString(KEY_THUMBNAIL))
                 .putLong("output_size", sourceSize).build()
             if (cookieFile.isNotBlank()) File(cookieFile).delete()
             AppDiagnostics.recordInformation(applicationContext, "Downloads", "Saving downloaded media",
@@ -170,7 +171,7 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
         AppDiagnostics.recordError(applicationContext, "Downloads", "yt-dlp background transfer", "Download failed: $message",
             contextDetails = "workId=$id; attempt=$runAttemptCount; selected kind=${inputData.getString(KEY_KIND).orEmpty()}; media address and cookies omitted.")
         val result = Data.Builder().putString(KEY_ERROR, message.take(800))
-        listOf(KEY_URL, KEY_FORMAT, KEY_TITLE, KEY_USER_AGENT, KEY_COOKIE_FILE, KEY_KIND).forEach { key ->
+        listOf(KEY_URL, KEY_FORMAT, KEY_TITLE, KEY_USER_AGENT, KEY_COOKIE_FILE, KEY_KIND, KEY_THUMBNAIL).forEach { key ->
             inputData.getString(key)?.let { result.putString(key, it) }
         }
         return Result.failure(result.build())
@@ -209,6 +210,7 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
         const val KEY_USER_AGENT = "user_agent"
         const val KEY_COOKIE_FILE = "cookie_file"
         const val KEY_KIND = "kind"
+        const val KEY_THUMBNAIL = "thumbnail_url"
         const val KEY_ERROR = "error_message"
         private const val MAX_NETWORK_RETRIES = 5
         private val RETRYABLE_NETWORK_ERROR = Regex(
