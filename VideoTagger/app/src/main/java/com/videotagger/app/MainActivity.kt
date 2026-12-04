@@ -592,30 +592,30 @@ class MainActivity : ComponentActivity() {
         browserDownloadReceiverRegistered = true
         setContent {
             val accent = when (galleryPreferences.accentName) {
-                "Blue" -> Color(0xFF80C8FF)
-                "Green" -> Color(0xFF8BD7B0)
-                "Rose" -> Color(0xFFFFB2C1)
-                "Amber" -> Color(0xFFFFCB70)
-                else -> Color(0xFFAAB7FF)
+                "Blue" -> Color(0xFF8DAAFF)
+                "Green" -> Color(0xFF7AC7A2)
+                "Rose" -> Color(0xFFE783AD)
+                "Amber" -> Color(0xFFE8AA69)
+                else -> Color(0xFFA991FF)
             }
             MaterialTheme(
                 colorScheme = darkColorScheme(
                     primary = accent, onPrimary = Color(0xFF171A2B),
-                    primaryContainer = Color(0xFF303957), onPrimaryContainer = Color(0xFFE2E7FF),
-                    secondary = Color(0xFFD2D7EA), onSecondary = Color(0xFF252837),
-                    secondaryContainer = Color(0xFF292D3B), onSecondaryContainer = Color(0xFFE1E4F1),
+                    primaryContainer = Color(0xFF302A43), onPrimaryContainer = Color(0xFFE9E2FF),
+                    secondary = Color(0xFFB7B5C4), onSecondary = Color(0xFF25242B),
+                    secondaryContainer = Color(0xFF29272F), onSecondaryContainer = Color(0xFFE7E3EC),
                     tertiary = Color(0xFFE8C86F), onTertiary = Color(0xFF30280F),
-                    background = if (galleryPreferences.amoledBlack) Color.Black else Color(0xFF101116), onBackground = Color(0xFFECEEF7),
-                    surface = if (galleryPreferences.amoledBlack) Color.Black else Color(0xFF17181E), onSurface = Color(0xFFECEEF7),
-                    surfaceVariant = if (galleryPreferences.amoledBlack) Color(0xFF111111) else Color(0xFF23252E), onSurfaceVariant = Color(0xFFB7BBC8),
-                    outline = Color(0xFF454957), error = Color(0xFFF2A5A9),
+                    background = if (galleryPreferences.amoledBlack) Color.Black else Color(0xFF101114), onBackground = Color(0xFFECEEF7),
+                    surface = if (galleryPreferences.amoledBlack) Color.Black else Color(0xFF191A1F), onSurface = Color(0xFFECEEF7),
+                    surfaceVariant = if (galleryPreferences.amoledBlack) Color(0xFF111111) else Color(0xFF22242B), onSurfaceVariant = Color(0xFFB7BBC8),
+                    outline = Color(0xFF30323A), error = Color(0xFFF2A5A9),
                     onError = Color(0xFF42191B), surfaceTint = accent
                 ),
                 shapes = MaterialTheme.shapes.copy(
-                    small = RoundedCornerShape(10.dp),
-                    medium = RoundedCornerShape(14.dp),
-                    large = RoundedCornerShape(20.dp),
-                    extraLarge = RoundedCornerShape(24.dp)
+                    small = RoundedCornerShape(8.dp),
+                    medium = RoundedCornerShape(12.dp),
+                    large = RoundedCornerShape(16.dp),
+                    extraLarge = RoundedCornerShape(20.dp)
                 ),
                 typography = MaterialTheme.typography.copy(
                     headlineMedium = MaterialTheme.typography.headlineMedium.copy(fontSize = 25.sp, fontWeight = FontWeight.SemiBold),
@@ -2843,6 +2843,7 @@ private fun LibraryScreen(
         onDismiss = { showAppSettings = false },
         page = settingsPage,
         onPageChange = { settingsPage = it },
+        sampleVideos = videos.filterNot { it.hidden }.take(30),
         galleryPreferences = galleryPreferences, onSaveGalleryPreferences = onSaveGalleryPreferences,
         playerPreferences = playerPreferences, onSavePlayerPreferences = onSavePlayerPreferences,
         onChooseProtectionFolder = onChooseProtectionFolder,
@@ -4624,19 +4625,234 @@ private fun PlaybackQueueDialog(
 }
 
 @Composable
-private fun SettingsCategoryCard(title: String, description: String, icon: ImageVector, onClick: () -> Unit) {
-    Surface(onClick = onClick, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
-        Row(Modifier.padding(horizontal = 14.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.primaryContainer) {
-                Icon(icon, null, Modifier.padding(9.dp).size(20.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
-            }
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+private fun SettingsPreviewPanel(title: String, description: String, content: @Composable ColumnScope.() -> Unit) {
+    Surface(Modifier.fillMaxWidth().padding(vertical = 5.dp), shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.68f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.42f))) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Icon(Icons.Default.ArrowBack, null, Modifier.size(18.dp).graphicsLayer { rotationZ = 180f },
-                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun LibrarySettingsPreview(videos: List<VideoEntry>, preferences: GalleryPreferencesEntity) {
+    SettingsPreviewPanel("Live library preview", "Uses the same cached video thumbnails and your current layout settings.") {
+        if (videos.isEmpty()) {
+            Text("Add a video folder to preview your library.", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 16.dp))
+        } else if (preferences.defaultLayout == LibraryLayout.GRID.name) {
+            Row(horizontalArrangement = Arrangement.spacedBy(preferences.gridSpacingDp.dp)) {
+                videos.take(3).forEach { video ->
+                    Column(Modifier.weight(1f)) {
+                        Box(Modifier.fillMaxWidth().height(104.dp).clip(RoundedCornerShape(preferences.thumbnailRadiusDp.dp))) {
+                            VideoThumbnail(video, Modifier.fillMaxSize())
+                            if (preferences.showGridInformation && preferences.showGridDuration) video.durationMs?.let {
+                                Surface(Modifier.align(Alignment.BottomEnd).padding(5.dp), color = Color.Black.copy(alpha = 0.72f),
+                                    shape = RoundedCornerShape(5.dp)) {
+                                    Text(formatTime(it), Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                        style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                }
+                            }
+                            if (preferences.showPreviewResolutionBadge) videoResolutionLabel(video)?.let {
+                                Surface(Modifier.align(Alignment.BottomStart).padding(5.dp), color = Color.Black.copy(alpha = 0.72f),
+                                    shape = RoundedCornerShape(5.dp)) {
+                                    Text(it, Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                        style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                }
+                            }
+                        }
+                        if (preferences.showGridInformation && preferences.showGridFilename) Text(video.name,
+                            Modifier.padding(top = 5.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelSmall)
+                        if (preferences.showGridInformation && preferences.showGridResolution) Text(
+                            video.width?.let { w -> video.height?.let { h -> "${w}×${h}" } }.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                videos.take(3).forEach { video ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(88.dp, 58.dp).clip(RoundedCornerShape(preferences.thumbnailRadiusDp.dp))) {
+                            VideoThumbnail(video, Modifier.fillMaxSize())
+                            if (preferences.showPreviewResolutionBadge) videoResolutionLabel(video)?.let {
+                                Surface(Modifier.align(Alignment.BottomStart).padding(3.dp), color = Color.Black.copy(alpha = 0.72f),
+                                    shape = RoundedCornerShape(4.dp)) {
+                                    Text(it, Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                        style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                }
+                            }
+                        }
+                        Column(Modifier.weight(1f).padding(start = 9.dp)) {
+                            if (preferences.showGridInformation && preferences.showGridFilename) Text(video.name,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+                            Text(buildList {
+                                if (preferences.showGridDuration) video.durationMs?.let { add(formatTime(it)) }
+                                if (preferences.showGridResolution) video.width?.let { w -> video.height?.let { add("${w}×${h}") } }
+                                if (preferences.showGridSize) add(formatBytes(video.size))
+                            }.joinToString(" · "), style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+@OptIn(UnstableApi::class)
+private fun SettingsPlayerLivePreview(videos: List<VideoEntry>, preferences: PlayerPreferencesEntity, showCensorPreview: Boolean) {
+    var selectedVideoKey by remember(videos) { mutableStateOf(videos.firstOrNull()?.uri?.toString().orEmpty()) }
+    val video = videos.firstOrNull { it.uri.toString() == selectedVideoKey }
+    if (video == null) {
+        SettingsPreviewPanel(if (showCensorPreview) "Live censor preview" else "Live player preview",
+            "A local video is needed to show the real playback and censor pipeline.") {
+            Text("Add a video folder to see this preview.", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 14.dp))
+        }
+        return
+    }
+    val context = LocalContext.current
+    val gpuState = remember { SmartProtectionGpuState() }
+    val exoPlayer = remember(video.uri) {
+        ExoPlayer.Builder(context).build().apply {
+            volume = 0f
+            repeatMode = Player.REPEAT_MODE_ONE
+            setVideoEffects(listOf(SmartProtectionGpuEffect(gpuState)))
+        }
+    }
+    var texture by remember(exoPlayer) { mutableStateOf<TextureView?>(null) }
+    var playing by remember(exoPlayer) { mutableStateOf(true) }
+    var previewPosition by remember(exoPlayer) { mutableLongStateOf(0L) }
+    var previewDuration by remember(exoPlayer) { mutableLongStateOf(0L) }
+    var isPreviewSeeking by remember(exoPlayer) { mutableStateOf(false) }
+    LaunchedEffect(exoPlayer) {
+        while (isActive) {
+            previewDuration = exoPlayer.duration.takeIf { it > 0L } ?: 0L
+            if (!isPreviewSeeking) previewPosition = exoPlayer.currentPosition.coerceAtLeast(0L)
+            delay(180)
+        }
+    }
+    LaunchedEffect(exoPlayer, video.uri) {
+        exoPlayer.setMediaItem(MediaItem.fromUri(video.uri))
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = true
+    }
+    DisposableEffect(exoPlayer) { onDispose { exoPlayer.release() } }
+    val enabledCategories = buildSet {
+        if (preferences.protectAnus) add("anus")
+        if (preferences.protectNudeBreasts) add("nude_breasts")
+        if (preferences.protectNipple) add("nipple")
+        if (preferences.protectPenis) add("penis")
+        if (preferences.protectVagina) add("vagina")
+        if (preferences.protectFace) add("face")
+    }
+    SettingsPreviewPanel(if (showCensorPreview) "Live censor preview" else "Live player preview",
+        if (showCensorPreview) "Real local playback, on-device detection and the production censor renderer."
+        else "A muted local video with the production player surface and live playback controls.") {
+        if (videos.size > 1) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            videos.take(8).forEach { candidate ->
+                FilterChip(selected = candidate.uri.toString() == selectedVideoKey,
+                    onClick = { selectedVideoKey = candidate.uri.toString() },
+                    label = { Text(candidate.name, maxLines = 1, overflow = TextOverflow.Ellipsis) })
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(12.dp)).background(Color.Black)) {
+            AndroidView(modifier = Modifier.fillMaxSize(), factory = { viewContext ->
+                (android.view.LayoutInflater.from(viewContext).inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
+                    useController = false
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    player = exoPlayer
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                    (videoSurfaceView as? TextureView)?.let { texture = it }
+                }
+            }, update = { view ->
+                view.player = exoPlayer
+                texture = view.videoSurfaceView as? TextureView
+            })
+            if (showCensorPreview) SmartProtectionOverlay(
+                gpuState = gpuState, texture = texture, playbackPlayer = exoPlayer,
+                samplingIntervalMs = preferences.smartProtectionSamplingIntervalMs,
+                enabled = if (showCensorPreview) preferences.smartProtectionEnabled else false,
+                confidence = preferences.smartProtectionConfidence,
+                categoryThresholds = preferences.smartProtectionCategoryThresholds(),
+                enabledCategories = enabledCategories,
+                censorStyle = preferences.smartProtectionCensorStyle,
+                areaMode = preferences.smartProtectionAreaMode,
+                censorIntensity = preferences.smartProtectionCensorIntensity,
+                censorColor = preferences.smartProtectionCensorColor,
+                reverseMode = preferences.smartProtectionReverseMode,
+                customImagePath = preferences.smartProtectionCustomImagePath,
+                customImageScale = preferences.smartProtectionCustomImageScale,
+                customImagePadding = preferences.smartProtectionCustomImagePadding,
+                customImageOpacity = preferences.smartProtectionCustomImageOpacity,
+                customImageMode = preferences.smartProtectionCustomImageMode,
+                customImageFolderUri = preferences.smartProtectionCustomImageFolderUri,
+                customImageRotation = preferences.smartProtectionCustomImageRotation,
+                customImageIntervalSeconds = preferences.smartProtectionCustomImageIntervalSeconds,
+                customImageRefreshToken = 0, videoKey = video.uri.toString(), showStatus = showCensorPreview
+            )
+            if (!showCensorPreview) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.60f)).padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = {
+                    if (exoPlayer.isPlaying) { exoPlayer.pause(); playing = false } else { exoPlayer.play(); playing = true }
+                }, modifier = Modifier.size(36.dp)) {
+                    Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (playing) "Pause preview" else "Play preview",
+                        tint = Color.White, modifier = Modifier.size(20.dp))
+                }
+                Text(video.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelSmall, color = Color.White)
+                if (preferences.showPlayerMetadata) Text(videoResolutionLabel(video).orEmpty(),
+                    style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.78f))
+            }
+        }
+        if (!showCensorPreview && preferences.showPlayerProgress && previewDuration > 0L) {
+            Column {
+                Slider(value = (previewPosition.toFloat() / previewDuration).coerceIn(0f, 1f),
+                    onValueChange = { value -> isPreviewSeeking = true; previewPosition = (value * previewDuration).toLong() },
+                    onValueChangeFinished = { exoPlayer.seekTo(previewPosition); isPreviewSeeking = false },
+                    modifier = Modifier.fillMaxWidth().height(28.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(formatTime(previewPosition), style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(formatTime(previewDuration), style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        if (!showCensorPreview) Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            if (preferences.showPlayerFileName) Text(video.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (preferences.showPlayerSourceFolder) Text(video.sourceName, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (preferences.showPlayerTags) Text("Tags", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+@Composable
+private fun SettingsCategoryCard(title: String, description: String, icon: ImageVector, onClick: () -> Unit) {
+    Surface(onClick = onClick, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp),
+        color = Color.Transparent) {
+        Row(Modifier.heightIn(min = 68.dp).padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+            Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Icon(Icons.Default.ChevronRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -4644,14 +4860,15 @@ private fun SettingsCategoryCard(title: String, description: String, icon: Image
 @Composable
 private fun SettingsSwitchCard(title: String, description: String, icon: ImageVector, checked: Boolean,
     enabled: Boolean = true, onCheckedChange: (Boolean) -> Unit) {
-    Surface(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp), shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (enabled) 1f else 0.58f)) {
-        Row(Modifier.padding(start = 13.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+    Surface(modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp), shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (enabled) 0.36f else 0.2f)) {
+        Row(Modifier.heightIn(min = 56.dp).padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, Modifier.size(21.dp), tint = MaterialTheme.colorScheme.primary)
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+            Column(Modifier.weight(1f).padding(horizontal = 11.dp)) {
                 Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
         }
@@ -4672,6 +4889,7 @@ private fun GallerySettingsDialog(
     onDismiss: () -> Unit,
     page: String?,
     onPageChange: (String?) -> Unit,
+    sampleVideos: List<VideoEntry>,
     galleryPreferences: GalleryPreferencesEntity,
     onSaveGalleryPreferences: (GalleryPreferencesEntity) -> Unit,
     playerPreferences: PlayerPreferencesEntity,
@@ -4697,6 +4915,13 @@ private fun GallerySettingsDialog(
     var confirmClearDiagnostics by remember { mutableStateOf(false) }
     var diagnosticLoggingEnabled by remember { mutableStateOf(AppDiagnostics.isEnabled(context)) }
     var showAdvancedAiSettings by remember { mutableStateOf(false) }
+    var settingsSearchQuery by remember { mutableStateOf("") }
+    var appearancePreviewTab by remember { mutableIntStateOf(0) }
+    var previewPlayerPreferences by remember { mutableStateOf(playerPreferences) }
+    LaunchedEffect(playerPreferences) {
+        delay(220)
+        previewPlayerPreferences = playerPreferences
+    }
     LaunchedEffect(page) {
         if (page == "diagnostics") {
             diagnosticEvents = withContext(Dispatchers.IO) { AppDiagnostics.load(context) }
@@ -4738,31 +4963,69 @@ private fun GallerySettingsDialog(
         "protection" to "Smart Protection",
         "shorts" to "Shorts", "tags" to "Backup", "duplicates" to "Duplicates", "diagnostics" to "Diagnostics & Crash Reports")
     BackHandler(enabled = page != null) { onPageChange(null) }
-    AlertDialog(onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (page != null) IconButton(onClick = { onPageChange(null) }, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Default.ArrowBack, "Back to settings")
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxWidth().fillMaxHeight(0.92f).padding(horizontal = 14.dp).widthIn(max = 560.dp),
+            shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface,
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.38f))) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (page != null) IconButton(onClick = { onPageChange(null) }, modifier = Modifier.size(38.dp)) {
+                        Icon(Icons.Default.ArrowBack, "Back to settings")
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(page?.let { pageTitles[it] } ?: "Settings", style = MaterialTheme.typography.titleLarge)
+                        if (page == null) Text("Make Gallery yours", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "Close settings") }
                 }
-                Text(page?.let { pageTitles[it] } ?: "Settings", modifier = Modifier.padding(start = if (page == null) 0.dp else 6.dp),
-                    style = MaterialTheme.typography.titleLarge)
-            }
-        },
-        text = {
-            if (page == null) Column(Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState())) {
-                Text("Choose a category", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 8.dp))
-                SettingsCategoryCard("Library & folders", "Grid, list, previews, and fast scroll", Icons.Default.Folder) { onPageChange("library") }
-                SettingsCategoryCard("Appearance", "Accent, contrast, and interface density", Icons.Default.Settings) { onPageChange("appearance") }
-                SettingsCategoryCard("Player", "Video details, gestures, and volume warning", Icons.Default.PlayArrow) { onPageChange("player") }
-                SettingsCategoryCard("Smart Protection", "Detect and cover sensitive regions locally", Icons.Default.Shield) { onPageChange("protection") }
-                SettingsCategoryCard("Diagnostics & Crash Reports", "Review local crashes, errors and warnings", Icons.Default.Tune) { onPageChange("diagnostics") }
-                SettingsCategoryCard("Shorts", "Feed duration, orientation, and resolution", Icons.Default.Shuffle) { onPageChange("shorts") }
-                SettingsCategoryCard("Backup", "Export and restore tags, assignments, and settings", Icons.Default.Label) { onPageChange("tags") }
-                SettingsCategoryCard("Duplicates", "Review duplicate and hidden videos", Icons.Default.ContentCopy) { onPageChange("duplicates") }
-            } else Column(Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState())) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.48f))
+            if (page == null) Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+                Text("Tune your library, playback and privacy", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 10.dp))
+                OutlinedTextField(value = settingsSearchQuery, onValueChange = { settingsSearchQuery = it },
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), singleLine = true,
+                    placeholder = { Text("Search settings") }, leadingIcon = { Icon(Icons.Default.Search, null) },
+                    trailingIcon = { if (settingsSearchQuery.isNotBlank()) IconButton(onClick = { settingsSearchQuery = "" }) {
+                        Icon(Icons.Default.Close, "Clear search")
+                    } }, shape = RoundedCornerShape(14.dp))
+                val routes = listOf(
+                    Triple("Library & folders", "Grid, list, previews, and fast scroll", Icons.Default.Folder),
+                    Triple("Appearance", "Theme, contrast, and interface density", Icons.Default.Settings),
+                    Triple("Player", "Playback controls, gestures, and volume warning", Icons.Default.PlayArrow),
+                    Triple("Smart Protection", "On-device detection and censor appearance", Icons.Default.Shield),
+                    Triple("Diagnostics & Crash Reports", "Local crashes, errors and warnings", Icons.Default.Tune),
+                    Triple("Shorts", "Feed duration, orientation, and resolution", Icons.Default.Shuffle),
+                    Triple("Backup", "Export and restore tags and settings", Icons.Default.Label),
+                    Triple("Duplicates", "Review duplicate and hidden videos", Icons.Default.ContentCopy)
+                ).filter { settingsSearchQuery.isBlank() || it.first.contains(settingsSearchQuery, true) || it.second.contains(settingsSearchQuery, true) }
+                Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)) {
+                    Column(Modifier.padding(vertical = 3.dp)) {
+                        routes.forEachIndexed { index, (title, description, icon) ->
+                            SettingsCategoryCard(title, description, icon) {
+                                onPageChange(when (title) {
+                                    "Library & folders" -> "library"
+                                    "Appearance" -> "appearance"
+                                    "Player" -> "player"
+                                    "Smart Protection" -> "protection"
+                                    "Diagnostics & Crash Reports" -> "diagnostics"
+                                    "Shorts" -> "shorts"
+                                    "Backup" -> "tags"
+                                    else -> "duplicates"
+                                })
+                            }
+                            if (index < routes.lastIndex) HorizontalDivider(Modifier.padding(start = 49.dp, end = 12.dp),
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.40f))
+                        }
+                    }
+                }
+                if (routes.isEmpty()) Text("No settings match your search.", Modifier.padding(vertical = 22.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
                 when (page) {
                     "library" -> {
+                        LibrarySettingsPreview(sampleVideos, galleryPreferences)
                         SettingsSectionTitle("Default layout")
                         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                             listOf(LibraryLayout.GRID to "Grid", LibraryLayout.LIST to "List").forEachIndexed { index, (option, label) ->
@@ -4826,6 +5089,29 @@ private fun GallerySettingsDialog(
                         }, valueRange = 500f..5000f, steps = 8, enabled = !galleryPreferences.fastScrollAlwaysVisible)
                     }
                     "appearance" -> {
+                        SettingsPreviewPanel("Live appearance preview", "These are the app's actual surfaces and navigation components.") {
+                            Surface(Modifier.fillMaxWidth().height(116.dp), shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface) {
+                                Row(Modifier.fillMaxSize().padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    sampleVideos.firstOrNull()?.let { VideoThumbnail(it, Modifier.size(112.dp, 78.dp)
+                                        .clip(RoundedCornerShape(galleryPreferences.thumbnailRadiusDp.dp))) }
+                                    Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("Gallery", style = MaterialTheme.typography.titleSmall)
+                                        Text("Your videos, organized", style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                            NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
+                                listOf("Home", "Browser", "Player", "Settings").forEachIndexed { index, label ->
+                                    NavigationBarItem(selected = appearancePreviewTab == index,
+                                        onClick = { appearancePreviewTab = index },
+                                        icon = { Icon(when (index) { 0 -> Icons.Default.Folder; 1 -> Icons.Default.Public;
+                                            2 -> Icons.Default.PlayArrow; else -> Icons.Default.Settings }, null) },
+                                        label = { Text(label) })
+                                }
+                            }
+                        }
                         SettingsSectionTitle("Color")
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             listOf("Lavender", "Blue", "Green", "Rose", "Amber").forEach { name ->
@@ -4845,6 +5131,7 @@ private fun GallerySettingsDialog(
                         }
                     }
                     "player" -> {
+                        SettingsPlayerLivePreview(sampleVideos, previewPlayerPreferences, showCensorPreview = false)
                         SettingsSectionTitle("Player controls", "Choose where each button appears. Expand reveals the second row in the player.")
                         PlayerCustomControl.entries.forEach { control ->
                             Text(control.label, style = MaterialTheme.typography.labelLarge,
@@ -4906,6 +5193,7 @@ private fun GallerySettingsDialog(
                         }, valueRange = 1f..99f, steps = 97)
                     }
                     "protection" -> {
+                        SettingsPlayerLivePreview(sampleVideos, previewPlayerPreferences, showCensorPreview = true)
                         SettingsSectionTitle("On-device detector", "Video frames stay on this device. Detection runs while regular video playback or Shorts is active.")
                         SettingsSwitchCard("Protect video frames", "Cover sensitive regions detected in the playing video.", Icons.Default.Shield,
                             playerPreferences.smartProtectionEnabled) {
@@ -4967,12 +5255,15 @@ private fun GallerySettingsDialog(
                         Text("Solid replaces each region with the selected color. Blur softens image detail; Pixelate breaks it into blocks. Custom image places your selected picture over each region.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp, bottom = 5.dp))
+                        if (playerPreferences.smartProtectionCensorStyle in setOf("BLUR", "PIXELATE")) {
                         Text("Blur / pixelation strength Â· ${playerPreferences.smartProtectionCensorIntensity}%", style = MaterialTheme.typography.bodyMedium)
                         Text("Controls blur softness and pixel block size. Higher values produce stronger obscuring.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Slider(value = playerPreferences.smartProtectionCensorIntensity.toFloat(), onValueChange = { value ->
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorIntensity = value.roundToInt().coerceIn(1, 200)))
                         }, valueRange = 1f..200f)
+                        }
+                        if (playerPreferences.smartProtectionCensorStyle == "SOLID") {
                         Text("Solid mask color", style = MaterialTheme.typography.labelLarge)
                         Text("Used by Solid and as the fallback while a custom image is unavailable.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -4985,6 +5276,8 @@ private fun GallerySettingsDialog(
                                         if (colorValue == 0xFFFFFFFF.toInt()) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))) {}
                             }
                         }
+                        }
+                        if (playerPreferences.smartProtectionCensorStyle == "CUSTOM_IMAGE") {
                         SettingsSectionTitle("Custom image censor", "Use a transparent sticker or image over each detected region. Images are copied into private app storage and remain on this device.")
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf("SINGLE" to "Single image", "FOLDER" to "Image folder").forEach { (mode, label) ->
@@ -5065,6 +5358,7 @@ private fun GallerySettingsDialog(
                         Slider(value = playerPreferences.smartProtectionCustomImageOpacity.toFloat(), onValueChange = { value ->
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageOpacity = value.roundToInt().coerceIn(0, 100)))
                         }, valueRange = 0f..100f)
+                        }
                         SettingsSectionTitle("Detection sensitivity Â· ${"%.2f".format(playerPreferences.smartProtectionConfidence)}")
                         Slider(value = playerPreferences.smartProtectionConfidence, onValueChange = { value ->
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionConfidence = value.coerceIn(0.15f, 0.85f)))
@@ -5260,11 +5554,14 @@ private fun GallerySettingsDialog(
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = { if (page != null) onPageChange(null) else onDismiss() }) {
-            Text(if (page != null) "Back to Settings" else "Done")
-        } }
-    )
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { if (page != null) onPageChange(null) else onDismiss() }) {
+                        Text(if (page != null) "Back to settings" else "Done")
+                    }
+                }
+            }
+        }
+    }
     selectedDiagnostic?.let { event ->
         AlertDialog(onDismissRequest = { selectedDiagnostic = null },
             title = { Text(event.summary, maxLines = 2, overflow = TextOverflow.Ellipsis) },
