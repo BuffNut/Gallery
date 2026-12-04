@@ -190,6 +190,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.combine
@@ -3339,10 +3341,73 @@ private fun SmartProtectionOverlay(
         var missedScans = 0
         var lastAnalyzedPositionMs = Long.MIN_VALUE
         var lastObservedPositionMs = Long.MIN_VALUE
-        var captureBitmap: Bitmap? = null
-        var captureWidth = 0
-        var captureHeight = 0
         var adaptiveCaptureMaxDimension = 960
+        val pool = SmartFramePool()
+        // Latest-frame queue with one slot: a newer capture drops the waiting frame, which goes back to the pool.
+        val frames = Channel<SmartCapturedFrame>(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST) { dropped ->
+            pool.release(dropped.bitmap)
+        }
+        // Detection runs off the main thread; capture keeps sampling while it works.
+        val worker = launch(Dispatchers.Default) {
+            for (captured in frames) {
+                try {
+                    val frame = captured.bitmap
+                    val result = detector.detect(frame, confidence, enabledCategories, categoryThresholds)
+                    val refineStarted = System.nanoTime()
+                    val refinedDetections = tightenCensorBounds(frame, result.detections)
+                    val refineMs = (System.nanoTime() - refineStarted) / 1_000_000L
+                    val previous = detections
+                    val currentDetections = when {
+                        refinedDetections.isNotEmpty() -> {
+                            missedScans = 0
+                            smoothCensorDetections(previous, refinedDetections)
+                        }
+                        previous.isNotEmpty() && missedScans == 0 -> {
+                            missedScans++
+                            previous
+                        }
+                        else -> {
+                            missedScans++
+                            emptyList()
+                        }
+                    }
+                    // Tagged with the frame's playback position so the GPU effect shows it on the matching frame.
+                    gpuState.setDetections(currentDetections, areaMode == "ACCURATE", frame.width, frame.height, captured.positionMs)
+                    withContext(Dispatchers.Main) {
+                        detections = currentDetections
+                        inferenceTimeMs = result.elapsedMs
+                        segmentationNotice = result.segmentationNotice
+                        error = null
+                        analyzed = true
+                    }
+                    val now = System.currentTimeMillis()
+                    val last = lastInferenceLog.get()
+                    if (now - last >= 60_000L && lastInferenceLog.compareAndSet(last, now)) {
+                        AppDiagnostics.recordInformation(context, "Smart Protection", "YOLO inference timing",
+                            "A local frame inference completed",
+                            "model=${if (result.usedSegmentation) SmartProtectionDetector.SEGMENTATION_ASSET_NAME else SmartProtectionDetector.MODEL_NAME}; segmentation=${result.usedSegmentation}; provider=${result.executionProvider}; elapsed_ms=${result.elapsedMs}; ${result.stageTimings}; refine_ms=$refineMs; frame=${frame.width}x${frame.height}; confidence=$confidence; enabled_categories=${enabledCategories.size}")
+                    }
+                } catch (failure: Exception) {
+                    if (failure is kotlinx.coroutines.CancellationException) throw failure
+                    withContext(Dispatchers.Main) {
+                        error = failure.message ?: "Detector could not analyze this frame"
+                        detections = emptyList()
+                        analyzed = true
+                    }
+                    gpuState.setDetections(emptyList(), areaMode == "ACCURATE", 1, 1, captured.positionMs)
+                    val now = System.currentTimeMillis()
+                    val last = lastProtectionErrorLog.get()
+                    if (now - last >= 60_000L && lastProtectionErrorLog.compareAndSet(last, now)) {
+                        AppDiagnostics.recordError(context, "Smart Protection", "Running detector",
+                            "Local model inference failed", failure,
+                            contextDetails = "model=${SmartProtectionDetector.MODEL_NAME}; confidence=$confidence; enabled_categories=${enabledCategories.joinToString(",")}")
+                    }
+                    delay(1200)
+                } finally {
+                    pool.release(captured.bitmap)
+                }
+            }
+        }
         try {
             while (isActive) {
                 val surface = texture
@@ -3367,75 +3432,27 @@ private fun SmartProtectionOverlay(
                             else -> adaptiveCaptureMaxDimension
                         }
                     }
-                    val maxDimension = if (adaptive) adaptiveCaptureMaxDimension else 960
+                    val maxDimension = if (adaptive) adaptiveCaptureMaxDimension else SmartProtectionTuning.detectionMaxDimension
                     val ratio = minOf(1f, maxDimension / max(surface.width, surface.height).toFloat())
                     val frameWidth = (surface.width * ratio).roundToInt().coerceAtLeast(1)
                     val frameHeight = (surface.height * ratio).roundToInt().coerceAtLeast(1)
-                    val resized = captureBitmap == null || captureWidth != frameWidth || captureHeight != frameHeight
                     val intervalMs = when {
                         samplingIntervalMs == 0 -> 0L
                         adaptive -> inferenceTimeMs.coerceIn(250L, 1_000L)
                         else -> samplingIntervalMs.coerceIn(50, 1_000).toLong()
                     }
-                    val due = lastAnalyzedPositionMs == Long.MIN_VALUE || seekDiscontinuity || resized ||
+                    val due = lastAnalyzedPositionMs == Long.MIN_VALUE || seekDiscontinuity ||
                         (intervalMs == 0L && positionMs != lastAnalyzedPositionMs) ||
                         positionMs - lastAnalyzedPositionMs >= intervalMs
                     if (due) {
-                        if (resized) {
-                            captureBitmap?.takeIf { !it.isRecycled }?.recycle()
-                            captureBitmap = Bitmap.createBitmap(frameWidth, frameHeight, Bitmap.Config.ARGB_8888)
-                            captureWidth = frameWidth
-                            captureHeight = frameHeight
-                        }
                         try {
-                            val frame = withContext(Dispatchers.IO) { surface.getBitmap(captureBitmap!!) }
-                            lastAnalyzedPositionMs = positionMs
-                            try {
-                                val result = detector.detect(frame, confidence, enabledCategories, categoryThresholds)
-                                val refineStarted = System.nanoTime()
-                                val refinedDetections = withContext(Dispatchers.Default) { tightenCensorBounds(frame, result.detections) }
-                                val refineMs = (System.nanoTime() - refineStarted) / 1_000_000L
-                                val currentDetections = when {
-                                    refinedDetections.isNotEmpty() -> {
-                                        missedScans = 0
-                                        smoothCensorDetections(detections, refinedDetections)
-                                    }
-                                    detections.isNotEmpty() && missedScans == 0 -> {
-                                        missedScans++
-                                        detections
-                                    }
-                                    else -> {
-                                        missedScans++
-                                        emptyList()
-                                    }
-                                }
-                                detections = currentDetections
-                                withContext(Dispatchers.Default) { gpuState.setDetections(currentDetections, areaMode == "ACCURATE", frame.width, frame.height) }
-                                inferenceTimeMs = result.elapsedMs
-                                segmentationNotice = result.segmentationNotice
-                                val now = System.currentTimeMillis()
-                                val last = lastInferenceLog.get()
-                                if (now - last >= 60_000L && lastInferenceLog.compareAndSet(last, now)) {
-                                    AppDiagnostics.recordInformation(context, "Smart Protection", "YOLO inference timing",
-                                        "A local frame inference completed",
-                                        "model=${if (result.usedSegmentation) SmartProtectionDetector.SEGMENTATION_ASSET_NAME else SmartProtectionDetector.MODEL_NAME}; segmentation=${result.usedSegmentation}; provider=${result.executionProvider}; elapsed_ms=${result.elapsedMs}; ${result.stageTimings}; refine_ms=$refineMs; frame=${frame.width}x${frame.height}; confidence=$confidence; enabled_categories=${enabledCategories.size}")
-                                }
-                                error = null
-                                analyzed = true
-                            } catch (failure: Exception) {
-                                if (failure is kotlinx.coroutines.CancellationException) throw failure
-                                error = failure.message ?: "Detector could not analyze this frame"
-                                detections = emptyList()
-                                gpuState.setDetections(emptyList(), areaMode == "ACCURATE")
-                                val now = System.currentTimeMillis()
-                                val last = lastProtectionErrorLog.get()
-                                if (now - last >= 60_000L && lastProtectionErrorLog.compareAndSet(last, now)) {
-                                    AppDiagnostics.recordError(context, "Smart Protection", "Running detector",
-                                        "Local model inference failed", failure,
-                                        contextDetails = "model=${SmartProtectionDetector.MODEL_NAME}; confidence=$confidence; enabled_categories=${enabledCategories.joinToString(",")}")
-                                }
-                                analyzed = true
-                                delay(1200)
+                            val target = pool.obtain(frameWidth, frameHeight)
+                            val filled = withContext(Dispatchers.IO) { surface.getBitmap(target) }
+                            if (filled == null) {
+                                pool.release(target)
+                            } else {
+                                lastAnalyzedPositionMs = positionMs
+                                if (!frames.trySend(SmartCapturedFrame(target, positionMs)).isSuccess) pool.release(target)
                             }
                         } catch (failure: Exception) {
                             if (failure is kotlinx.coroutines.CancellationException) throw failure
@@ -3452,7 +3469,9 @@ private fun SmartProtectionOverlay(
                 delay(50)
             }
         } finally {
-            captureBitmap?.takeIf { !it.isRecycled }?.recycle()
+            frames.cancel()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { worker.join() }
+            pool.close()
         }
     }
     if (enabled) {
@@ -3557,6 +3576,33 @@ private fun persistCustomCensorImage(context: android.content.Context, uri: Uri)
     } catch (error: Exception) {
         null
     } finally { temp.delete() }
+}
+
+private class SmartCapturedFrame(val bitmap: Bitmap, val positionMs: Long)
+
+/** Reuses capture bitmaps so each sample doesn't allocate a new full-frame bitmap. */
+private class SmartFramePool(private val maxFree: Int = 3) {
+    private val free = kotlin.collections.ArrayDeque<Bitmap>()
+    private var closed = false
+
+    @Synchronized fun obtain(width: Int, height: Int): Bitmap {
+        while (free.isNotEmpty()) {
+            val bitmap = free.removeFirst()
+            if (!bitmap.isRecycled && bitmap.width == width && bitmap.height == height) return bitmap
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
+        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    }
+
+    @Synchronized fun release(bitmap: Bitmap) {
+        if (bitmap.isRecycled) return
+        if (!closed && free.size < maxFree) free.addLast(bitmap) else bitmap.recycle()
+    }
+
+    @Synchronized fun close() {
+        closed = true
+        while (free.isNotEmpty()) free.removeFirst().takeIf { !it.isRecycled }?.recycle()
+    }
 }
 
 private fun tightenCensorBounds(frame: Bitmap, detections: List<SmartProtectionDetector.Detection>): List<SmartProtectionDetector.Detection> =

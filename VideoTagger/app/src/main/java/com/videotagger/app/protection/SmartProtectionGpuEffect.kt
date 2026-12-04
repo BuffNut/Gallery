@@ -39,10 +39,15 @@ internal data class SmartProtectionGpuFrame(
  * Shared state between the sampled-frame detector and Media3's GL thread. The decoded video frame
  * itself stays on the GPU; only a compact detection map and a user-selected image are uploaded.
  */
+/** One detection result tagged with the playback position of the frame it was found in. */
+internal class SmartProtectionMaskEntry(val positionMs: Long, val generation: Int, val rgba: ByteArray)
+
 class SmartProtectionGpuState {
     @Volatile private var frame = SmartProtectionGpuFrame()
     private var maskGeneration = 0
     private var imageGeneration = 0
+    private val timeline = kotlin.collections.ArrayDeque<SmartProtectionMaskEntry>()
+    private val emptyMask = SmartProtectionMaskEntry(Long.MIN_VALUE, -1, ByteArray(MASK_SIZE * MASK_SIZE * 4))
 
     @Synchronized fun setRenderSettings(enabled: Boolean, style: String, intensity: Int, color: Int,
         reverse: Boolean, opacity: Int, customScale: Int, customPadding: Int) {
@@ -51,8 +56,12 @@ class SmartProtectionGpuState {
             customScale = customScale.coerceIn(50, 200), customPadding = customPadding.coerceIn(0, 40))
     }
 
+    /**
+     * [positionMs] is the playback position of the analysed frame. Untimed calls (no position) clear the
+     * timeline, which is how seeks, restarts and errors remove the protection.
+     */
     @Synchronized fun setDetections(detections: List<SmartProtectionDetector.Detection>, accurate: Boolean,
-        frameWidth: Int = 1, frameHeight: Int = 1) {
+        frameWidth: Int = 1, frameHeight: Int = 1, positionMs: Long = Long.MIN_VALUE) {
         val size = MASK_SIZE
         val pixels = ByteArray(size * size * 4)
         detections.take(MAX_REGIONS).forEach { detection ->
@@ -84,6 +93,28 @@ class SmartProtectionGpuState {
         }
         maskGeneration++
         frame = frame.copy(maskGeneration = maskGeneration, maskRgba = pixels)
+        if (positionMs == Long.MIN_VALUE) {
+            timeline.clear()
+        } else {
+            timeline.addLast(SmartProtectionMaskEntry(positionMs, maskGeneration, pixels))
+            while (timeline.size > MAX_TIMELINE) timeline.removeFirst()
+        }
+    }
+
+    /**
+     * Returns the newest detection that was made at or before the frame's presentation time. A detection
+     * made from a frame up to [LOOKAHEAD_MS] ahead is accepted when nothing older exists. Frames with no
+     * matching detection get an empty mask.
+     */
+    @Synchronized fun maskFor(presentationTimeUs: Long): SmartProtectionMaskEntry {
+        val ptsMs = presentationTimeUs / 1000L
+        for (i in timeline.indices.reversed()) {
+            if (timeline[i].positionMs <= ptsMs) return timeline[i]
+        }
+        for (entry in timeline) {
+            if (entry.positionMs <= ptsMs + LOOKAHEAD_MS) return entry
+        }
+        return emptyMask
     }
 
     @Synchronized fun setCustomImage(bitmap: Bitmap?) {
@@ -121,6 +152,8 @@ class SmartProtectionGpuState {
     companion object {
         const val MASK_SIZE = 256
         private const val MAX_REGIONS = 40
+        private const val MAX_TIMELINE = 8
+        private const val LOOKAHEAD_MS = 100L
         private const val MAX_IMAGE_DIMENSION = 1024
     }
 }
@@ -147,7 +180,7 @@ private class SmartProtectionGpuProgram(
     private val textureIds = IntArray(2)
     private var textureWidth = 1
     private var textureHeight = 1
-    private var uploadedMaskGeneration = -1
+    private var uploadedMaskGeneration = -2
     private var uploadedImageGeneration = -1
     private var configured = false
 
@@ -177,9 +210,10 @@ private class SmartProtectionGpuProgram(
 
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
         val snapshot = state.snapshot()
-        if (snapshot.maskGeneration != uploadedMaskGeneration) {
-            uploadTexture(textureIds[0], SmartProtectionGpuState.MASK_SIZE, SmartProtectionGpuState.MASK_SIZE, snapshot.maskRgba)
-            uploadedMaskGeneration = snapshot.maskGeneration
+        val mask = state.maskFor(presentationTimeUs)
+        if (mask.generation != uploadedMaskGeneration) {
+            uploadTexture(textureIds[0], SmartProtectionGpuState.MASK_SIZE, SmartProtectionGpuState.MASK_SIZE, mask.rgba)
+            uploadedMaskGeneration = mask.generation
         }
         if (snapshot.imageGeneration != uploadedImageGeneration) {
             uploadTexture(textureIds[1], snapshot.imageWidth, snapshot.imageHeight, snapshot.imageRgba)

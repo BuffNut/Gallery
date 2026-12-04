@@ -26,6 +26,19 @@ import java.nio.FloatBuffer
 import kotlin.math.max
 import kotlin.math.min
 
+/**
+ * Benchmark knobs for the face path. Defaults are the baseline; change one at a time and compare the
+ * `face_ms` and `refine_ms` values in the Smart Protection log.
+ */
+object SmartProtectionTuning {
+    /** ML Kit mode: FaceDetectorOptions.PERFORMANCE_MODE_FAST (baseline) or _ACCURATE. */
+    @Volatile var faceAccurate: Boolean = false
+    /** Smallest face as a fraction of frame width. Baseline is 0.06. */
+    @Volatile var faceMinSizeFraction: Float = 0.06f
+    /** Longest side of the analysed frame in pixels. Baseline is 960. */
+    @Volatile var detectionMaxDimension: Int = 960
+}
+
 /** Local YOLO and ML Kit detectors. Frames and results stay on-device. */
 class SmartProtectionDetector(context: Context) : AutoCloseable {
     data class Detection(
@@ -189,9 +202,9 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
                 val faces = synchronized(lock) {
                     checkOpen()
                     val detector = faceDetector ?: FaceDetection.getClient(FaceDetectorOptions.Builder()
-                        .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                        .setPerformanceMode(if (SmartProtectionTuning.faceAccurate) FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE else FaceDetectorOptions.PERFORMANCE_MODE_FAST)
                         .setContourMode(FaceDetectorOptions.CONTOUR_MODE_ALL)
-                        .setMinFaceSize(0.06f)
+                        .setMinFaceSize(SmartProtectionTuning.faceMinSizeFraction)
                         .build()).also { faceDetector = it }
                     Tasks.await(detector.process(InputImage.fromBitmap(frame, 0)))
                 }
@@ -225,7 +238,7 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         Result(frame.width, frame.height, detections, (System.nanoTime() - started) / 1_000_000L,
             usedSegmentation = usedSegmentation, executionProvider = providers.joinToString(" + ").ifBlank { "CPU" },
             segmentationNotice = notices.distinct().takeIf { it.isNotEmpty() }?.joinToString(" · "),
-            stageTimings = "yolo_ms=$yoloMs; face_ms=$faceMs")
+            stageTimings = "yolo_ms=$yoloMs; face_ms=$faceMs; face_accurate=${SmartProtectionTuning.faceAccurate}; min_face=${SmartProtectionTuning.faceMinSizeFraction}")
     }
 
     /** Converts ML Kit's face-oval contour to a compact pixel mask; other faces fall back to their detector box. */
