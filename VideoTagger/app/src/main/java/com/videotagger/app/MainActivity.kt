@@ -5998,6 +5998,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 .putString(YtDlpDownloadWorker.KEY_FORMAT, format.formatId)
                 .putString(YtDlpDownloadWorker.KEY_TITLE, extraction?.title?.take(160) ?: target.title.take(160))
                 .putString(YtDlpDownloadWorker.KEY_USER_AGENT, target.userAgent.take(512))
+                .putString(YtDlpDownloadWorker.KEY_REFERER, target.pageUrl.take(2048))
                 .putString(YtDlpDownloadWorker.KEY_COOKIE_FILE, target.cookieFile)
                 .putString(YtDlpDownloadWorker.KEY_KIND, format.kind)
                 .putString(YtDlpDownloadWorker.KEY_THUMBNAIL, ytDlpExtraction?.thumbnailUrl ?: target.thumbnailUrl)
@@ -6034,7 +6035,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
             return
         }
         listOf(YtDlpDownloadWorker.KEY_URL, YtDlpDownloadWorker.KEY_FORMAT, YtDlpDownloadWorker.KEY_TITLE,
-            YtDlpDownloadWorker.KEY_USER_AGENT, YtDlpDownloadWorker.KEY_COOKIE_FILE, YtDlpDownloadWorker.KEY_KIND,
+            YtDlpDownloadWorker.KEY_USER_AGENT, YtDlpDownloadWorker.KEY_REFERER, YtDlpDownloadWorker.KEY_COOKIE_FILE, YtDlpDownloadWorker.KEY_KIND,
             YtDlpDownloadWorker.KEY_THUMBNAIL, "format_label")
             .forEach { key -> input.getString(key)?.let { preferences.edit().putString("ytdlp_${request.id}_$key", it).apply() } }
         preferences.edit().putLong("ytdlp_${request.id}_created_at", System.currentTimeMillis()).apply()
@@ -6045,6 +6046,80 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         AppDiagnostics.recordInformation(context, "Downloads", "Queueing yt-dlp transfer", "Download added to the background queue",
             "format=${format.formatId.take(80)}; kind=${format.kind}; work_id=${request.id}")
         Toast.makeText(context, "yt-dlp download queued", Toast.LENGTH_SHORT).show()
+    }
+    fun enqueueBrowserMediaDownload(url: String, title: String, userAgent: String, referer: String,
+        cookieFile: String?, thumbnailUrl: String? = null): Boolean {
+        val parsed = runCatching { Uri.parse(url) }.getOrNull()
+        if (parsed == null || parsed.scheme !in setOf("http", "https") || parsed.host.isNullOrBlank()) {
+            cookieFile?.let { File(it).delete() }
+            Toast.makeText(context, "The video link is invalid.", Toast.LENGTH_LONG).show()
+            return false
+        }
+        val titleWithoutExtension = title.replace(Regex("\\.(mp4|m4v|mov|webm)$", RegexOption.IGNORE_CASE), "")
+        val safeTitle = titleWithoutExtension.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim().take(120).ifBlank { "Video" }
+        val input = try {
+            androidx.work.Data.Builder()
+                .putString(YtDlpDownloadWorker.KEY_URL, url)
+                .putString(YtDlpDownloadWorker.KEY_FORMAT, "best")
+                .putString(YtDlpDownloadWorker.KEY_TITLE, safeTitle)
+                .putString(YtDlpDownloadWorker.KEY_USER_AGENT, userAgent.take(512))
+                .putString(YtDlpDownloadWorker.KEY_REFERER, referer.take(2048))
+                .putString(YtDlpDownloadWorker.KEY_COOKIE_FILE, cookieFile.orEmpty())
+                .putString(YtDlpDownloadWorker.KEY_KIND, "Video + audio")
+                .putString(YtDlpDownloadWorker.KEY_THUMBNAIL, thumbnailUrl)
+                .putString("format_label", "Original quality")
+                .build()
+        } catch (error: IllegalArgumentException) {
+            cookieFile?.let { File(it).delete() }
+            Toast.makeText(context, "Could not prepare download: ${error.message}", Toast.LENGTH_LONG).show()
+            return false
+        }
+        val workManager = runCatching { androidx.work.WorkManager.getInstance(context.applicationContext) }.getOrNull()
+        if (workManager == null) {
+            cookieFile?.let { File(it).delete() }
+            Toast.makeText(context, "The background download service is unavailable.", Toast.LENGTH_LONG).show()
+            return false
+        }
+        val duplicateWork = runCatching { workManager.getWorkInfosByTag(YtDlpDownloadWorker.TAG).get().any { work ->
+            work.inputData.getString(YtDlpDownloadWorker.KEY_URL) == url && work.state in setOf(
+                androidx.work.WorkInfo.State.ENQUEUED, androidx.work.WorkInfo.State.RUNNING,
+                androidx.work.WorkInfo.State.BLOCKED, androidx.work.WorkInfo.State.SUCCEEDED)
+        } }.getOrDefault(false)
+        if (duplicateWork) {
+            cookieFile?.let { File(it).delete() }
+            Toast.makeText(context, "This video is already downloaded or queued.", Toast.LENGTH_SHORT).show()
+            return true
+        }
+        val request = runCatching {
+            androidx.work.OneTimeWorkRequestBuilder<YtDlpDownloadWorker>()
+                .setInputData(input)
+                .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 15, java.util.concurrent.TimeUnit.SECONDS)
+                .addTag(YtDlpDownloadWorker.TAG)
+                .build()
+        }.getOrElse { error ->
+            cookieFile?.let { File(it).delete() }
+            Toast.makeText(context, "Could not prepare download: ${error.message}", Toast.LENGTH_LONG).show()
+            return false
+        }
+        return runCatching {
+            workManager.enqueue(request)
+            listOf(YtDlpDownloadWorker.KEY_URL, YtDlpDownloadWorker.KEY_FORMAT, YtDlpDownloadWorker.KEY_TITLE,
+                YtDlpDownloadWorker.KEY_USER_AGENT, YtDlpDownloadWorker.KEY_REFERER, YtDlpDownloadWorker.KEY_COOKIE_FILE,
+                YtDlpDownloadWorker.KEY_KIND, YtDlpDownloadWorker.KEY_THUMBNAIL, "format_label").forEach { key ->
+                input.getString(key)?.let { preferences.edit().putString("ytdlp_${request.id}_$key", it).apply() }
+            }
+            preferences.edit().putLong("ytdlp_${request.id}_created_at", System.currentTimeMillis()).apply()
+            AppDiagnostics.recordInformation(context, "Downloads", "Queueing browser video", "Video added to the background queue",
+                "work_id=${request.id}; host=${parsed.host}; direct file transfer")
+            Toast.makeText(context, "Video download queued: $safeTitle", Toast.LENGTH_SHORT).show()
+            true
+        }.getOrElse { error ->
+            cookieFile?.let { File(it).delete() }
+            AppDiagnostics.recordError(context, "Downloads", "Queueing browser video", "Android rejected the download request", error,
+                contextDetails = "host=${parsed.host}; URL and cookies omitted.")
+            Toast.makeText(context, "Could not start download: ${error.message}", Toast.LENGTH_LONG).show()
+            false
+        }
     }
     LaunchedEffect(ytDlpTarget?.id) {
         val target = ytDlpTarget ?: return@LaunchedEffect
@@ -6108,30 +6183,9 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         val safeTitle = titleText.ifBlank { media.lastPathSegment ?: "video.$extension" }
             .replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().take(72).ifBlank { "video" }
         val suffix = (postId.ifBlank { mediaId }).replace(Regex("[^A-Za-z0-9_-]"), "").takeLast(12)
-        val filename = "$safeTitle${if (suffix.isBlank()) "" else "_$suffix"}.$extension"
-        val request = DownloadManager.Request(media).setTitle(safeTitle)
-            .setDescription("${if (automatic) "Liked post" else "From $source"} · $postText")
-            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "GalleryDownloads/$filename")
-        CookieManager.getInstance().getCookie(media.toString())?.let { request.addRequestHeader("Cookie", it) }
-        request.addRequestHeader("User-Agent", view.settings.userAgentString)
-        request.addRequestHeader("Referer", postText)
-        runCatching { manager.enqueue(request) }.onSuccess { id ->
-            val updatedIds = ids.toMutableSet().apply { add(id) }
-            preferences.edit().putString("download_ids", updatedIds.joinToString(","))
-                .putString("download_url_$id", mediaText).putString("download_post_$id", postText)
-                .putString("download_referrer_$id", postText).putString("download_site_$id", source)
-                .putString("download_title_$id", safeTitle).putString("download_post_id_$id", postId)
-                .putString("download_thumbnail_$id", detectedThumbnailUrl)
-                .putLong("download_created_$id", System.currentTimeMillis())
-                .putString("download_media_id_$id", duplicateKey).putBoolean("download_auto_$id", automatic)
-                .putLong("download_requested_at_$id", System.currentTimeMillis()).apply()
-            Toast.makeText(context, "${if (automatic) "Liked video queued" else "Download started"}: $safeTitle", Toast.LENGTH_SHORT).show()
-        }.onFailure { error ->
-            Toast.makeText(context, "Could not start download: ${error.message}", Toast.LENGTH_LONG).show()
-            return false
-        }
-        return true
+        val filename = "$safeTitle${if (suffix.isBlank()) "" else "_$suffix"}"
+        return enqueueBrowserMediaDownload(media.toString(), filename, view.settings.userAgentString,
+            postText, exportCookies(postText), detectedThumbnailUrl)
     }
     fun leaveVideoFullscreen() {
         val view = fullscreenVideoView
@@ -6343,29 +6397,10 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                             Toast.makeText(context, "This video is already downloaded or queued.", Toast.LENGTH_SHORT).show()
                             return true
                         }
-                        val site = Uri.parse(view.url ?: address).host ?: "web"
-                        val requestDownload = DownloadManager.Request(media).setTitle(filename)
-                            .setDescription("From $site${postUrl?.let { " · $it" }.orEmpty()}")
-                            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                            .setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "GalleryDownloads/$filename")
-                        CookieManager.getInstance().getCookie(media.toString())?.let { requestDownload.addRequestHeader("Cookie", it) }
-                        requestDownload.addRequestHeader("User-Agent", view.settings.userAgentString)
-                        requestDownload.addRequestHeader("Referer", view.url ?: address)
-                        runCatching { downloadManager.enqueue(requestDownload) }
-                            .onSuccess { id ->
-                                val ids = preferences.getString("download_ids", "").orEmpty().split(',').filter { it.isNotBlank() }.toMutableSet()
-                                ids.add(id.toString()); preferences.edit().putString("download_ids", ids.joinToString(",")).apply()
-                                preferences.edit().putString("download_url_$id", media.toString()).putString("download_referrer_$id", view.url ?: address)
-                                    .putString("download_post_$id", postUrl).putString("download_site_$id", site)
-                                    .putString("download_thumbnail_$id", detectedThumbnailUrl)
-                                    .putLong("download_created_$id", System.currentTimeMillis()).apply()
-                                Toast.makeText(context, "Download started: $filename", Toast.LENGTH_SHORT).show()
-                            }
-                            .onFailure {
-                                AppDiagnostics.recordError(context, "Downloads", "Starting direct browser transfer", "Android could not queue the media", it,
-                                    contextDetails = "source_host=$site; response codes are available in the system download record.")
-                                Toast.makeText(context, "Could not start download: ${it.message}", Toast.LENGTH_LONG).show()
-                            }
+                        val pageUrl = view.url ?: address
+
+                        enqueueBrowserMediaDownload(media.toString(), filename, view.settings.userAgentString,
+                            pageUrl, exportCookies(pageUrl), detectedThumbnailUrl)
                         return true
                     }
                     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
@@ -6411,8 +6446,17 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                             exportCookies(pageUrl), detectedThumbnailUrl.ifBlank { null })
                         return@setDownloadListener
                     }
-                    val filename = android.webkit.URLUtil.guessFileName(downloadUrl, contentDisposition, mimeType)
-                        .replace(Regex("[^A-Za-z0-9._ -]"), "_").take(120).ifBlank { "media.${extension.ifBlank { "mp4" }}" }
+                    val guessedName = android.webkit.URLUtil.guessFileName(downloadUrl, contentDisposition, mimeType)
+                    val guessedExtension = guessedName.substringAfterLast('.', "").lowercase()
+                    val filename = guessedName.replace(Regex("[^A-Za-z0-9._ -]"), "_").take(120)
+                        .ifBlank { "media.${extension.ifBlank { "mp4" }}" }
+                    if (contentType.startsWith("video/") || extension in setOf("mp4", "m4v", "mov", "webm") ||
+                        guessedExtension in setOf("mp4", "m4v", "mov", "webm")) {
+                        enqueueBrowserMediaDownload(downloadUrl, filename,
+                            userAgent.orEmpty().ifBlank { browserWebView.settings.userAgentString.orEmpty() },
+                            pageUrl, exportCookies(pageUrl), detectedThumbnailUrl.ifBlank { null })
+                        return@setDownloadListener
+                    }
                     runCatching {
                         val manager = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as? DownloadManager
                             ?: error("Android's download service is unavailable.")
@@ -7020,6 +7064,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                         .putString(YtDlpDownloadWorker.KEY_FORMAT, work.outputData.getString(YtDlpDownloadWorker.KEY_FORMAT) ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_FORMAT}", null))
                                         .putString(YtDlpDownloadWorker.KEY_TITLE, title)
                                         .putString(YtDlpDownloadWorker.KEY_USER_AGENT, work.outputData.getString(YtDlpDownloadWorker.KEY_USER_AGENT) ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_USER_AGENT}", null))
+                                        .putString(YtDlpDownloadWorker.KEY_REFERER, work.outputData.getString(YtDlpDownloadWorker.KEY_REFERER) ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_REFERER}", null))
                                         .putString(YtDlpDownloadWorker.KEY_COOKIE_FILE, work.outputData.getString(YtDlpDownloadWorker.KEY_COOKIE_FILE) ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_COOKIE_FILE}", null))
                                         .putString(YtDlpDownloadWorker.KEY_KIND, work.outputData.getString(YtDlpDownloadWorker.KEY_KIND) ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_KIND}", null))
                                         .putString(YtDlpDownloadWorker.KEY_THUMBNAIL, work.inputData.getString(YtDlpDownloadWorker.KEY_THUMBNAIL)
@@ -7030,13 +7075,13 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                         .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 15, java.util.concurrent.TimeUnit.SECONDS)
                                         .addTag(YtDlpDownloadWorker.TAG).build()
                                     listOf(YtDlpDownloadWorker.KEY_URL, YtDlpDownloadWorker.KEY_FORMAT, YtDlpDownloadWorker.KEY_TITLE,
-                                        YtDlpDownloadWorker.KEY_USER_AGENT, YtDlpDownloadWorker.KEY_COOKIE_FILE, YtDlpDownloadWorker.KEY_KIND,
+                                        YtDlpDownloadWorker.KEY_USER_AGENT, YtDlpDownloadWorker.KEY_REFERER, YtDlpDownloadWorker.KEY_COOKIE_FILE, YtDlpDownloadWorker.KEY_KIND,
                                         YtDlpDownloadWorker.KEY_THUMBNAIL, "format_label")
                                         .forEach { key -> retryInput.getString(key)?.let { preferences.edit().putString("ytdlp_${retry.id}_$key", it).apply() } }
                                     preferences.edit().putLong("ytdlp_${retry.id}_created_at", System.currentTimeMillis()).apply()
                                     runCatching { workManager.enqueue(retry) }.onFailure { error ->
                                         listOf(YtDlpDownloadWorker.KEY_URL, YtDlpDownloadWorker.KEY_FORMAT, YtDlpDownloadWorker.KEY_TITLE,
-                                            YtDlpDownloadWorker.KEY_USER_AGENT, YtDlpDownloadWorker.KEY_COOKIE_FILE, YtDlpDownloadWorker.KEY_KIND,
+                                            YtDlpDownloadWorker.KEY_USER_AGENT, YtDlpDownloadWorker.KEY_REFERER, YtDlpDownloadWorker.KEY_COOKIE_FILE, YtDlpDownloadWorker.KEY_KIND,
                                             YtDlpDownloadWorker.KEY_THUMBNAIL, "format_label")
                                             .forEach { key -> preferences.edit().remove("ytdlp_${retry.id}_$key").apply() }
                                         preferences.edit().remove("ytdlp_${retry.id}_created_at").apply()

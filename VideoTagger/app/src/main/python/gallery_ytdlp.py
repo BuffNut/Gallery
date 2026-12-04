@@ -64,7 +64,7 @@ def inspect_formats(url, user_agent, cookie_file):
         return json.dumps({"ok": False, "error": str(error)[:500]})
 
 
-def download(url, format_id, output_dir, user_agent, cookie_file, progress_listener):
+def download(url, format_id, output_dir, user_agent, cookie_file, progress_listener, referer=""):
     try:
         os.makedirs(output_dir, exist_ok=True)
 
@@ -78,6 +78,8 @@ def download(url, format_id, output_dir, user_agent, cookie_file, progress_liste
             )
 
         options = _options(user_agent, cookie_file)
+        if referer:
+            options.setdefault("http_headers", {})["Referer"] = referer
         options.update({
             "format": format_id,
             "outtmpl": os.path.join(output_dir, "%(id)s.%(ext)s"),

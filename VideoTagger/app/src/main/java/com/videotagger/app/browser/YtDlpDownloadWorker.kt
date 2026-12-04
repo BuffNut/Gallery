@@ -38,6 +38,7 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
         val formatId = inputData.getString(KEY_FORMAT) ?: return failure("Missing format selection.")
         val title = inputData.getString(KEY_TITLE).orEmpty().ifBlank { "Video" }
         val userAgent = inputData.getString(KEY_USER_AGENT).orEmpty()
+        val referer = inputData.getString(KEY_REFERER).orEmpty()
         val cookieFile = inputData.getString(KEY_COOKIE_FILE).orEmpty()
         val staging = File(applicationContext.cacheDir, "yt-dlp/$id")
         val parsedUrl = runCatching { android.net.Uri.parse(url) }.getOrNull()
@@ -65,7 +66,7 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
                 YtDlpEngine.ensureStarted(applicationContext)
                 val listener = YtDlpProgressReporter(this@YtDlpDownloadWorker, title, notificationId)
                 Python.getInstance().getModule("gallery_ytdlp").callAttr(
-                    "download", url, formatId, staging.absolutePath, userAgent, cookieFile, listener
+                    "download", url, formatId, staging.absolutePath, userAgent, cookieFile, listener, referer
                 ).toString()
             }
             val result = JSONObject(resultText)
@@ -80,8 +81,15 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
                 }
                 return failure(message)
             }
-            val source = File(result.getString("path"))
-            if (!source.isFile || source.length() <= 0L) return failure("yt-dlp did not produce a readable media file.")
+            val downloadedSource = File(result.getString("path"))
+            if (!downloadedSource.isFile || downloadedSource.length() <= 0L) return failure("yt-dlp did not produce a readable media file.")
+            setProgress(Data.Builder().putString("status_text", "Finalizing MP4 seek index")
+                .putInt("progress", 99).putString(KEY_TITLE, title).build())
+            val finalization = withContext(Dispatchers.IO) { Mp4SeekabilityFinalizer.finalizeIfNeeded(downloadedSource) }
+            if (finalization.reason != null) AppDiagnostics.recordWarning(applicationContext, "Downloads",
+                "Checking downloaded MP4", "The file could not be remuxed; the original download was preserved",
+                finalization.reason, contextDetails = "workId=$id; no media content or URL was recorded.")
+            val source = finalization.file
             val sourceSize = source.length()
             setProgress(Data.Builder().putString("status_text", "Saving to Gallery").putInt("progress", 100).build())
             val mediaDirName = if (inputData.getString(KEY_KIND) == "Audio only") Environment.DIRECTORY_MUSIC
@@ -171,7 +179,7 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
         AppDiagnostics.recordError(applicationContext, "Downloads", "yt-dlp background transfer", "Download failed: $message",
             contextDetails = "workId=$id; attempt=$runAttemptCount; selected kind=${inputData.getString(KEY_KIND).orEmpty()}; media address and cookies omitted.")
         val result = Data.Builder().putString(KEY_ERROR, message.take(800))
-        listOf(KEY_URL, KEY_FORMAT, KEY_TITLE, KEY_USER_AGENT, KEY_COOKIE_FILE, KEY_KIND, KEY_THUMBNAIL).forEach { key ->
+        listOf(KEY_URL, KEY_FORMAT, KEY_TITLE, KEY_USER_AGENT, KEY_REFERER, KEY_COOKIE_FILE, KEY_KIND, KEY_THUMBNAIL).forEach { key ->
             inputData.getString(key)?.let { result.putString(key, it) }
         }
         return Result.failure(result.build())
@@ -208,6 +216,7 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
         const val KEY_FORMAT = "format_id"
         const val KEY_TITLE = "title"
         const val KEY_USER_AGENT = "user_agent"
+        const val KEY_REFERER = "referer"
         const val KEY_COOKIE_FILE = "cookie_file"
         const val KEY_KIND = "kind"
         const val KEY_THUMBNAIL = "thumbnail_url"
