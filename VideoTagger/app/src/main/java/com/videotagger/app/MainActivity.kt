@@ -5425,7 +5425,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     var downloadTab by remember { mutableStateOf("All") }
     var downloadSearchExpanded by remember { mutableStateOf(false) }
     var downloadSearchQuery by remember { mutableStateOf("") }
-    val pausedYtDlpIds = remember { mutableStateSetOf<String>() }
+    var pausedYtDlpIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val directDownloadSamples = remember { mutableStateMapOf<Long, Pair<Long, Long>>() }
     var ytDlpTarget by remember { mutableStateOf<YtDlpTarget?>(null) }
     var ytDlpExtraction by remember { mutableStateOf<YtDlpExtraction?>(null) }
@@ -6165,8 +6165,9 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
             val activeWorkIds = observedWork.filter { it.state == androidx.work.WorkInfo.State.RUNNING ||
                 it.state == androidx.work.WorkInfo.State.ENQUEUED || it.state == androidx.work.WorkInfo.State.BLOCKED }
                 .map { it.id.toString() }.toSet()
-            pausedYtDlpIds.retainAll(activeWorkIds)
-            activeWorkIds.forEach { id -> if (preferences.getBoolean("yt_paused_$id", false)) pausedYtDlpIds.add(id) }
+            pausedYtDlpIds = activeWorkIds.filter { id ->
+                preferences.getBoolean("yt_paused_$id", false)
+            }.toSet()
             kotlinx.coroutines.delay(1000)
         }
     }
@@ -6388,13 +6389,14 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                     ?.let { uri -> ({ shareBrowserDownload(context, uri) }) },
                                 onStop = {
                                     preferences.edit().putBoolean("yt_paused_${work.id}", false).apply()
-                                    pausedYtDlpIds.remove(work.id.toString())
+                                    pausedYtDlpIds = pausedYtDlpIds - work.id.toString()
                                     workManager.cancelWorkById(work.id)
                                 },
                                 onPauseResume = {
                                     val nextPaused = !paused
                                     preferences.edit().putBoolean("yt_paused_${work.id}", nextPaused).apply()
-                                    if (nextPaused) pausedYtDlpIds.add(work.id.toString()) else pausedYtDlpIds.remove(work.id.toString())
+                                    pausedYtDlpIds = if (nextPaused) pausedYtDlpIds + work.id.toString()
+                                        else pausedYtDlpIds - work.id.toString()
                                 },
                                 onRetry = {
                                     val retryInput = androidx.work.Data.Builder()
@@ -6420,7 +6422,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                 },
                                 onRemove = {
                                     preferences.edit().remove("yt_paused_${work.id}").apply()
-                                    pausedYtDlpIds.remove(work.id.toString())
+                                    pausedYtDlpIds = pausedYtDlpIds - work.id.toString()
                                     if (active) workManager.cancelWorkById(work.id)
                                     (work.outputData.getString(YtDlpDownloadWorker.KEY_COOKIE_FILE)
                                         ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_COOKIE_FILE}", null))
