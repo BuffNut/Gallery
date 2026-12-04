@@ -34,7 +34,7 @@ object SmartProtectionTuning {
     /** ML Kit mode: FaceDetectorOptions.PERFORMANCE_MODE_FAST (baseline) or _ACCURATE. */
     @Volatile var faceAccurate: Boolean = false
     /** Smallest face as a fraction of frame width. Baseline is 0.06. */
-    @Volatile var faceMinSizeFraction: Float = 0.06f
+    @Volatile var faceMinSizeFraction: Float = 0.03f
     /** Longest side of the analysed frame in pixels. Baseline is 960. */
     @Volatile var detectionMaxDimension: Int = 960
 }
