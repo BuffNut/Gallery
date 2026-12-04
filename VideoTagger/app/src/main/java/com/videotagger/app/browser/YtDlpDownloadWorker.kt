@@ -225,6 +225,16 @@ class YtDlpProgressReporter(
     private val notificationId: Int
 ) {
     fun onProgress(downloaded: Long, total: Long, speed: Double, eta: Long, status: String) {
+        val preferences = worker.applicationContext.getSharedPreferences("gallery_browser", Context.MODE_PRIVATE)
+        val pauseKey = "yt_paused_${worker.id}"
+        while (preferences.getBoolean(pauseKey, false)) {
+            if (worker.isStopped) throw CancellationException("Download canceled")
+            worker.setProgressAsync(Data.Builder().putString("status_text", "Paused")
+                .putInt("progress", if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0)
+                .putLong("downloaded", downloaded).putLong("total", total).putDouble("speed", 0.0)
+                .putLong("eta", eta).putString(YtDlpDownloadWorker.KEY_TITLE, title).build())
+            android.os.SystemClock.sleep(250L)
+        }
         if (worker.isStopped) throw CancellationException("Download canceled")
         val progress = if (total > 0) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
         val speedText = if (speed > 0) " · ${formatBytesPerSecond(speed)}" else ""

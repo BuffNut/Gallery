@@ -111,6 +111,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Settings
@@ -5254,49 +5255,71 @@ private fun BrowserDownloadRow(
     thumbnailUri: String?,
     failure: String? = null,
     active: Boolean,
+    paused: Boolean = false,
+    canPause: Boolean = false,
     canRetry: Boolean,
     canOpen: Boolean,
     onStop: () -> Unit,
+    onPauseResume: () -> Unit = {},
     onRetry: () -> Unit,
     onRemove: () -> Unit,
     onOpen: () -> Unit,
+    onShare: (() -> Unit)? = null,
     onOpenOriginal: (() -> Unit)? = null
 ) {
     var menu by remember { mutableStateOf(false) }
-    Surface(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
-    ) {
-        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            DownloadFileThumbnail(thumbnailUri, Modifier.size(58.dp).clip(RoundedCornerShape(11.dp)))
-            Column(Modifier.weight(1f).padding(start = 11.dp, end = 4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(Modifier.fillMaxWidth().animateContentSize()) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            DownloadFileThumbnail(thumbnailUri, Modifier.size(58.dp).clip(RoundedCornerShape(12.dp)))
+            Column(Modifier.weight(1f).padding(start = 11.dp, end = 2.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                Text("$source Â· $state", maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (progress != null) {
-                    LinearProgressIndicator(progress = { (progress / 100f).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth().padding(top = 3.dp), color = MaterialTheme.colorScheme.primary)
+                Text("$source · $state", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = when {
+                        state == "Failed" -> MaterialTheme.colorScheme.error
+                        state == "Completed" -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    })
+                if (active || progress != null) {
+                    if (progress == null && active) LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
+                        color = MaterialTheme.colorScheme.primary
+                    ) else LinearProgressIndicator(
+                        progress = { ((progress ?: 0) / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
-                Text(details, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                val progressLabel = if (active && progress != null) " · ${progress.coerceIn(0, 100)}%" else ""
+                Text(details + progressLabel, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (!failure.isNullOrBlank()) Text(failure, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
             }
-            if (active) IconButton(onClick = onStop, modifier = Modifier.size(38.dp)) {
-                Icon(Icons.Default.Stop, "Stop download", tint = MaterialTheme.colorScheme.error)
+            if (active && canPause) IconButton(onClick = onPauseResume, modifier = Modifier.size(36.dp)) {
+                Icon(if (paused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                    if (paused) "Resume download" else "Pause download", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (active) IconButton(onClick = onStop, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Default.Stop, "Cancel download", tint = MaterialTheme.colorScheme.error)
             }
             Box {
-                IconButton(onClick = { menu = true }, modifier = Modifier.size(38.dp)) {
+                IconButton(onClick = { menu = true }, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Default.MoreVert, "Download actions")
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    if (active && canPause) DropdownMenuItem(
+                        text = { Text(if (paused) "Resume" else "Pause") },
+                        leadingIcon = { Icon(if (paused) Icons.Default.PlayArrow else Icons.Default.Pause, null) },
+                        onClick = { menu = false; onPauseResume() })
                     if (active) DropdownMenuItem(text = { Text("Cancel download") },
                         leadingIcon = { Icon(Icons.Default.Close, null) }, onClick = { menu = false; onStop() })
                     if (canRetry) DropdownMenuItem(text = { Text("Retry") },
                         leadingIcon = { Icon(Icons.Default.Refresh, null) }, onClick = { menu = false; onRetry() })
                     if (canOpen) DropdownMenuItem(text = { Text("Open file") },
                         leadingIcon = { Icon(Icons.Default.PlayArrow, null) }, onClick = { menu = false; onOpen() })
+                    if (onShare != null) DropdownMenuItem(text = { Text("Share file") },
+                        leadingIcon = { Icon(Icons.Default.Share, null) }, onClick = { menu = false; onShare() })
                     if (onOpenOriginal != null) DropdownMenuItem(text = { Text("Open source page") },
                         leadingIcon = { Icon(Icons.Default.OpenInBrowser, null) }, onClick = { menu = false; onOpenOriginal() })
                     DropdownMenuItem(text = { Text("Remove from list") },
@@ -5304,6 +5327,24 @@ private fun BrowserDownloadRow(
                 }
             }
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+    }
+}
+
+private fun shareBrowserDownload(context: android.content.Context, uriString: String?) {
+    val uri = uriString?.let { runCatching { Uri.parse(it) }.getOrNull() } ?: return
+    val share = Intent(Intent.ACTION_SEND).apply {
+        type = context.contentResolver.getType(uri) ?: "*/*"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    runCatching { context.startActivity(Intent.createChooser(share, "Share download")) }
+        .onFailure { Toast.makeText(context, "Could not share this file.", Toast.LENGTH_SHORT).show() }
+}
+
+private object BrowserDownloadThumbnailCache {
+    val bitmaps = object : android.util.LruCache<String, Bitmap>(4 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 }
 
@@ -5313,12 +5354,30 @@ private fun DownloadFileThumbnail(uriString: String?, modifier: Modifier = Modif
     var bitmap by remember(uriString) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(uriString) {
         bitmap = withContext(Dispatchers.IO) {
-            val uri = uriString?.let { runCatching { Uri.parse(it) }.getOrNull() } ?: return@withContext null
+            val key = uriString ?: return@withContext null
+            BrowserDownloadThumbnailCache.bitmaps.get(key)?.takeIf { !it.isRecycled }?.let { return@withContext it }
+            val uri = runCatching { Uri.parse(key) }.getOrNull() ?: return@withContext null
             runCatching {
-                val retriever = MediaMetadataRetriever()
-                try { retriever.setDataSource(context, uri); retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) }
-                finally { retriever.release() }
-            }.getOrNull()
+                if (context.contentResolver.getType(uri)?.startsWith("image/") == true) {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                    var sample = 1
+                    while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > 256) sample *= 2
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        val options = BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.RGB_565 }
+                        BitmapFactory.decodeStream(input, null, options)
+                    }
+                } else {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, uri)
+                        if (android.os.Build.VERSION.SDK_INT >= 27) retriever.getScaledFrameAtTime(
+                            0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 256, 256)
+                        else retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    } finally { retriever.release() }
+                }
+            }.getOrNull()?.also { BrowserDownloadThumbnailCache.bitmaps.put(key, it) }
         }
     }
     Surface(modifier, shape = RoundedCornerShape(11.dp), color = MaterialTheme.colorScheme.surface) {
@@ -5363,6 +5422,10 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     var detectedMediaTitle by remember { mutableStateOf("") }
     val mediaRequestDetected = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     var downloads by remember { mutableStateOf<List<BrowserDownload>>(emptyList()) }
+    var downloadTab by remember { mutableStateOf("All") }
+    var downloadSearchExpanded by remember { mutableStateOf(false) }
+    var downloadSearchQuery by remember { mutableStateOf("") }
+    val pausedYtDlpIds = remember { mutableStateSetOf<String>() }
     val directDownloadSamples = remember { mutableStateMapOf<Long, Pair<Long, Long>>() }
     var ytDlpTarget by remember { mutableStateOf<YtDlpTarget?>(null) }
     var ytDlpExtraction by remember { mutableStateOf<YtDlpExtraction?>(null) }
@@ -6092,16 +6155,43 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 }
             }.getOrNull() }
             val hiddenWork = preferences.getString("hidden_ytdlp_work_ids", "").orEmpty().split(',').toSet()
-            ytDlpWorkInfos = runCatching {
+            val observedWork = runCatching {
                 withContext(Dispatchers.IO) {
                     androidx.work.WorkManager.getInstance(context)
                         .getWorkInfosByTag(YtDlpDownloadWorker.TAG).get().filterNot { it.id.toString() in hiddenWork }
                 }
             }.getOrDefault(emptyList())
+            ytDlpWorkInfos = observedWork
+            val activeWorkIds = observedWork.filter { it.state == androidx.work.WorkInfo.State.RUNNING ||
+                it.state == androidx.work.WorkInfo.State.ENQUEUED || it.state == androidx.work.WorkInfo.State.BLOCKED }
+                .map { it.id.toString() }.toSet()
+            pausedYtDlpIds.retainAll(activeWorkIds)
+            activeWorkIds.forEach { id -> if (preferences.getBoolean("yt_paused_$id", false)) pausedYtDlpIds.add(id) }
             kotlinx.coroutines.delay(1000)
         }
     }
     if (showDownloads) {
+        val query = downloadSearchQuery.trim()
+        fun isDirectActive(item: BrowserDownload) = item.status in setOf(DownloadManager.STATUS_PENDING,
+            DownloadManager.STATUS_RUNNING, DownloadManager.STATUS_PAUSED)
+        fun isWorkActive(work: androidx.work.WorkInfo) = work.state in setOf(androidx.work.WorkInfo.State.RUNNING,
+            androidx.work.WorkInfo.State.ENQUEUED, androidx.work.WorkInfo.State.BLOCKED)
+        val allDownloadCount = downloads.size + ytDlpWorkInfos.size
+        val downloadingCount = downloads.count(::isDirectActive) + ytDlpWorkInfos.count(::isWorkActive)
+        val completedCount = downloads.count { it.status == DownloadManager.STATUS_SUCCESSFUL } +
+            ytDlpWorkInfos.count { it.state == androidx.work.WorkInfo.State.SUCCEEDED }
+        val visibleDownloads = downloads.filter { item ->
+            (downloadTab != "Downloading" || isDirectActive(item)) &&
+                (downloadTab != "Completed" || item.status == DownloadManager.STATUS_SUCCESSFUL) &&
+                (query.isBlank() || item.title.contains(query, ignoreCase = true))
+        }
+        val visibleWorkInfos = ytDlpWorkInfos.filter { work ->
+            val title = work.outputData.getString("output_title") ?: work.outputData.getString(YtDlpDownloadWorker.KEY_TITLE)
+                ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_TITLE}", null).orEmpty()
+            (downloadTab != "Downloading" || isWorkActive(work)) &&
+                (downloadTab != "Completed" || work.state == androidx.work.WorkInfo.State.SUCCEEDED) &&
+                (query.isBlank() || title.contains(query, ignoreCase = true))
+        }
         val downloadManager = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as DownloadManager
         val workManager = androidx.work.WorkManager.getInstance(context)
         Dialog(onDismissRequest = { showDownloads = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -6110,20 +6200,51 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface
             ) {
                 Column(Modifier.padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 10.dp)) {
-                    Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Downloads", style = MaterialTheme.typography.titleLarge)
-                            Text("${downloads.size + ytDlpWorkInfos.size} items Â· saved to Gallery",
+                            Text("$allDownloadCount ${if (allDownloadCount == 1) "download" else "downloads"} · saved to Gallery",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        IconButton(onClick = {
+                            downloadSearchExpanded = !downloadSearchExpanded
+                            if (!downloadSearchExpanded) downloadSearchQuery = ""
+                        }) { Icon(Icons.Default.Search, if (downloadSearchExpanded) "Close download search" else "Search downloads") }
                         IconButton(onClick = { showDownloads = false }) { Icon(Icons.Default.Close, "Close downloads") }
                     }
-                    if (downloads.isEmpty() && ytDlpWorkInfos.isEmpty()) {
+                    if (downloadSearchExpanded) OutlinedTextField(
+                        value = downloadSearchQuery, onValueChange = { downloadSearchQuery = it },
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), singleLine = true,
+                        placeholder = { Text("Search downloads") },
+                        trailingIcon = { if (downloadSearchQuery.isNotEmpty()) IconButton(onClick = { downloadSearchQuery = "" }) {
+                            Icon(Icons.Default.Close, "Clear search")
+                        } }, shape = RoundedCornerShape(18.dp)
+                    )
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                        listOf("All" to allDownloadCount, "Downloading" to downloadingCount, "Completed" to completedCount)
+                            .forEachIndexed { index, (label, count) ->
+                                SegmentedButton(selected = downloadTab == label, onClick = { downloadTab = label },
+                                    shape = SegmentedButtonDefaults.itemShape(index, 3)) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(label, maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                                        Text(count.toString(), style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                    }
+                    if (visibleDownloads.isEmpty() && visibleWorkInfos.isEmpty()) {
+                        val emptyMessage = when {
+                            query.isNotBlank() -> "No downloads match your search."
+                            downloadTab == "Downloading" -> "No active downloads."
+                            downloadTab == "Completed" -> "No completed downloads yet."
+                            else -> "Your downloads will appear here."
+                        }
                         Box(Modifier.fillMaxWidth().height(170.dp), contentAlignment = Alignment.Center) {
-                            Text("Your downloads will appear here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(emptyMessage, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     } else LazyColumn(Modifier.heightIn(max = 610.dp), contentPadding = PaddingValues(bottom = 8.dp)) {
-                        items(downloads, key = { "dm-${it.id}" }) { item ->
+                        items(visibleDownloads, key = { "dm-${it.id}" }) { item ->
                             val active = item.status == DownloadManager.STATUS_RUNNING || item.status == DownloadManager.STATUS_PENDING || item.status == DownloadManager.STATUS_PAUSED
                             val completed = item.status == DownloadManager.STATUS_SUCCESSFUL
                             val status = when (item.status) {
@@ -6158,6 +6279,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                 thumbnailUri = item.uri, failure = failure, active = active,
                                 canRetry = item.status == DownloadManager.STATUS_FAILED || item.status == -1,
                                 canOpen = completed && item.uri != null,
+                                onShare = item.uri?.takeIf { completed }?.let { uri -> ({ shareBrowserDownload(context, uri) }) },
                                 onStop = {
                                     runCatching { downloadManager.remove(item.id) }
                                     preferences.edit().putBoolean("download_cancelled_${item.id}", true).apply()
@@ -6205,9 +6327,10 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                 }) }
                             )
                         }
-                        items(ytDlpWorkInfos, key = { "yt-${it.id}" }) { work ->
+                        items(visibleWorkInfos, key = { "yt-${it.id}" }) { work ->
                             val state = work.state
-                            val active = state == androidx.work.WorkInfo.State.RUNNING || state == androidx.work.WorkInfo.State.ENQUEUED || state == androidx.work.WorkInfo.State.BLOCKED
+                            val active = isWorkActive(work)
+                            val paused = work.id.toString() in pausedYtDlpIds
                             val completed = state == androidx.work.WorkInfo.State.SUCCEEDED
                             val progress = work.progress.getInt("progress", 0)
                             val downloaded = work.progress.getLong("downloaded", 0L)
@@ -6231,7 +6354,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                     else -> work.progress.getString("status_text") ?: "Starting"
                                 }
                                 androidx.work.WorkInfo.State.BLOCKED -> "Queued"
-                                androidx.work.WorkInfo.State.RUNNING -> work.progress.getString("status_text") ?: "Downloading"
+                                androidx.work.WorkInfo.State.RUNNING -> if (paused) "Paused" else work.progress.getString("status_text") ?: "Downloading"
                                 androidx.work.WorkInfo.State.SUCCEEDED -> "Completed"
                                 androidx.work.WorkInfo.State.FAILED -> "Failed"
                                 androidx.work.WorkInfo.State.CANCELLED -> "Cancelled"
@@ -6251,13 +6374,28 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                             BrowserDownloadRow(
                                 title = title, source = "yt-dlp Â· ${work.outputData.getString(YtDlpDownloadWorker.KEY_KIND) ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_KIND}", null).orEmpty()}",
                                 state = status, details = details,
-                                progress = when { active && state == androidx.work.WorkInfo.State.RUNNING -> progress; completed -> 100; else -> null },
+                                progress = when {
+                                    active && state == androidx.work.WorkInfo.State.RUNNING && total > 0L -> progress
+                                    completed -> 100
+                                    else -> null
+                                },
                                 thumbnailUri = work.outputData.getString("output_uri"),
                                 failure = if (state == androidx.work.WorkInfo.State.FAILED) work.outputData.getString(YtDlpDownloadWorker.KEY_ERROR) ?: "Download failed." else null,
-                                active = active,
+                                active = active, paused = paused, canPause = active,
                                 canRetry = state == androidx.work.WorkInfo.State.FAILED || state == androidx.work.WorkInfo.State.CANCELLED,
                                 canOpen = completed && !work.outputData.getString("output_uri").isNullOrBlank(),
-                                onStop = { workManager.cancelWorkById(work.id) },
+                                onShare = work.outputData.getString("output_uri")?.takeIf { completed }
+                                    ?.let { uri -> ({ shareBrowserDownload(context, uri) }) },
+                                onStop = {
+                                    preferences.edit().putBoolean("yt_paused_${work.id}", false).apply()
+                                    pausedYtDlpIds.remove(work.id.toString())
+                                    workManager.cancelWorkById(work.id)
+                                },
+                                onPauseResume = {
+                                    val nextPaused = !paused
+                                    preferences.edit().putBoolean("yt_paused_${work.id}", nextPaused).apply()
+                                    if (nextPaused) pausedYtDlpIds.add(work.id.toString()) else pausedYtDlpIds.remove(work.id.toString())
+                                },
                                 onRetry = {
                                     val retryInput = androidx.work.Data.Builder()
                                         .putString(YtDlpDownloadWorker.KEY_URL, work.outputData.getString(YtDlpDownloadWorker.KEY_URL) ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_URL}", null))
@@ -6281,6 +6419,8 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                     }
                                 },
                                 onRemove = {
+                                    preferences.edit().remove("yt_paused_${work.id}").apply()
+                                    pausedYtDlpIds.remove(work.id.toString())
                                     if (active) workManager.cancelWorkById(work.id)
                                     (work.outputData.getString(YtDlpDownloadWorker.KEY_COOKIE_FILE)
                                         ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_COOKIE_FILE}", null))
