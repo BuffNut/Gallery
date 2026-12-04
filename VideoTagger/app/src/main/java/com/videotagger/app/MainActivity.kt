@@ -3410,7 +3410,7 @@ private fun SmartProtectionOverlay(
                     if (now - last >= 60_000L && lastInferenceLog.compareAndSet(last, now)) {
                         AppDiagnostics.recordInformation(context, "Smart Protection", "YOLO inference timing",
                             "A local frame inference completed",
-                            "model=${if (result.usedSegmentation) SmartProtectionDetector.SEGMENTATION_ASSET_NAME else SmartProtectionDetector.MODEL_NAME}; segmentation=${result.usedSegmentation}; provider=${result.executionProvider}; elapsed_ms=${result.elapsedMs}; ${result.stageTimings}; refine_ms=$refineMs; samples=$samples; misses=$misses; errors=$errorCount; frame=${frame.width}x${frame.height}; confidence=${settings.confidence}; enabled_categories=${settings.enabledCategories.size}; loop=$loopId")
+                            "model=${if (result.usedSegmentation) SmartProtectionDetector.SEGMENTATION_ASSET_NAME else SmartProtectionDetector.MODEL_NAME}; segmentation=${result.usedSegmentation}; provider=${result.executionProvider}; elapsed_ms=${result.elapsedMs}; ${result.stageTimings}; refine_ms=$refineMs; samples=$samples; misses=$misses; errors=$errorCount; frame=${frame.width}x${frame.height}; view_aspect=${"%.3f".format(frame.width.toFloat() / frame.height)}; video_aspect=${"%.3f".format(captured.videoAspect)}; resize=${captured.resizeMode}; confidence=${settings.confidence}; enabled_categories=${settings.enabledCategories.size}; loop=$loopId")
                     }
                 } catch (failure: Exception) {
                     if (failure is kotlinx.coroutines.CancellationException) throw failure
