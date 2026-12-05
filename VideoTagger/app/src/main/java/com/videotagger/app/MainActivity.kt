@@ -20,6 +20,7 @@ import android.media.MediaFormat
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -175,6 +176,8 @@ import com.videotagger.app.data.ShortsWatchedEntity
 import com.videotagger.app.data.TagEntity
 import com.videotagger.app.data.VideoEntity
 import com.videotagger.app.data.GalleryPreferencesEntity
+import com.videotagger.app.browser.BrowserMediaRepair
+import com.videotagger.app.browser.BrowserMediaRepairWorker
 import com.videotagger.app.browser.YtDlpDownloadWorker
 import com.videotagger.app.browser.YtDlpEngine
 import com.videotagger.app.browser.YtDlpExtraction
@@ -513,6 +516,21 @@ class MainActivity : ComponentActivity() {
                 val successful = outcome?.first == DownloadManager.STATUS_SUCCESSFUL
                 if (!successful) AppDiagnostics.recordWarning(this@MainActivity, "Downloads", "Completing direct browser transfer",
                     "Download did not complete successfully", contextDetails = "download_id=$id; status=${outcome?.first}; system_reason=${outcome?.second}.")
+                if (successful) {
+                    // Direct downloads: repair in place, only after the repaired copy has been verified.
+                    val localPath = runCatching { manager.query(DownloadManager.Query().setFilterById(id)).use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI)) else null
+                    } }.getOrNull()
+                    val file = localPath?.let { Uri.parse(it).path }?.let { File(it) }
+                    if (file != null && file.isFile) {
+                        val repair = withContext(Dispatchers.IO) { BrowserMediaRepair.repairInPlace(file) }
+                        if (repair.repaired) MediaScannerConnection.scanFile(this@MainActivity,
+                            arrayOf(file.absolutePath, repair.file.absolutePath), null, null)
+                        repair.reason?.let { AppDiagnostics.recordWarning(this@MainActivity, "Downloads",
+                            "Checking completed browser download", "The download was kept as it was saved", it,
+                            contextDetails = "download_id=$id; no media content or URL was recorded.") }
+                    }
+                }
                 if (successful && hasAllFilesAccess) scanVideos()
             }
         }
@@ -583,6 +601,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         AppDiagnostics.initialize(this)
         super.onCreate(savedInstanceState)
+        BrowserMediaRepairWorker.scheduleIfNeeded(this)
         if (AppDiagnostics.consumeCrashNotice(this)) {
             Toast.makeText(this, "Gallery saved a crash report. Open Settings → Diagnostics & Crash Reports to review it.", Toast.LENGTH_LONG).show()
         }
