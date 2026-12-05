@@ -4428,13 +4428,16 @@ private fun InAppVideoPlayer(
                     onValueChangeFinished = { if (duration > 0) player.seekTo((seekValue * duration).toLong()); isSeeking = false },
                     colors = SliderDefaults.colors(thumbColor = Color(0xFFA5A9FF), activeTrackColor = Color(0xFFA5A9FF),
                         inactiveTrackColor = Color.White.copy(alpha = 0.22f)))
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp))
-                    .background(Color.Black.copy(alpha = 0.46f))
-                    .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(28.dp))
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(Modifier.weight(1f)) {
-                        PlayerCapsuleAction("${playbackSpeed}×", Icons.Default.Speed, Modifier.fillMaxWidth()) { showSpeedMenu = true }
+                var showLoopMenu by remember { mutableStateOf(false) }
+                var volumeLevel by remember { mutableStateOf(1f) }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Box {
+                        PlayerPill(active = false, onClick = { showSpeedMenu = true }) {
+                            Icon(Icons.Default.Speed, null, Modifier.size(18.dp), tint = Color.White)
+                            Text("${playbackSpeed}×", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                            Icon(Icons.Default.ExpandMore, null, Modifier.size(16.dp), tint = Color.White.copy(alpha = 0.7f))
+                        }
                         DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }) {
                             listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { speed ->
                                 DropdownMenuItem(text = { Text("${speed}×") }, onClick = {
@@ -4445,20 +4448,47 @@ private fun InAppVideoPlayer(
                             }
                         }
                     }
-                    PlayerCapsuleAction(if (repeatCurrent) "Repeat" else "Next", Icons.Default.Repeat,
-                        Modifier.weight(1f), active = repeatCurrent) {
-                        repeatCurrent = !repeatCurrent
-                        player.repeatMode = if (repeatCurrent) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                    Box {
+                        PlayerPill(active = repeatCurrent, onClick = { showLoopMenu = true }) {
+                            Icon(Icons.Default.Repeat, null, Modifier.size(18.dp),
+                                tint = if (repeatCurrent) Color(0xFFA5A9FF) else Color.White)
+                            Text(if (repeatCurrent) "Repeat" else "Next", style = MaterialTheme.typography.labelLarge,
+                                color = if (repeatCurrent) Color(0xFFA5A9FF) else Color.White)
+                            Icon(Icons.Default.ExpandMore, null, Modifier.size(16.dp), tint = Color.White.copy(alpha = 0.7f))
+                        }
+                        DropdownMenu(expanded = showLoopMenu, onDismissRequest = { showLoopMenu = false }) {
+                            DropdownMenuItem(text = { Text("Play next video") }, onClick = {
+                                showLoopMenu = false
+                                repeatCurrent = false
+                                player.repeatMode = Player.REPEAT_MODE_OFF
+                            })
+                            DropdownMenuItem(text = { Text("Repeat this video") }, onClick = {
+                                showLoopMenu = false
+                                repeatCurrent = true
+                                player.repeatMode = Player.REPEAT_MODE_ONE
+                            })
+                        }
                     }
-                    PlayerCapsuleAction(if (fillMode) "Fill" else "Fit", Icons.Default.Crop,
-                        Modifier.weight(1f), active = fillMode) { fillMode = !fillMode }
-                    PlayerCapsuleAction(if (muted) "Muted" else "Sound",
-                        if (muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                        Modifier.weight(1f), active = muted) {
-                        muted = !muted
-                        player.volume = if (muted) 0f else 1f
+                    PlayerPill(modifier = Modifier.size(40.dp), horizontalPadding = 10.dp, active = fillMode,
+                        onClick = { fillMode = !fillMode }) {
+                        Icon(Icons.Default.Crop, if (fillMode) "Fill screen" else "Fit screen", Modifier.size(18.dp),
+                            tint = if (fillMode) Color(0xFFA5A9FF) else Color.White)
                     }
-                    PlayerCapsuleAction("More", Icons.Default.MoreHoriz, Modifier.weight(1f)) { showMoreOptions = true }
+                    PlayerPill(modifier = Modifier.weight(1f), horizontalPadding = 12.dp, onClick = {}) {
+                        Icon(if (muted || volumeLevel == 0f) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                            if (muted) "Unmute" else "Mute", Modifier.size(18.dp).clickable {
+                                muted = !muted
+                                player.volume = if (muted) 0f else volumeLevel
+                            }, tint = Color.White)
+                        Slider(value = if (muted) 0f else volumeLevel,
+                            onValueChange = { volumeLevel = it; muted = false; player.volume = it },
+                            modifier = Modifier.weight(1f),
+                            colors = SliderDefaults.colors(thumbColor = Color(0xFFA5A9FF), activeTrackColor = Color(0xFFA5A9FF),
+                                inactiveTrackColor = Color.White.copy(alpha = 0.22f)))
+                    }
+                    PlayerPill(modifier = Modifier.size(40.dp), horizontalPadding = 10.dp, onClick = toggleOrientation) {
+                        Icon(Icons.Default.ScreenRotation, "Rotate", Modifier.size(18.dp), tint = Color.White)
+                    }
                 }
             }
           }
@@ -8519,4 +8549,26 @@ private fun PlayerSheetRow(title: String, value: String, icon: ImageVector, acti
             Text(value, style = MaterialTheme.typography.labelSmall, color = Color(0xFF999BA7))
         }
     }
+}
+
+
+@Composable
+private fun PlayerPill(
+    modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 14.dp,
+    active: Boolean = false,
+    onClick: () -> Unit,
+    content: @Composable RowScope.() -> Unit
+) {
+    Row(
+        modifier.height(40.dp)
+            .clip(RoundedCornerShape(percent = 50))
+            .background(if (active) Color(0xFFA5A9FF).copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.42f))
+            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(percent = 50))
+            .clickable(onClick = onClick)
+            .padding(horizontal = horizontalPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        content = content
+    )
 }
