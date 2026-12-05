@@ -130,6 +130,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.unit.Dp
+import androidx.compose.material.icons.filled.Crop
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -4345,163 +4353,165 @@ private fun InAppVideoPlayer(
                 Text(formatSessionTime(sessionElapsedMs), color = Color.White, style = MaterialTheme.typography.labelLarge)
             }
         }
+        var muted by remember { mutableStateOf(false) }
+        var showMoreOptions by remember { mutableStateOf(false) }
+        val toggleOrientation: () -> Unit = {
+            activity?.requestedOrientation = if (portraitOrientation)
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
         AnimatedVisibility(visible = controlsVisible, enter = fadeIn(tween(160)), exit = fadeOut(tween(120)),
             modifier = Modifier.fillMaxSize()) {
           Box(Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f)))
-            Row(Modifier.fillMaxWidth().align(Alignment.TopCenter)
-                .background(Color.Black.copy(alpha = 0.34f)).padding(horizontal = 8.dp, vertical = 10.dp),
+            // Light scrim at the top and bottom only, so the picture stays the focus.
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
+                Color.Black.copy(alpha = 0.55f), Color.Transparent, Color.Transparent, Color.Black.copy(alpha = 0.62f)))))
+            val overlayVideo = queueState.value.getOrNull(currentIndex)
+
+            // Top bar: back, filename, key specs, settings and More Options.
+            Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White) }
-                Text("Video ${currentIndex + 1} of ${queueState.value.size}", color = Color.White.copy(alpha = 0.88f),
-                    style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-                IconButton(onClick = { sessionTimerVisible = !sessionTimerVisible }) {
-                    Icon(Icons.Default.Timer, contentDescription = if (sessionTimerVisible) "Hide session timer" else "Show session timer",
-                        tint = if (sessionTimerVisible) MaterialTheme.colorScheme.primary else Color.White)
-                }
-                IconButton(onClick = {
-                    onSavePlayerPreferences(preferences.copy(smartProtectionEnabled = !preferences.smartProtectionEnabled))
-                }) { Icon(Icons.Default.Shield, contentDescription = if (preferences.smartProtectionEnabled) "Disable Smart Protection" else "Enable Smart Protection",
-                    tint = if (preferences.smartProtectionEnabled) MaterialTheme.colorScheme.primary else Color.White) }
-            }
-            Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().navigationBarsPadding()
-                .padding(end = 64.dp)
-                .background(Color.Black.copy(alpha = 0.72f)).padding(horizontal = 16.dp, vertical = 10.dp)) {
-                val currentVideo = queueState.value.getOrNull(currentIndex)
-                if (preferences.showPlayerFileName) Text(currentVideo?.name.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleMedium, color = Color.White)
-                if (preferences.showPlayerSourceFolder) currentVideo?.let {
-                    Text(it.sourceName, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.74f))
-                }
-                if (preferences.showPlayerTags) currentVideo?.let { VideoTagLabels(it.copy(tagIds = playerTagIds), tags) }
-                if (preferences.showPlayerMetadata) {
-                    Spacer(Modifier.height(7.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        currentVideo?.let { video ->
-                            if (video.width != null && video.height != null) PlayerInfoChip("${max(video.width, video.height)}p")
-                            if (video.size > 0) PlayerInfoChip(formatBytes(video.size))
-                            video.durationMs?.let { PlayerInfoChip(formatTime(it)) }
-                            video.videoCodec?.let { PlayerInfoChip(it) }
-                            video.frameRate?.let { PlayerInfoChip("%.0f fps".format(it)) }
-                            video.bitrate?.let { PlayerInfoChip("${formatBytes(it.toLong())}/s") }
-                            video.audioCodec?.let { PlayerInfoChip(it) }
-                            video.audioBitrate?.let { PlayerInfoChip("${formatBytes(it.toLong())}/s audio") }
-                            video.mimeType?.let { PlayerInfoChip(it.substringAfter('/').uppercase()) }
+                PlayerGlassButton(Icons.Default.ArrowBack, "Back", onClick = onClose)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text(
+                        if (preferences.showPlayerFileName) overlayVideo?.name.orEmpty()
+                        else "Video ${currentIndex + 1} of ${queueState.value.size}",
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleMedium, color = Color.White
+                    )
+                    val specs = buildList {
+                        if (preferences.showPlayerSourceFolder) overlayVideo?.let { add(it.sourceName) }
+                        if (preferences.showPlayerMetadata && overlayVideo != null) {
+                            val video = overlayVideo
+                            video.width?.let { w -> video.height?.let { h -> add("${max(w, h)}p") } }
+                            video.frameRate?.let { add("%.0f FPS".format(it)) }
+                            if (video.size > 0) add(formatBytes(video.size))
                         }
-                    }
+                    }.joinToString(" • ")
+                    if (specs.isNotEmpty()) Text(specs, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.72f))
                 }
-                if (preferences.showPlayerProgress) {
-                    Slider(value = seekValue.coerceIn(0f, 1f), onValueChange = { seekValue = it; isSeeking = true },
-                        onValueChangeFinished = { if (duration > 0) player.seekTo((seekValue * duration).toLong()); isSeeking = false },
-                        colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary,
-                            activeTrackColor = MaterialTheme.colorScheme.primary, inactiveTrackColor = Color.White.copy(alpha = 0.32f)))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(formatTime(if (isSeeking) (seekValue * duration).toLong() else position), color = Color.White,
-                            style = MaterialTheme.typography.labelMedium)
-                        Text(formatTime(duration), color = Color.White, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
+                PlayerGlassButton(Icons.Default.Settings, "Player settings") { showPlayerSettings = true }
+                PlayerGlassButton(Icons.Default.MoreVert, "More options") { showMoreOptions = true }
             }
-            Column(
-                Modifier.align(Alignment.CenterEnd)
-                    .heightIn(max = (configuration.screenHeightDp - 24).coerceAtLeast(1).dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 0.dp, top = 8.dp, end = 8.dp, bottom = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                PlayerRailAction("More", onClick = { showPlayerSettings = true }) { Icon(Icons.Default.MoreVert, null) }
-                PlayerControlAction(PlayerCustomControl.QUEUE, "ALWAYS", preferences, "Queue", Icons.Default.QueueMusic) {
-                    showPlaybackQueue = true
-                }
-                PlayerControlAction(PlayerCustomControl.REPEAT, "ALWAYS", preferences,
-                    if (repeatCurrent) "Repeat" else "Play Next",
-                    if (repeatCurrent) Icons.Default.Repeat else Icons.Default.SkipNext, selected = repeatCurrent) {
-                    repeatCurrent = !repeatCurrent
-                    player.repeatMode = if (repeatCurrent) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                }
-                PlayerControlAction(PlayerCustomControl.ORIENTATION, "ALWAYS", preferences,
-                    if (portraitOrientation) "Portrait" else "Landscape", Icons.Default.ScreenRotation) {
-                    activity?.requestedOrientation = if (portraitOrientation)
-                        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                    else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                }
-                PlayerControlAction(PlayerCustomControl.TAGS, "ALWAYS", preferences, "Tags", Icons.Default.Label) {
-                    showPlayerTagPicker = true
-                }
-                PlayerRailAction(if (controlsExpanded) "Collapse" else "Expand", onClick = { controlsExpanded = !controlsExpanded }) {
-                    Icon(if (controlsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
-                }
-                PlayerControlAction(PlayerCustomControl.PREVIOUS, "ALWAYS", preferences, "Previous", Icons.Default.SkipPrevious) {
-                    if (currentIndex > 0) loadVideo(currentIndex - 1)
-                }
-                PlayerRailAction(if (isPlaying) "Pause" else "Play", onClick = {
+
+            // Centre transport: previous, large play/pause, next.
+            Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(28.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                PlayerGlassButton(Icons.Default.SkipPrevious, "Previous video", size = 56.dp, iconSize = 28.dp,
+                    enabled = currentIndex > 0) { if (currentIndex > 0) loadVideo(currentIndex - 1) }
+                PlayerGlassButton(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    if (isPlaying) "Pause" else "Play", size = 84.dp, iconSize = 42.dp) {
                     if (player.isPlaying) player.pause() else player.play()
-                }) { Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, null) }
-                PlayerControlAction(PlayerCustomControl.NEXT, "ALWAYS", preferences, "Next", Icons.Default.SkipNext) {
+                }
+                PlayerGlassButton(Icons.Default.SkipNext, "Next video", size = 56.dp, iconSize = 28.dp,
+                    enabled = currentIndex < queueState.value.lastIndex) {
                     if (currentIndex < queueState.value.lastIndex) loadVideo(currentIndex + 1)
                 }
-                PlayerControlAction(PlayerCustomControl.FIT, "ALWAYS", preferences,
-                    if (fillMode) "Fill" else "Fit", Icons.Default.GridView) { fillMode = !fillMode }
-                PlayerControlAction(PlayerCustomControl.LOCK, "ALWAYS", preferences, "Lock", Icons.Default.Lock) {
-                    controlsLocked = true
-                    controlsVisible = false
+            }
+
+            // Bottom: tags, timeline with fullscreen, and the wide quick-control capsule.
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
+                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (preferences.showPlayerTags) overlayVideo?.let { VideoTagLabels(it.copy(tagIds = playerTagIds), tags) }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (preferences.showPlayerProgress) Text(
+                        "${formatTime(if (isSeeking) (seekValue * duration).toLong() else position)} / ${formatTime(duration)}",
+                        color = Color.White, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                    else Spacer(Modifier.weight(1f))
+                    PlayerGlassButton(Icons.Default.Fullscreen, "Fullscreen", size = 36.dp, iconSize = 20.dp, onClick = toggleOrientation)
                 }
-                PlayerControlAction(PlayerCustomControl.SETTINGS, "ALWAYS", preferences, "Settings", Icons.Default.Settings) {
-                    showPlayerSettings = true
-                }
-                Box {
-                    PlayerControlAction(PlayerCustomControl.SPEED, "ALWAYS", preferences, "${"%.2f".format(playbackSpeed)}×", Icons.Default.Speed) {
-                        showSpeedMenu = true
-                    }
-                    DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }) {
-                        listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { speed ->
-                            DropdownMenuItem(text = { Text("${speed}×") }, onClick = {
-                                playbackSpeed = speed
-                                player.setPlaybackSpeed(speed)
-                                showSpeedMenu = false
-                            })
-                        }
-                    }
-                }
-                AnimatedVisibility(visible = controlsExpanded, enter = fadeIn(tween(130)), exit = fadeOut(tween(100))) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        PlayerControlAction(PlayerCustomControl.PREVIOUS, "EXPANDED", preferences, "Previous", Icons.Default.SkipPrevious) {
-                            if (currentIndex > 0) loadVideo(currentIndex - 1)
-                        }
-                        PlayerControlAction(PlayerCustomControl.NEXT, "EXPANDED", preferences, "Next", Icons.Default.SkipNext) {
-                            if (currentIndex < queueState.value.lastIndex) loadVideo(currentIndex + 1)
-                        }
-                        PlayerControlAction(PlayerCustomControl.QUEUE, "EXPANDED", preferences, "Queue", Icons.Default.QueueMusic) {
-                            showPlaybackQueue = true
-                        }
-                        PlayerControlAction(PlayerCustomControl.FIT, "EXPANDED", preferences,
-                            if (fillMode) "Fill" else "Fit", Icons.Default.GridView) { fillMode = !fillMode }
-                        PlayerControlAction(PlayerCustomControl.LOCK, "EXPANDED", preferences, "Lock", Icons.Default.Lock) {
-                            controlsLocked = true
-                            controlsVisible = false
-                        }
-                        PlayerControlAction(PlayerCustomControl.SETTINGS, "EXPANDED", preferences, "Settings", Icons.Default.Settings) {
-                            showPlayerSettings = true
-                        }
-                        Box {
-                            PlayerControlAction(PlayerCustomControl.SPEED, "EXPANDED", preferences,
-                                "${"%.2f".format(playbackSpeed)}×", Icons.Default.Speed) { showSpeedMenu = true }
-                            DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }) {
-                                listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { speed ->
-                                    DropdownMenuItem(text = { Text("${speed}×") }, onClick = {
-                                        playbackSpeed = speed
-                                        player.setPlaybackSpeed(speed)
-                                        showSpeedMenu = false
-                                    })
-                                }
+                if (preferences.showPlayerProgress) Slider(value = seekValue.coerceIn(0f, 1f),
+                    onValueChange = { seekValue = it; isSeeking = true },
+                    onValueChangeFinished = { if (duration > 0) player.seekTo((seekValue * duration).toLong()); isSeeking = false },
+                    colors = SliderDefaults.colors(thumbColor = Color(0xFFA5A9FF), activeTrackColor = Color(0xFFA5A9FF),
+                        inactiveTrackColor = Color.White.copy(alpha = 0.22f)))
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp))
+                    .background(Color.Black.copy(alpha = 0.46f))
+                    .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(28.dp))
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.weight(1f)) {
+                        PlayerCapsuleAction("${playbackSpeed}×", Icons.Default.Speed, Modifier.fillMaxWidth()) { showSpeedMenu = true }
+                        DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }) {
+                            listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { speed ->
+                                DropdownMenuItem(text = { Text("${speed}×") }, onClick = {
+                                    playbackSpeed = speed
+                                    player.setPlaybackSpeed(speed)
+                                    showSpeedMenu = false
+                                })
                             }
                         }
                     }
+                    PlayerCapsuleAction(if (repeatCurrent) "Repeat" else "Next", Icons.Default.Repeat,
+                        Modifier.weight(1f), active = repeatCurrent) {
+                        repeatCurrent = !repeatCurrent
+                        player.repeatMode = if (repeatCurrent) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                    }
+                    PlayerCapsuleAction(if (fillMode) "Fill" else "Fit", Icons.Default.Crop,
+                        Modifier.weight(1f), active = fillMode) { fillMode = !fillMode }
+                    PlayerCapsuleAction(if (muted) "Muted" else "Sound",
+                        if (muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                        Modifier.weight(1f), active = muted) {
+                        muted = !muted
+                        player.volume = if (muted) 0f else 1f
+                    }
+                    PlayerCapsuleAction("More", Icons.Default.MoreHoriz, Modifier.weight(1f)) { showMoreOptions = true }
                 }
             }
           }
+        }
+        // More Options: a bottom sheet, so the video stays visible behind it.
+        if (showMoreOptions) ModalBottomSheet(onDismissRequest = { showMoreOptions = false },
+            containerColor = Color(0xFF191A1F)) {
+            Column(Modifier.fillMaxWidth().heightIn(max = 620.dp).verticalScroll(rememberScrollState())
+                .navigationBarsPadding().padding(bottom = 16.dp)) {
+                PlayerSheetHeading("Playback")
+                PlayerSheetRow("Play queue", "Open the playback queue", Icons.Default.QueueMusic) {
+                    showMoreOptions = false; showPlaybackQueue = true
+                }
+                PlayerSheetRow("Loop", if (repeatCurrent) "Repeat this video" else "Play the next video",
+                    Icons.Default.Repeat, active = repeatCurrent) {
+                    repeatCurrent = !repeatCurrent
+                    player.repeatMode = if (repeatCurrent) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                }
+                PlayerSheetRow("Playback speed", "${playbackSpeed}×", Icons.Default.Speed) {
+                    val speeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+                    val current = speeds.indexOf(playbackSpeed).let { if (it < 0) 2 else it }
+                    val next = speeds[(current + 1) % speeds.size]
+                    playbackSpeed = next
+                    player.setPlaybackSpeed(next)
+                }
+                PlayerSheetHeading("Display")
+                PlayerSheetRow("Aspect ratio", if (fillMode) "Fill the screen" else "Fit inside the screen",
+                    Icons.Default.Crop, active = fillMode) { fillMode = !fillMode }
+                PlayerSheetRow("Rotate", if (portraitOrientation) "Portrait" else "Landscape",
+                    Icons.Default.ScreenRotation) { toggleOrientation() }
+                PlayerSheetRow("Tags", "Assign tags to this video", Icons.Default.Label) {
+                    showMoreOptions = false; showPlayerTagPicker = true
+                }
+                PlayerSheetHeading("Audio")
+                PlayerSheetRow(if (muted) "Unmute" else "Mute", if (muted) "Sound is off" else "Sound is on",
+                    if (muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp, active = muted) {
+                    muted = !muted
+                    player.volume = if (muted) 0f else 1f
+                }
+                PlayerSheetHeading("Tools")
+                PlayerSheetRow("Session timer", if (sessionTimerVisible) "Shown on screen" else "Hidden",
+                    Icons.Default.Timer, active = sessionTimerVisible) { sessionTimerVisible = !sessionTimerVisible }
+                PlayerSheetRow("Smart Protection", if (preferences.smartProtectionEnabled) "On" else "Off",
+                    Icons.Default.Shield, active = preferences.smartProtectionEnabled) {
+                    onSavePlayerPreferences(preferences.copy(smartProtectionEnabled = !preferences.smartProtectionEnabled))
+                }
+                PlayerSheetRow("Lock controls", "Hide controls until unlocked", Icons.Default.Lock) {
+                    showMoreOptions = false; controlsLocked = true; controlsVisible = false
+                }
+                PlayerSheetRow("Player settings", "Visibility, layout and Smart Protection", Icons.Default.Settings) {
+                    showMoreOptions = false; showPlayerSettings = true
+                }
+            }
         }
         if (controlsLocked) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
             PlayerRailAction("Unlock", onClick = { controlsLocked = false; controlsVisible = true }) {
@@ -8450,4 +8460,63 @@ private fun formatVideoStats(videos: List<VideoEntry>, countLabel: String = "vid
     val unknownCount = videos.count { it.durationMs == null }
     val unknownSuffix = if (unknownCount == 0) "" else " · $unknownCount duration${if (unknownCount == 1) "" else "s"} unavailable"
     return "${videos.size} $countLabel · ${formatCombinedDuration(duration)}$unknownSuffix"
+}
+
+
+@Composable
+private fun PlayerGlassButton(
+    icon: ImageVector,
+    description: String,
+    size: Dp = 40.dp,
+    iconSize: Dp = 22.dp,
+    enabled: Boolean = true,
+    active: Boolean = false,
+    onClick: () -> Unit
+) {
+    Box(Modifier.size(size).clip(CircleShape)
+        .background(Color.Black.copy(alpha = if (enabled) 0.36f else 0.18f))
+        .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+        .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center) {
+        Icon(icon, description, Modifier.size(iconSize),
+            tint = if (active) Color(0xFFA5A9FF) else Color.White.copy(alpha = if (enabled) 1f else 0.4f))
+    }
+}
+
+@Composable
+private fun PlayerCapsuleAction(
+    label: String,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+    onClick: () -> Unit
+) {
+    Column(modifier.height(58.dp).clip(RoundedCornerShape(16.dp))
+        .background(if (active) Color(0xFFA5A9FF).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f))
+        .clickable(onClick = onClick).padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center) {
+        Icon(icon, null, Modifier.size(22.dp),
+            tint = if (active) Color(0xFFA5A9FF) else Color.White)
+        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall,
+            color = if (active) Color(0xFFA5A9FF) else Color(0xFFB7BBC8))
+    }
+}
+
+@Composable
+private fun PlayerSheetHeading(text: String) {
+    Text(text, style = MaterialTheme.typography.labelMedium, color = Color(0xFF999BA7),
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 4.dp))
+}
+
+@Composable
+private fun PlayerSheetRow(title: String, value: String, icon: ImageVector, active: Boolean = false, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, Modifier.size(22.dp), tint = if (active) Color(0xFFA5A9FF) else Color(0xFFB7BBC8))
+        Column(Modifier.weight(1f).padding(start = 16.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = Color(0xFFF2F2F5))
+            Text(value, style = MaterialTheme.typography.labelSmall, color = Color(0xFF999BA7))
+        }
+    }
 }
