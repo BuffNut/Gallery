@@ -3341,21 +3341,39 @@ private fun SmartProtectionOverlay(
         gpuState.setCustomImage(null)
         customCensorBitmap?.takeIf { !it.isRecycled }?.recycle()
     } }
-    // Settings are read live through rememberUpdatedState, so changing them doesn't restart the loop.
-    // The loop restarts only when the texture, player, enabled state or video changes.
+    // Settings, texture and video size are read live through rememberUpdatedState, so changing them doesn't restart the loop.
+    // The loop restarts only when the player, enabled state or video changes.
+    val latestTexture = rememberUpdatedState(texture)
+    var videoAspectState by remember(playbackPlayer) { mutableFloatStateOf(videoAspectOf(playbackPlayer.videoSize)) }
+    DisposableEffect(playbackPlayer) {
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                videoAspectState = videoAspectOf(videoSize)
+            }
+        }
+        playbackPlayer.addListener(listener)
+        videoAspectState = videoAspectOf(playbackPlayer.videoSize)
+        onDispose { playbackPlayer.removeListener(listener) }
+    }
+    val latestVideoAspect = rememberUpdatedState(videoAspectState)
+    val resetKey = remember { mutableStateOf<String?>(null) }
     val latestSettings = rememberUpdatedState(SmartOverlaySettings(confidence, categoryThresholds, enabledCategories,
         areaMode, samplingIntervalMs, resizeMode))
-    LaunchedEffect(texture, playbackPlayer, enabled, videoKey) {
+    LaunchedEffect(playbackPlayer, enabled, videoKey) {
         val settings by latestSettings
         val loopId = java.util.UUID.randomUUID().toString().take(6)
         AppDiagnostics.recordInformation(context, "Smart Protection", "Detection loop started",
             "A detection loop started", "loop=$loopId; texture=${System.identityHashCode(texture)}; player=${System.identityHashCode(playbackPlayer)}")
-        detections = emptyList()
-        gpuState.setDetections(emptyList(), settings.areaMode == "ACCURATE")
-        error = null
-        analyzed = false
-        inferenceTimeMs = 0L
-        if (!enabled) return@LaunchedEffect
+        // Clear the censor only when the video or the enabled state changes, not on every loop start.
+        if (!enabled || resetKey.value != videoKey) {
+            resetKey.value = videoKey
+            detections = emptyList()
+            gpuState.setDetections(emptyList(), settings.areaMode == "ACCURATE")
+            error = null
+            analyzed = false
+            inferenceTimeMs = 0L
+            if (!enabled) return@LaunchedEffect
+        }
         val tracks = mutableListOf<SmartTrack>()
         var lastAnalyzedPositionMs = Long.MIN_VALUE
         var lastObservedPositionMs = Long.MIN_VALUE
@@ -3425,7 +3443,7 @@ private fun SmartProtectionOverlay(
         }
         try {
             while (isActive) {
-                val surface = texture
+                val surface = latestTexture.value
                 if (surface != null && surface.isAvailable && surface.width > 0 && surface.height > 0) {
                     val positionMs = playbackPlayer.currentPosition.coerceAtLeast(0L)
                     val positionDelta = if (lastObservedPositionMs == Long.MIN_VALUE) 0L else positionMs - lastObservedPositionMs
@@ -3467,11 +3485,7 @@ private fun SmartProtectionOverlay(
                                 pool.release(target)
                             } else {
                                 lastAnalyzedPositionMs = positionMs
-                                val videoSize = playbackPlayer.videoSize
-                                var videoAspect = if (videoSize.height > 0) {
-                                    videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio / videoSize.height
-                                } else 0f
-                                if (videoSize.unappliedRotationDegrees % 180 != 0 && videoAspect > 0f) videoAspect = 1f / videoAspect
+                                val videoAspect = latestVideoAspect.value
                                 if (!frames.trySend(SmartCapturedFrame(target, positionMs, videoAspect, settings.resizeMode)).isSuccess) pool.release(target)
                             }
                         } catch (failure: Exception) {
@@ -3598,6 +3612,14 @@ private fun persistCustomCensorImage(context: android.content.Context, uri: Uri)
     } catch (error: Exception) {
         null
     } finally { temp.delete() }
+}
+
+/** Display aspect of the decoded video (width/height, pixel ratio and rotation applied); 0 when unknown. */
+private fun videoAspectOf(videoSize: androidx.media3.common.VideoSize): Float {
+    if (videoSize.width <= 0 || videoSize.height <= 0) return 0f
+    val pixelRatio = if (videoSize.pixelWidthHeightRatio > 0f) videoSize.pixelWidthHeightRatio else 1f
+    val aspect = videoSize.width.toFloat() * pixelRatio / videoSize.height
+    return if (videoSize.unappliedRotationDegrees % 180 != 0) 1f / aspect else aspect
 }
 
 private class SmartCapturedFrame(val bitmap: Bitmap, val positionMs: Long, val videoAspect: Float, val resizeMode: Int)
