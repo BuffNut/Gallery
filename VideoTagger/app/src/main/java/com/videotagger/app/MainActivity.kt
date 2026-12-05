@@ -2072,7 +2072,7 @@ private fun LibraryScreen(
       Column(Modifier.fillMaxSize()) {
         if (currentTab != LibraryTab.SHORTS && currentTab != LibraryTab.BROWSER) Row(
             Modifier.fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .background(if (currentTab == LibraryTab.FOLDERS && !folderContentsOpen) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant)
                 .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -2087,7 +2087,7 @@ private fun LibraryScreen(
             Column(Modifier.weight(1f).padding(start = 6.dp)) {
                 Text(
                     when (currentTab) {
-                        LibraryTab.FOLDERS -> if (folderContentsOpen) sources.firstOrNull { it.uri == selectedSource }?.name ?: "All videos" else "Gallery"
+                        LibraryTab.FOLDERS -> if (folderContentsOpen) sources.firstOrNull { it.uri == selectedSource }?.name ?: "All videos" else "Library"
                         LibraryTab.SHORTS -> "Shorts"
                         LibraryTab.TAGS -> "Tags"
                         LibraryTab.QUEUE -> "Queue"
@@ -2418,7 +2418,7 @@ private fun LibraryScreen(
                                 },
                                 onLongClick = { selectionMode = true; selectedVideoUris = selectedVideoUris + video.uri.toString() }
                             ), colors = CardDefaults.cardColors(containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surfaceVariant), elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)) {
+                                else Color.Transparent), elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)) {
                                 Column {
                                     Box {
                                         VideoThumbnail(video, Modifier.fillMaxWidth().height((tileSizeDp * 1.34f).dp)
