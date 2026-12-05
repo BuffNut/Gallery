@@ -2072,7 +2072,7 @@ private fun LibraryScreen(
       Column(Modifier.fillMaxSize()) {
         if (currentTab != LibraryTab.SHORTS && currentTab != LibraryTab.BROWSER) Row(
             Modifier.fillMaxWidth()
-                .background(if (currentTab == LibraryTab.FOLDERS && !folderContentsOpen) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant)
+                .background(if (currentTab == LibraryTab.FOLDERS) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant)
                 .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -2119,6 +2119,20 @@ private fun LibraryScreen(
             ) { Icon(Icons.Default.Refresh, contentDescription = "Rescan folders") }
             IconButton(onClick = { showAppSettings = true }) {
                 Icon(Icons.Default.Settings, contentDescription = "Settings")
+            }
+        }
+
+        if (currentTab == LibraryTab.FOLDERS && folderContentsOpen && !selectionMode) {
+            val contentsDuration = remember(displayedVideos) { displayedVideos.sumOf { it.durationMs ?: 0L } }
+            val contentsSize = remember(displayedVideos) { displayedVideos.sumOf { it.size } }
+            Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween) {
+                    LibraryOverviewStat("${displayedVideos.size}", if (displayedVideos.size == 1) "video" else "videos")
+                    LibraryOverviewStat(formatCombinedDuration(contentsDuration), "total duration")
+                    LibraryOverviewStat(formatBytes(contentsSize).ifEmpty { "-" }, "total size")
+                }
+                Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outline))
             }
         }
 
@@ -2484,7 +2498,7 @@ private fun LibraryScreen(
                     Box(Modifier.weight(1f)) {
                     LazyColumn(state = listScrollState, modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        verticalArrangement = Arrangement.spacedBy(0.dp)) {
                         items(displayedVideos, key = { it.uri.toString() }) { video ->
                             val selected = video.uri.toString() in selectedVideoUris
                             Card(Modifier.fillMaxWidth().combinedClickable(
@@ -2497,8 +2511,8 @@ private fun LibraryScreen(
                                 },
                                 onLongClick = { selectionMode = true; selectedVideoUris = selectedVideoUris + video.uri.toString() }
                             ), colors = CardDefaults.cardColors(containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surfaceVariant), elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)) {
-                                Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                else Color.Transparent), elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)) {
+                                Row(Modifier.padding(vertical = 8.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Box(Modifier.size(width = (tileSizeDp * 0.72f).dp, height = (tileSizeDp * 0.54f).dp)
                                         .clip(RoundedCornerShape(galleryPreferences.thumbnailRadiusDp.dp))) {
                                         VideoThumbnail(video, Modifier.fillMaxSize())
