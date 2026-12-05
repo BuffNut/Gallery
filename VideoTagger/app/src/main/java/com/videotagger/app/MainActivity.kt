@@ -3895,7 +3895,7 @@ private fun censorBoxIou(a: SmartProtectionDetector.Detection, b: SmartProtectio
 }
 
 @Composable
-@OptIn(UnstableApi::class)
+@OptIn(UnstableApi::class, ExperimentalMaterial3Api::class)
 private fun InAppVideoPlayer(
     videos: List<VideoEntry>,
     allVideos: List<VideoEntry>,
