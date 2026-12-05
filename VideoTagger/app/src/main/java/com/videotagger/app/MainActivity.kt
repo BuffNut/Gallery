@@ -6232,6 +6232,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         showAllYtDlpFormats = false
     }
     fun inspectCurrentPageForDownload() {
+        if (ytDlpTarget != null) return // dialog already open: ignore repeated presses
         val view = webView ?: return
         val pageUrl = view.url ?: address
         val page = runCatching { Uri.parse(pageUrl) }.getOrNull()
@@ -6606,6 +6607,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                         return@addWebMessageListener
                     }
                     if (data.optString("action") != "extract") return@addWebMessageListener
+                    if (ytDlpTarget != null) return@addWebMessageListener // dialog already open
                     val requested = runCatching { Uri.parse(data.optString("url")) }.getOrNull()
                     val url = requested?.takeIf { it.scheme == sourceOrigin.scheme && it.host?.lowercase() == originHost }?.toString()
                         ?: view.url ?: return@addWebMessageListener
@@ -6967,6 +6969,90 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
             }.toSet()
             kotlinx.coroutines.delay(1000)
         }
+    }
+    ytDlpTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { dismissYtDlpDialog() },
+            title = { Text(ytDlpExtraction?.title ?: target.title.ifBlank { "Download video" }, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                    Text(target.url, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(12.dp))
+                    when {
+                        ytDlpExtracting -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Text("  Checking formats with yt-dlp…", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        ytDlpError != null -> Column {
+                            Text(ytDlpError.orEmpty(), color = MaterialTheme.colorScheme.error)
+                            Text("This site may require a sign-in or a supported extractor.",
+                                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+                            TextButton(onClick = {
+                                ytDlpTarget = target.copy(id = java.util.UUID.randomUUID().toString())
+                            }) { Text("Try again") }
+                        }
+                        ytDlpExtraction?.formats.isNullOrEmpty() -> Text("No downloadable audio or video formats were returned.")
+                        else -> {
+                            Text("Choose a format", style = MaterialTheme.typography.titleSmall)
+                            Text("Available MP4 video sizes are listed first. Tap a size to download that exact format. Other containers and audio formats are below.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+                            val formats = ytDlpExtraction!!.formats
+                            val mp4Formats = formats.filter { it.extension.equals("mp4", true) && it.kind != "Audio only" }
+                            val mp4Options = mp4Formats.groupBy(::formatResolutionKey).values.map { sameSize ->
+                                sameSize.firstOrNull { it.kind == "Video + audio" } ?: sameSize.first()
+                            }.sortedWith(compareByDescending<YtDlpFormat> { formatResolutionHeight(it) ?: -1 }
+                                .thenByDescending { formatResolutionDimensions(it)?.first ?: -1 })
+                            val visibleMp4Ids = mp4Options.mapTo(mutableSetOf()) { it.formatId }
+                            val otherFormats = formats.filterNot { it.formatId in visibleMp4Ids }
+                            if (mp4Options.isEmpty()) Text("No MP4 video format is available for this video.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            mp4Options.forEach { format ->
+                                val sizeLabel = format.fileSize?.let { " · ${formatBytes(it)}" }.orEmpty()
+                                val qualityLabel = formatResolutionLabel(format)
+                                Surface(
+                                    onClick = { enqueueYtDlpDownload(format) },
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    shape = MaterialTheme.shapes.medium,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                                ) {
+                                    Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("${qualityLabel} · MP4", style = MaterialTheme.typography.titleSmall)
+                                            Text("${format.kind}$sizeLabel", style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Icon(Icons.Default.ArrowDownward, contentDescription = "Download ${qualityLabel} MP4",
+                                            tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                            }
+                            if (otherFormats.isNotEmpty()) TextButton(onClick = { showAllYtDlpFormats = !showAllYtDlpFormats }) {
+                                Text(if (showAllYtDlpFormats) "Hide other formats" else "Other formats (${otherFormats.size})")
+                            }
+                            if (showAllYtDlpFormats) otherFormats.forEach { format ->
+                                val sizeLabel = format.fileSize?.let { " · ${formatBytes(it)}" }.orEmpty()
+                                Surface(onClick = { enqueueYtDlpDownload(format) },
+                                    color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.medium,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                                    Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("${formatResolutionLabel(format)} · ${format.extension.uppercase()}", style = MaterialTheme.typography.titleSmall)
+                                            Text("${format.kind}$sizeLabel", style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Icon(Icons.Default.ArrowDownward, contentDescription = "Download format",
+                                            tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { dismissYtDlpDialog() }) { Text("Close") } }
+        )
     }
     if (showDownloads) {
         val query = downloadSearchQuery.trim()
@@ -7375,90 +7461,6 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 }
             }
         }
-    }
-    ytDlpTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { dismissYtDlpDialog() },
-            title = { Text(ytDlpExtraction?.title ?: target.title.ifBlank { "Download video" }, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-            text = {
-                Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
-                    Text(target.url, style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.height(12.dp))
-                    when {
-                        ytDlpExtracting -> Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                            Text("  Checking formats with yt-dlp…", style = MaterialTheme.typography.bodyMedium)
-                        }
-                        ytDlpError != null -> Column {
-                            Text(ytDlpError.orEmpty(), color = MaterialTheme.colorScheme.error)
-                            Text("This site may require a sign-in or a supported extractor.",
-                                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
-                            TextButton(onClick = {
-                                ytDlpTarget = target.copy(id = java.util.UUID.randomUUID().toString())
-                            }) { Text("Try again") }
-                        }
-                        ytDlpExtraction?.formats.isNullOrEmpty() -> Text("No downloadable audio or video formats were returned.")
-                        else -> {
-                            Text("Choose a format", style = MaterialTheme.typography.titleSmall)
-                            Text("Available MP4 video sizes are listed first. Tap a size to download that exact format. Other containers and audio formats are below.",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
-                            val formats = ytDlpExtraction!!.formats
-                            val mp4Formats = formats.filter { it.extension.equals("mp4", true) && it.kind != "Audio only" }
-                            val mp4Options = mp4Formats.groupBy(::formatResolutionKey).values.map { sameSize ->
-                                sameSize.firstOrNull { it.kind == "Video + audio" } ?: sameSize.first()
-                            }.sortedWith(compareByDescending<YtDlpFormat> { formatResolutionHeight(it) ?: -1 }
-                                .thenByDescending { formatResolutionDimensions(it)?.first ?: -1 })
-                            val visibleMp4Ids = mp4Options.mapTo(mutableSetOf()) { it.formatId }
-                            val otherFormats = formats.filterNot { it.formatId in visibleMp4Ids }
-                            if (mp4Options.isEmpty()) Text("No MP4 video format is available for this video.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                            mp4Options.forEach { format ->
-                                val sizeLabel = format.fileSize?.let { " · ${formatBytes(it)}" }.orEmpty()
-                                val qualityLabel = formatResolutionLabel(format)
-                                Surface(
-                                    onClick = { enqueueYtDlpDownload(format) },
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                    shape = MaterialTheme.shapes.medium,
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
-                                ) {
-                                    Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text("${qualityLabel} · MP4", style = MaterialTheme.typography.titleSmall)
-                                            Text("${format.kind}$sizeLabel", style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                        Icon(Icons.Default.ArrowDownward, contentDescription = "Download ${qualityLabel} MP4",
-                                            tint = MaterialTheme.colorScheme.primary)
-                                    }
-                                }
-                            }
-                            if (otherFormats.isNotEmpty()) TextButton(onClick = { showAllYtDlpFormats = !showAllYtDlpFormats }) {
-                                Text(if (showAllYtDlpFormats) "Hide other formats" else "Other formats (${otherFormats.size})")
-                            }
-                            if (showAllYtDlpFormats) otherFormats.forEach { format ->
-                                val sizeLabel = format.fileSize?.let { " · ${formatBytes(it)}" }.orEmpty()
-                                Surface(onClick = { enqueueYtDlpDownload(format) },
-                                    color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.medium,
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-                                    Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text("${formatResolutionLabel(format)} · ${format.extension.uppercase()}", style = MaterialTheme.typography.titleSmall)
-                                            Text("${format.kind}$sizeLabel", style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                        Icon(Icons.Default.ArrowDownward, contentDescription = "Download format",
-                                            tint = MaterialTheme.colorScheme.primary)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { dismissYtDlpDialog() }) { Text("Close") } }
-        )
     }
 }
 }
