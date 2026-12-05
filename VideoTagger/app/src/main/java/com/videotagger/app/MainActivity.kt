@@ -196,6 +196,7 @@ import com.videotagger.app.protection.SmartProtectionTuning
 import com.videotagger.app.protection.SmartProtectionGpuEffect
 import com.videotagger.app.protection.SmartProtectionGpuState
 import com.videotagger.app.protection.SmartProtectionModelManager
+import com.videotagger.app.protection.SmartProtectionSamplePreview
 import com.videotagger.app.diagnostics.AppDiagnostics
 import com.videotagger.app.diagnostics.DiagnosticEvent
 import kotlinx.coroutines.Dispatchers
@@ -3304,7 +3305,7 @@ private fun formatResolutionLabel(format: YtDlpFormat): String = formatResolutio
     ?: formatResolutionHeight(format)?.let { "${it}p" }
     ?: format.quality.ifBlank { format.formatNote }.ifBlank { "Resolution unavailable" }
 
-private fun PlayerPreferencesEntity.smartProtectionCategoryThresholds(): Map<String, Float> = buildMap {
+internal fun PlayerPreferencesEntity.smartProtectionCategoryThresholds(): Map<String, Float> = buildMap {
     smartProtectionAnusConfidence?.let { put("anus", it) }
     smartProtectionNudeBreastsConfidence?.let { put("nude_breasts", it) }
     smartProtectionNippleConfidence?.let { put("nipple", it) }
@@ -5544,7 +5545,7 @@ private fun GallerySettingsDialog(
                         }, valueRange = 1f..99f, steps = 97)
                     }
                     "protection" -> {
-                        SettingsPlayerLivePreview(sampleVideos, previewPlayerPreferences, showCensorPreview = true)
+                        SmartProtectionSamplePreview(previewPlayerPreferences)
                         SettingsSectionTitle("On-device detector", "Video frames stay on this device. Detection runs while regular video playback or Shorts is active.")
                         SettingsSwitchCard("Protect video frames", "Cover sensitive regions detected in the playing video.", Icons.Default.Shield,
                             playerPreferences.smartProtectionEnabled) {
