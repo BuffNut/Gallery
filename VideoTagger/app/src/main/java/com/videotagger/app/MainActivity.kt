@@ -7274,7 +7274,6 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                 },
                                 thumbnailUri = work.outputData.getString("output_uri")
                                     ?: work.outputData.getString(YtDlpDownloadWorker.KEY_THUMBNAIL)
-                                    ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_THUMBNAIL}", null)
                                     ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_THUMBNAIL}", null),
                                 format = preferences.getString("ytdlp_${work.id}_format_label", null).orEmpty(),
                                 eta = if (active && speed > 0.0 && total > downloaded) {
@@ -7313,8 +7312,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                         .putString(YtDlpDownloadWorker.KEY_REFERER, work.outputData.getString(YtDlpDownloadWorker.KEY_REFERER) ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_REFERER}", null))
                                         .putString(YtDlpDownloadWorker.KEY_COOKIE_FILE, work.outputData.getString(YtDlpDownloadWorker.KEY_COOKIE_FILE) ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_COOKIE_FILE}", null))
                                         .putString(YtDlpDownloadWorker.KEY_KIND, work.outputData.getString(YtDlpDownloadWorker.KEY_KIND) ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_KIND}", null))
-                                        .putString(YtDlpDownloadWorker.KEY_THUMBNAIL, preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_THUMBNAIL}", null)
-                                            ?: preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_THUMBNAIL}", null))
+                                        .putString(YtDlpDownloadWorker.KEY_THUMBNAIL, preferences.getString("ytdlp_${work.id}_${YtDlpDownloadWorker.KEY_THUMBNAIL}", null))
                                         .putString("format_label", preferences.getString("ytdlp_${work.id}_format_label", null))
                                         .build()
                                     val retry = androidx.work.OneTimeWorkRequestBuilder<YtDlpDownloadWorker>().setInputData(retryInput)
