@@ -96,8 +96,11 @@ object SegmentationBenchmark {
         for (spec in SmartProtectionModelManager.models.distinctBy { it.fileName }) {
             list += Source(spec.fileName) { SmartProtectionModelManager.ensureInstalled(app, spec) }
         }
-        for (asset in listOf("smart_protection/custom-yolo11-seg.onnx", "smart_protection/erax-anti-nsfw-yolo11n-v1.1.onnx")) {
-            list += Source(asset.substringAfterLast('/')) { copyAsset(app, asset) }
+        list += Source("erax-anti-nsfw-yolo11n-v1.1.onnx") { copyAsset(app, "smart_protection/erax-anti-nsfw-yolo11n-v1.1.onnx") }
+        // The custom YOLO11-seg model is not packaged. The detector uses the copy in app storage, so the benchmark does too.
+        val custom = File(app.filesDir, SmartProtectionDetector.SEGMENTATION_MODEL_FILE)
+        list += Source(SmartProtectionDetector.SEGMENTATION_ASSET_NAME) {
+            if (custom.isFile) custom else error("not installed on this device")
         }
         return list
     }
