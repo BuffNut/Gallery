@@ -4903,7 +4903,6 @@ private fun LibrarySettingsPreview(videos: List<VideoEntry>, preferences: Galler
     }
 }
 
-@Composable
 /**
  * Owns the settings preview player. Composition can leave and re-enter the preview, so the player lives here and is
  * released only after the preview has been gone for a few seconds, or when a different video is shown.
@@ -4953,6 +4952,7 @@ private object SettingsPreviewPlayers {
 }
 
 @OptIn(UnstableApi::class)
+@Composable
 private fun SettingsPlayerLivePreview(videos: List<VideoEntry>, preferences: PlayerPreferencesEntity, showCensorPreview: Boolean) {
     // Key on the URIs, not the list object: the parent passes a new list on each recomposition.
     val videoKeys = videos.map { it.uri.toString() }
