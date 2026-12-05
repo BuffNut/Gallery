@@ -54,8 +54,8 @@ object AppDiagnostics {
     private const val PREFS = "gallery_diagnostics"
     private const val LOGGING_ENABLED = "nonessential_logging_enabled"
     private const val CRASH_MARKER = "crash_report_pending"
-    private const val MAX_EVENTS = 300
-    private const val MAX_FILE_BYTES = 2_500_000L
+    private const val MAX_EVENTS = 1000
+    private const val MAX_FILE_BYTES = 8_000_000L
     private const val MAX_DETAIL_CHARS = 18_000
     private val lock = Any()
     private val installed = AtomicBoolean(false)
@@ -194,6 +194,21 @@ object AppDiagnostics {
     fun consumeCrashNotice(context: Context): Boolean {
         val marker = File(context.applicationContext.filesDir, CRASH_MARKER)
         return runCatching { marker.isFile.also { marker.delete() } }.getOrDefault(false)
+    }
+
+    /** Writes every retained event to one text file and returns a share intent for it. Text extras are too large for big logs. */
+    fun exportIntent(context: Context, events: List<DiagnosticEvent>): Intent {
+        val app = context.applicationContext
+        val dir = File(app.cacheDir, "diagnostics-export").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        val file = File(dir, "gallery-diagnostics-${System.currentTimeMillis()}.txt")
+        file.writeText(events.joinToString("\n\n---\n\n", transform = ::format), Charsets.UTF_8)
+        val uri = androidx.core.content.FileProvider.getUriForFile(app, "${app.packageName}.diagnostics", file)
+        return Intent(Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(Intent.EXTRA_SUBJECT, "Gallery diagnostic reports (${events.size} events)")
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .setClipData(android.content.ClipData.newRawUri("", uri))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 
     fun shareIntent(event: DiagnosticEvent? = null, events: List<DiagnosticEvent> = emptyList()): Intent =

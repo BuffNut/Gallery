@@ -3271,7 +3271,7 @@ private fun SmartProtectionOverlay(
     showStatus: Boolean
 ) {
     val context = LocalContext.current
-    val detector = remember(context) { SmartProtectionDetector(context) }
+    val detector = remember(context) { SmartProtectionDetector.shared(context) }
     SideEffect {
         gpuState.setRenderSettings(enabled, censorStyle, censorIntensity, censorColor, reverseMode, customImageOpacity,
             customImageScale, customImagePadding)
@@ -3336,7 +3336,6 @@ private fun SmartProtectionOverlay(
         } else decoded?.recycle()
     }
     DisposableEffect(detector) { onDispose {
-        detector.close()
         gpuState.setDetections(emptyList(), accurate = false)
         gpuState.setCustomImage(null)
         customCensorBitmap?.takeIf { !it.isRecycled }?.recycle()
@@ -3362,6 +3361,7 @@ private fun SmartProtectionOverlay(
     LaunchedEffect(playbackPlayer, enabled, videoKey) {
         val settings by latestSettings
         val loopId = java.util.UUID.randomUUID().toString().take(6)
+        val loopStartedAt = System.currentTimeMillis()
         AppDiagnostics.recordInformation(context, "Smart Protection", "Detection loop started",
             "A detection loop started", "loop=$loopId; texture=${System.identityHashCode(texture)}; player=${System.identityHashCode(playbackPlayer)}")
         // Clear the censor only when the video or the enabled state changes, not on every loop start.
@@ -3477,7 +3477,8 @@ private fun SmartProtectionOverlay(
                     val due = lastAnalyzedPositionMs == Long.MIN_VALUE || seekDiscontinuity ||
                         (intervalMs == 0L && positionMs != lastAnalyzedPositionMs) ||
                         positionMs - lastAnalyzedPositionMs >= intervalMs
-                    if (due) {
+                    // Wait for the decoder to report the video size, so no sample is taken with an unknown aspect.
+                    if (due && (latestVideoAspect.value > 0f || System.currentTimeMillis() - loopStartedAt > 3000L)) {
                         try {
                             val target = pool.obtain(frameWidth, frameHeight)
                             val filled = withContext(Dispatchers.IO) { surface.getBitmap(target) }
@@ -4866,7 +4867,9 @@ private fun LibrarySettingsPreview(videos: List<VideoEntry>, preferences: Galler
 @Composable
 @OptIn(UnstableApi::class)
 private fun SettingsPlayerLivePreview(videos: List<VideoEntry>, preferences: PlayerPreferencesEntity, showCensorPreview: Boolean) {
-    var selectedVideoKey by remember(videos) { mutableStateOf(videos.firstOrNull()?.uri?.toString().orEmpty()) }
+    // Key on the URIs, not the list object: the parent passes a new list on each recomposition.
+    val videoKeys = videos.map { it.uri.toString() }
+    var selectedVideoKey by remember(videoKeys) { mutableStateOf(videos.firstOrNull()?.uri?.toString().orEmpty()) }
     val video = videos.firstOrNull { it.uri.toString() == selectedVideoKey }
     if (video == null) {
         SettingsPreviewPanel(if (showCensorPreview) "Live censor preview" else "Live player preview",
@@ -4879,6 +4882,8 @@ private fun SettingsPlayerLivePreview(videos: List<VideoEntry>, preferences: Pla
     val context = LocalContext.current
     val gpuState = remember { SmartProtectionGpuState() }
     val exoPlayer = remember(video.uri) {
+        AppDiagnostics.recordInformation(context, "Smart Protection", "Preview player created",
+            "A preview player was created", "video=${video.uri.hashCode()}")
         ExoPlayer.Builder(context).build().apply {
             volume = 0f
             repeatMode = Player.REPEAT_MODE_ONE
@@ -5667,9 +5672,9 @@ private fun GallerySettingsDialog(
                                 Icon(Icons.Default.DeleteOutline, null); Text("Clear all")
                             }
                             TextButton(onClick = {
-                                runCatching { context.startActivity(Intent.createChooser(AppDiagnostics.shareIntent(events = diagnosticEvents), "Share diagnostic reports")) }
+                                runCatching { context.startActivity(Intent.createChooser(AppDiagnostics.exportIntent(context, diagnosticEvents), "Share diagnostic reports")) }
                                     .onFailure { Toast.makeText(context, "Could not open sharing options.", Toast.LENGTH_SHORT).show() }
-                            }, enabled = diagnosticEvents.isNotEmpty()) { Text("Export last 20") }
+                            }, enabled = diagnosticEvents.isNotEmpty()) { Text("Export all (${diagnosticEvents.size})") }
                         }
                         val visibleDiagnostics = diagnosticEvents.filter { event ->
                             (diagnosticSeverity == "ALL" || event.severity == diagnosticSeverity) &&

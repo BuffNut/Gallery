@@ -431,6 +431,13 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
     }
 
     companion object {
+        @Volatile private var sharedDetector: SmartProtectionDetector? = null
+
+        /** One detector for every overlay, so the segmentation models load once rather than on each overlay restart. */
+        fun shared(context: Context): SmartProtectionDetector = synchronized(this) {
+            sharedDetector?.takeIf { !it.closed } ?: SmartProtectionDetector(context.applicationContext).also { sharedDetector = it }
+        }
+
         const val MODEL_NAME = "EraX Anti-NSFW YOLO11n v1.1"
         const val MODEL_LICENSE = "Apache-2.0"
         const val SOURCE_URL = "https://huggingface.co/erax-ai/EraX-Anti-NSFW-V1.1"
