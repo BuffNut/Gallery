@@ -83,20 +83,37 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
             }
             val downloadedSource = File(result.getString("path"))
             if (!downloadedSource.isFile || downloadedSource.length() <= 0L) return failure("yt-dlp did not produce a readable media file.")
-            setProgress(Data.Builder().putString("status_text", "Finalizing MP4 seek index")
+            // Audio fetched separately by yt-dlp when the chosen format had no sound.
+            val audioSource = result.optString("audio_path").takeIf { it.isNotBlank() }?.let { File(it) }
+                ?.takeIf { it.isFile && it.length() > 0L }
+            setProgress(Data.Builder().putString("status_text", "Checking video structure")
                 .putInt("progress", 99).putString(KEY_TITLE, title).build())
-            val finalization = withContext(Dispatchers.IO) { Mp4SeekabilityFinalizer.finalizeIfNeeded(downloadedSource) }
-            if (finalization.reason != null) AppDiagnostics.recordWarning(applicationContext, "Downloads",
-                "Checking downloaded MP4", "The file could not be remuxed; the original download was preserved",
-                finalization.reason, contextDetails = "workId=$id; no media content or URL was recorded.")
-            val source = finalization.file
+            // Works from the bytes, not the file name, so a TS stream saved as ".mp4" is detected and repaired.
+            val repair = withContext(Dispatchers.IO) {
+                BrowserMediaRepair.prepareStaging(downloadedSource, audioSource, staging, "output")
+            }
+            val mediaWarning = repair.reason
+            if (mediaWarning != null) AppDiagnostics.recordWarning(applicationContext, "Downloads",
+                "Checking downloaded media", "The saved file may not seek or play correctly", mediaWarning,
+                contextDetails = "workId=$id; container=${repair.container}; no media content or URL was recorded.")
+            if (!repair.hasAudio && repair.hasVideo) AppDiagnostics.recordWarning(applicationContext, "Downloads",
+                "Checking downloaded media", "No audio track was detected in this download",
+                contextDetails = "workId=$id; no media content or URL was recorded.")
+            val source = repair.file
             val sourceSize = source.length()
             setProgress(Data.Builder().putString("status_text", "Saving to Gallery").putInt("progress", 100).build())
             val mediaDirName = if (inputData.getString(KEY_KIND) == "Audio only") Environment.DIRECTORY_MUSIC
                 else Environment.DIRECTORY_MOVIES
             val safeTitle = sanitizeFileName(result.optString("title", title)).ifBlank { "Video" }.take(90)
-            val extension = source.extension.takeIf { it.matches(Regex("[A-Za-z0-9]{1,8}")) } ?: "mp4"
+            // Name by what the bytes are: repaired output is MP4; an unrepaired MPEG-TS keeps its real .ts type.
+            val extension = when {
+                repair.repaired && mediaDirName == Environment.DIRECTORY_MUSIC -> "m4a"
+                repair.repaired -> "mp4"
+                repair.container == MediaContainer.MPEG_TS -> "ts"
+                else -> source.extension.takeIf { it.matches(Regex("[A-Za-z0-9]{1,8}")) } ?: "mp4"
+            }
             val mime = when (extension.lowercase()) {
+                "ts", "m2ts", "mts" -> "video/mp2t"
                 "m4a", "mp4", "m4v" -> if (mediaDirName == Environment.DIRECTORY_MUSIC) "audio/mp4" else "video/mp4"
                 "mp3" -> "audio/mpeg"
                 "aac" -> "audio/aac"
@@ -153,7 +170,7 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
                 .putString("output_url", url).putString("output_format", formatId)
                 .putString("output_kind", inputData.getString(KEY_KIND).orEmpty())
                 .putString(KEY_THUMBNAIL, inputData.getString(KEY_THUMBNAIL))
-                .putLong("output_size", sourceSize).build()
+                .putLong("output_size", sourceSize).putString("output_warning", mediaWarning.orEmpty()).build()
             if (cookieFile.isNotBlank()) File(cookieFile).delete()
             AppDiagnostics.recordInformation(applicationContext, "Downloads", "Saving downloaded media",
                 "Download completed and was added to the media library", "bytes=$sourceSize; kind=${inputData.getString(KEY_KIND).orEmpty()}")
