@@ -2159,30 +2159,47 @@ private fun LibraryScreen(
         }
 
         if (currentTab == LibraryTab.FOLDERS && !folderContentsOpen) {
-            Column(Modifier.weight(1f).fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)) {
-                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text("Folders", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    TextButton(onClick = { showManageSources = true }) { Text("Manage") }
-                    TextButton(onClick = onAddFolder) { Text("+ Add") }
+            val videosBySource = remember(visibleVideos) { visibleVideos.groupBy { it.sourceUri } }
+            val totalDurationMs = remember(visibleVideos) { visibleVideos.sumOf { it.durationMs ?: 0L } }
+            Column(Modifier.weight(1f).fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+                // Library overview: plain figures, no containers.
+                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween) {
+                    LibraryOverviewStat("${visibleVideos.size}", if (visibleVideos.size == 1) "video" else "videos")
+                    LibraryOverviewStat(formatCombinedDuration(totalDurationMs), "total duration")
+                    LibraryOverviewStat("${sources.size}", if (sources.size == 1) "folder" else "folders")
                 }
-                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    item {
+                Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outline))
+                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 10.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("Folders", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(onClick = { showManageSources = true }) { Text("Manage") }
+                    TextButton(onClick = onAddFolder) { Text("Add") }
+                }
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
+                    item(key = "all-videos") {
                         FolderBrowseRow(
-                            name = "All videos", detail = "${formatVideoStats(visibleVideos)} · All folders", thumbnail = visibleVideos.firstOrNull(),
+                            name = "All videos", count = visibleVideos.size, durationMs = totalDurationMs,
+                            detail = "All folders", previews = visibleVideos.take(3),
                             onClick = { selectedSource = null; folderContentsOpen = true }
                         )
                     }
                     items(sources, key = { it.uri.toString() }) { source ->
-                        val folderVideos = visibleVideos.filter { it.sourceUri == source.uri }
+                        val folderVideos = videosBySource[source.uri].orEmpty()
                         FolderBrowseRow(
-                            name = source.name,
-                            detail = "${formatVideoStats(folderVideos)} · Local folder",
-                            thumbnail = folderVideos.firstOrNull(),
+                            name = source.name, count = folderVideos.size,
+                            durationMs = folderVideos.sumOf { it.durationMs ?: 0L },
+                            detail = "Local folder", previews = folderVideos.take(3),
                             onClick = { selectedSource = source.uri; folderContentsOpen = true }
                         )
+                    }
+                    if (sources.isEmpty()) item(key = "empty-folders") {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp)) {
+                            Text("Add a folder to see your videos here.", style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            TextButton(onClick = onAddFolder, contentPadding = PaddingValues(horizontal = 0.dp)) { Text("Add folder") }
+                        }
                     }
                 }
             }
@@ -3182,37 +3199,56 @@ private fun VideoThumbnail(
 @Composable
 private fun FolderBrowseRow(
     name: String,
+    count: Int,
+    durationMs: Long,
     detail: String,
-    thumbnail: VideoEntry?,
+    previews: List<VideoEntry>,
     onClick: () -> Unit
 ) {
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp
-    ) {
-        Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (thumbnail != null) {
-                VideoThumbnail(thumbnail, Modifier.size(56.dp).clip(RoundedCornerShape(11.dp)))
-            } else {
-                Surface(Modifier.size(56.dp), shape = RoundedCornerShape(11.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    }
+    Column {
+        Surface(onClick = onClick, modifier = Modifier.fillMaxWidth(), color = Color.Transparent) {
+            Row(Modifier.padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                FolderPreviewStack(previews)
+                Column(Modifier.weight(1f).padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                    Text("${folderVideoCount(count)} · ${formatCombinedDuration(durationMs)} · $detail",
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                Icon(Icons.Default.ChevronRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                Text(detail, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Box(Modifier.padding(start = 20.dp).fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outline))
+    }
+}
+
+/** Up to three overlapping thumbnails; the first video is the front card. */
+@Composable
+private fun FolderPreviewStack(previews: List<VideoEntry>) {
+    Box(Modifier.size(width = 64.dp, height = 46.dp)) {
+        if (previews.isEmpty()) {
+            Box(Modifier.size(46.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Folder, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
             }
-            Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 4.dp))
+        } else {
+            val shown = previews.take(3)
+            shown.indices.reversed().forEach { index ->
+                VideoThumbnail(shown[index], Modifier.offset(x = (index * 9).dp).size(46.dp).clip(RoundedCornerShape(8.dp)))
+            }
         }
     }
 }
+
+@Composable
+private fun LibraryOverviewStat(value: String, label: String) {
+    Column {
+        Text(value, style = MaterialTheme.typography.titleMedium)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+private fun folderVideoCount(count: Int): String = if (count == 1) "1 video" else "$count videos"
 
 private fun formatBytes(bytes: Long): String = when {
     bytes <= 0 -> ""
