@@ -83,6 +83,8 @@ fun SmartProtectionSamplePreview(preferences: PlayerPreferencesEntity, modifier:
         try {
             detections = SmartProtectionDetector.shared(context).detect(bitmap, preferences.smartProtectionConfidence,
                 enabledCategories, thresholds).detections
+        } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
+            throw cancelled
         } catch (failure: Exception) {
             detectionError = failure.message ?: "Detection failed"
         }
@@ -113,6 +115,8 @@ fun SmartProtectionSamplePreview(preferences: PlayerPreferencesEntity, modifier:
             rendered = output
             renderError = null
             previous?.takeIf { !it.isRecycled }?.recycle()
+        } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
+            throw cancelled
         } catch (failure: Exception) {
             renderError = failure.message ?: "Preview could not be drawn"
         }
@@ -132,6 +136,12 @@ fun SmartProtectionSamplePreview(preferences: PlayerPreferencesEntity, modifier:
                 else -> CircularProgressIndicator(modifier = Modifier.padding(16.dp))
             }
         }
+    }
+
+    if (detections?.isEmpty() == true && preferences.smartProtectionEnabled) {
+        Text("No regions were found in the sample with the current detection settings.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 6.dp))
     }
 
     DisposableEffect(Unit) {

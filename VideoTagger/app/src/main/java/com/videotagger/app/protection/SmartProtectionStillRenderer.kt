@@ -67,7 +67,11 @@ class SmartProtectionStillRenderer(context: Context) {
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, source, 0)
+        // The censor shader reads frame textures bottom-up, the same layout the mask and custom image use.
+        val uploaded = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        Canvas(uploaded).drawBitmap(source, Matrix().apply { preScale(1f, -1f); postTranslate(0f, height.toFloat()) }, null)
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, uploaded, 0)
+        uploaded.recycle()
 
         val shader = program ?: SmartProtectionGpuEffect(gpuState).toGlShaderProgram(appContext, false)
             .also { program = it }
