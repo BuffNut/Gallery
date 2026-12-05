@@ -35,39 +35,60 @@ object SegmentationBenchmark {
         val nativeHeapDeltaMb: Double,
         val error: String?
     ) {
-        fun summary(): String = if (error != null) {
-            "$model | $provider | error: $error"
+        fun describe(): String = if (error != null) {
+            "Failed: $error"
         } else {
-            "$model | $provider | init ${initMs} ms | warm-up ${warmupMs} ms | median ${fmt(medianMs)} ms | p90 ${fmt(p90Ms)} ms | " +
-                "min ${fmt(minMs)} | max ${fmt(maxMs)} | native heap +${fmt(nativeHeapDeltaMb)} MB | runs $MEASURED_RUNS"
+            "init ${initMs} ms · warm-up ${warmupMs} ms · median ${fmt(medianMs)} ms · p90 ${fmt(p90Ms)} ms · " +
+                "min ${fmt(minMs)} · max ${fmt(maxMs)} · native heap +${fmt(nativeHeapDeltaMb)} MB · $MEASURED_RUNS runs"
         }
+
+        fun summary(): String = "$model | $provider | ${describe()}"
 
         private fun fmt(value: Double) = "%.1f".format(value)
     }
 
     private class Source(val name: String, val load: suspend () -> File)
 
-    suspend fun run(context: Context): List<Result> {
+    /** Runs every model on both providers. [onProgress] is called on the caller's dispatcher before each step. */
+    suspend fun run(context: Context, onProgress: (String) -> Unit = {}): List<Result> {
         val app = context.applicationContext
         val results = mutableListOf<Result>()
+        val models = sources(app)
+        val total = models.size * 2
+        var step = 0
         val copies = File(app.cacheDir, "benchmark-models").apply { mkdirs() }
         try {
-            for (source in sources(app)) {
+            for (source in models) {
                 val file = try {
                     source.load()
                 } catch (failure: Exception) {
-                    results += Result(source.name, "-", 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, failure.message ?: "model not available")
+                    step += 2
+                    val failed = Result(source.name, "-", 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, failure.message ?: "model not available")
+                    results += failed
+                    logResult(app, failed)
                     continue
                 }
-                results += withContext(Dispatchers.Default) { benchmark(app, source.name, file, forceCpu = true) }
-                results += withContext(Dispatchers.Default) { benchmark(app, source.name, file, forceCpu = false) }
+                for (forceCpu in listOf(true, false)) {
+                    step++
+                    val label = if (forceCpu) "CPU" else "current provider"
+                    onProgress("${source.name} · $label  ($step of $total)")
+                    val result = withContext(Dispatchers.Default) { benchmark(app, source.name, file, forceCpu) }
+                    results += result
+                    logResult(app, result)
+                }
             }
         } finally {
             copies.deleteRecursively()
         }
-        AppDiagnostics.recordInformation(app, FEATURE, "Benchmark complete", "Segmentation benchmark finished",
-            results.joinToString("\n") { it.summary() })
+        withContext(Dispatchers.IO) {
+            AppDiagnostics.recordInformation(app, FEATURE, "Benchmark complete", "Segmentation benchmark finished: ${results.size} measurements",
+                results.joinToString("\n") { it.summary() })
+        }
         return results
+    }
+
+    private suspend fun logResult(app: Context, result: Result) = withContext(Dispatchers.IO) {
+        AppDiagnostics.recordInformation(app, FEATURE, "Benchmark result", result.summary(), "")
     }
 
     private fun sources(app: Context): List<Source> {
