@@ -204,11 +204,13 @@ object AppDiagnostics {
         val file = File(dir, "gallery-diagnostics-${System.currentTimeMillis()}.txt")
         file.writeText(events.joinToString("\n\n---\n\n", transform = ::format), Charsets.UTF_8)
         val uri = androidx.core.content.FileProvider.getUriForFile(app, "${app.packageName}.diagnostics", file)
-        return Intent(Intent.ACTION_SEND).setType("text/plain")
+        val intent = Intent(Intent.ACTION_SEND).setType("text/plain")
             .putExtra(Intent.EXTRA_SUBJECT, "Gallery diagnostic reports (${events.size} events)")
             .putExtra(Intent.EXTRA_STREAM, uri)
-            .setClipData(android.content.ClipData.newRawUri("", uri))
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        // setClipData returns Unit, so it can't be chained; it lets the share target read the file.
+        intent.clipData = android.content.ClipData.newRawUri("", uri)
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        return intent
     }
 
     fun shareIntent(event: DiagnosticEvent? = null, events: List<DiagnosticEvent> = emptyList()): Intent =
