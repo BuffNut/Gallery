@@ -1,5 +1,6 @@
 package com.videotagger.app
 
+import android.content.Context
 import android.content.Intent
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -178,6 +179,7 @@ import com.videotagger.app.browser.YtDlpDownloadWorker
 import com.videotagger.app.browser.YtDlpEngine
 import com.videotagger.app.browser.YtDlpExtraction
 import com.videotagger.app.browser.YtDlpFormat
+import com.videotagger.app.protection.SegmentationBenchmark
 import com.videotagger.app.protection.SmartProtectionDetector
 import com.videotagger.app.protection.SmartProtectionTuning
 import com.videotagger.app.protection.SmartProtectionGpuEffect
@@ -3340,6 +3342,14 @@ private fun SmartProtectionOverlay(
         gpuState.setCustomImage(null)
         customCensorBitmap?.takeIf { !it.isRecycled }?.recycle()
     } }
+    DisposableEffect(playbackPlayer) {
+        AppDiagnostics.recordInformation(context, "Smart Protection", "Overlay entered",
+            "The censor overlay entered composition", "player=${System.identityHashCode(playbackPlayer)}")
+        onDispose {
+            AppDiagnostics.recordInformation(context, "Smart Protection", "Overlay left",
+                "The censor overlay left composition", "player=${System.identityHashCode(playbackPlayer)}")
+        }
+    }
     // Settings, texture and video size are read live through rememberUpdatedState, so changing them doesn't restart the loop.
     // The loop restarts only when the player, enabled state or video changes.
     val latestTexture = rememberUpdatedState(texture)
@@ -3348,10 +3358,15 @@ private fun SmartProtectionOverlay(
         val listener = object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                 videoAspectState = videoAspectOf(videoSize)
+                logVideoSize(context, playbackPlayer, "onVideoSizeChanged", videoSize)
+            }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                logVideoSize(context, playbackPlayer, "onPlaybackStateChanged=$playbackState", playbackPlayer.videoSize)
             }
         }
         playbackPlayer.addListener(listener)
         videoAspectState = videoAspectOf(playbackPlayer.videoSize)
+        logVideoSize(context, playbackPlayer, "listenerAttached", playbackPlayer.videoSize)
         onDispose { playbackPlayer.removeListener(listener) }
     }
     val latestVideoAspect = rememberUpdatedState(videoAspectState)
@@ -3387,6 +3402,7 @@ private fun SmartProtectionOverlay(
         var samples = 0
         var misses = 0
         var errorCount = 0
+        var sizeWaitLogged = false
         val worker = launch(Dispatchers.Default) {
             for (captured in frames) {
                 try {
@@ -3477,8 +3493,15 @@ private fun SmartProtectionOverlay(
                     val due = lastAnalyzedPositionMs == Long.MIN_VALUE || seekDiscontinuity ||
                         (intervalMs == 0L && positionMs != lastAnalyzedPositionMs) ||
                         positionMs - lastAnalyzedPositionMs >= intervalMs
-                    // Wait for the decoder to report the video size, so no sample is taken with an unknown aspect.
-                    if (due && (latestVideoAspect.value > 0f || System.currentTimeMillis() - loopStartedAt > 3000L)) {
+                    // No sample is taken until the aspect is known: from the size callback, or from the decoded format.
+                    val sampleAspect: Float? = latestVideoAspect.value.takeIf { it > 0f } ?: formatAspectOf(playbackPlayer)
+                    if (sampleAspect == null && !sizeWaitLogged && System.currentTimeMillis() - loopStartedAt > 5000L) {
+                        sizeWaitLogged = true
+                        AppDiagnostics.recordWarning(context, "Smart Protection", "Waiting for video size",
+                            "Sampling is paused until the decoder reports a video size",
+                            "player=${System.identityHashCode(playbackPlayer)}; state=${playbackPlayer.playbackState}; size=${playbackPlayer.videoSize.width}x${playbackPlayer.videoSize.height}")
+                    }
+                    if (due && sampleAspect != null) {
                         try {
                             val target = pool.obtain(frameWidth, frameHeight)
                             val filled = withContext(Dispatchers.IO) { surface.getBitmap(target) }
@@ -3486,7 +3509,7 @@ private fun SmartProtectionOverlay(
                                 pool.release(target)
                             } else {
                                 lastAnalyzedPositionMs = positionMs
-                                val videoAspect = latestVideoAspect.value
+                                val videoAspect: Float = sampleAspect
                                 if (!frames.trySend(SmartCapturedFrame(target, positionMs, videoAspect, settings.resizeMode)).isSuccess) pool.release(target)
                             }
                         } catch (failure: Exception) {
@@ -3613,6 +3636,22 @@ private fun persistCustomCensorImage(context: android.content.Context, uri: Uri)
     } catch (error: Exception) {
         null
     } finally { temp.delete() }
+}
+
+private fun logVideoSize(context: Context, player: Player, event: String, videoSize: androidx.media3.common.VideoSize) {
+    AppDiagnostics.recordInformation(context, "Smart Protection", "Video size", "Video size event",
+        "event=$event; width=${videoSize.width}; height=${videoSize.height}; pixel_ratio=${videoSize.pixelWidthHeightRatio}; " +
+            "rotation=${videoSize.unappliedRotationDegrees}; state=${player.playbackState}; player=${System.identityHashCode(player)}; " +
+            "time=${System.currentTimeMillis()}")
+}
+
+/** Aspect from the decoded track's format, used only when the size callback has not reported one. */
+private fun formatAspectOf(player: Player): Float? {
+    val format = (player as? ExoPlayer)?.videoFormat ?: return null
+    if (format.width <= 0 || format.height <= 0) return null
+    val pixelRatio = if (format.pixelWidthHeightRatio > 0f) format.pixelWidthHeightRatio else 1f
+    val aspect = format.width.toFloat() * pixelRatio / format.height
+    return if (format.rotationDegrees % 180 != 0) 1f / aspect else aspect
 }
 
 /** Display aspect of the decoded video (width/height, pixel ratio and rotation applied); 0 when unknown. */
@@ -4865,6 +4904,54 @@ private fun LibrarySettingsPreview(videos: List<VideoEntry>, preferences: Galler
 }
 
 @Composable
+/**
+ * Owns the settings preview player. Composition can leave and re-enter the preview, so the player lives here and is
+ * released only after the preview has been gone for a few seconds, or when a different video is shown.
+ */
+@OptIn(UnstableApi::class)
+private object SettingsPreviewPlayers {
+    private const val RELEASE_DELAY_MS = 4000L
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var player: ExoPlayer? = null
+    private var playerUri: String? = null
+    val gpuState = SmartProtectionGpuState()
+    private val releaseLater = Runnable { releaseNow() }
+
+    fun playerFor(context: Context, uri: String): ExoPlayer {
+        handler.removeCallbacks(releaseLater)
+        val current = player
+        if (current != null && playerUri == uri) return current
+        releaseNow()
+        val created = ExoPlayer.Builder(context.applicationContext).build().apply {
+            volume = 0f
+            repeatMode = Player.REPEAT_MODE_ONE
+            setVideoEffects(listOf(SmartProtectionGpuEffect(gpuState)))
+            setMediaItem(MediaItem.fromUri(uri))
+            prepare()
+            playWhenReady = true
+        }
+        player = created
+        playerUri = uri
+        AppDiagnostics.recordInformation(context, "Smart Protection", "Preview player created",
+            "A preview player was created", "video=${uri.hashCode()}; player=${System.identityHashCode(created)}")
+        return created
+    }
+
+    /** Called when the preview leaves composition. Ignored if this video is no longer the one being played. */
+    fun scheduleRelease(uri: String) {
+        if (playerUri != uri) return
+        handler.removeCallbacks(releaseLater)
+        handler.postDelayed(releaseLater, RELEASE_DELAY_MS)
+    }
+
+    private fun releaseNow() {
+        handler.removeCallbacks(releaseLater)
+        player?.release()
+        player = null
+        playerUri = null
+    }
+}
+
 @OptIn(UnstableApi::class)
 private fun SettingsPlayerLivePreview(videos: List<VideoEntry>, preferences: PlayerPreferencesEntity, showCensorPreview: Boolean) {
     // Key on the URIs, not the list object: the parent passes a new list on each recomposition.
@@ -4880,16 +4967,8 @@ private fun SettingsPlayerLivePreview(videos: List<VideoEntry>, preferences: Pla
         return
     }
     val context = LocalContext.current
-    val gpuState = remember { SmartProtectionGpuState() }
-    val exoPlayer = remember(video.uri) {
-        AppDiagnostics.recordInformation(context, "Smart Protection", "Preview player created",
-            "A preview player was created", "video=${video.uri.hashCode()}")
-        ExoPlayer.Builder(context).build().apply {
-            volume = 0f
-            repeatMode = Player.REPEAT_MODE_ONE
-            setVideoEffects(listOf(SmartProtectionGpuEffect(gpuState)))
-        }
-    }
+    val gpuState = SettingsPreviewPlayers.gpuState
+    val exoPlayer = remember(video.uri) { SettingsPreviewPlayers.playerFor(context, video.uri.toString()) }
     var texture by remember(exoPlayer) { mutableStateOf<TextureView?>(null) }
     var playing by remember(exoPlayer) { mutableStateOf(true) }
     var previewPosition by remember(exoPlayer) { mutableLongStateOf(0L) }
@@ -4902,12 +4981,15 @@ private fun SettingsPlayerLivePreview(videos: List<VideoEntry>, preferences: Pla
             delay(180)
         }
     }
-    LaunchedEffect(exoPlayer, video.uri) {
-        exoPlayer.setMediaItem(MediaItem.fromUri(video.uri))
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
+    DisposableEffect(video.uri) {
+        AppDiagnostics.recordInformation(context, "Smart Protection", "Preview entered",
+            "The censor preview entered composition", "video=${video.uri.hashCode()}; player=${System.identityHashCode(exoPlayer)}")
+        onDispose {
+            AppDiagnostics.recordInformation(context, "Smart Protection", "Preview left",
+                "The censor preview left composition", "video=${video.uri.hashCode()}")
+            SettingsPreviewPlayers.scheduleRelease(video.uri.toString())
+        }
     }
-    DisposableEffect(exoPlayer) { onDispose { exoPlayer.release() } }
     val enabledCategories = buildSet {
         if (preferences.protectNudeBreasts) add("nude_breasts")
         if (preferences.protectNipple) add("nipple")
@@ -5668,6 +5750,14 @@ private fun GallerySettingsDialog(
                             TextButton(onClick = {
                                 coroutineScope.launch { diagnosticEvents = withContext(Dispatchers.IO) { AppDiagnostics.load(context) } }
                             }) { Icon(Icons.Default.Refresh, null); Text("Refresh") }
+                            TextButton(onClick = {
+                                coroutineScope.launch {
+                                    Toast.makeText(context, "Benchmark started. Keep the app open.", Toast.LENGTH_SHORT).show()
+                                    val results = SegmentationBenchmark.run(context)
+                                    diagnosticEvents = withContext(Dispatchers.IO) { AppDiagnostics.load(context) }
+                                    Toast.makeText(context, "Benchmark finished: ${results.size} measurements logged.", Toast.LENGTH_SHORT).show()
+                                }
+                            }) { Text("Benchmark models") }
                             TextButton(onClick = { confirmClearDiagnostics = true }, enabled = diagnosticEvents.isNotEmpty()) {
                                 Icon(Icons.Default.DeleteOutline, null); Text("Clear all")
                             }
