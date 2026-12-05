@@ -4057,7 +4057,6 @@ private fun InAppVideoPlayer(
             confidence = preferences.smartProtectionConfidence,
             categoryThresholds = preferences.smartProtectionCategoryThresholds(),
             enabledCategories = buildSet {
-                if (preferences.protectAnus) add("anus")
                 if (preferences.protectNudeBreasts) add("nude_breasts")
                 if (preferences.protectNipple) add("nipple")
                 if (preferences.protectPenis) add("penis")
@@ -4412,7 +4411,6 @@ private fun InAppVideoPlayer(
                         onSavePlayerPreferences(preferences.copy(smartProtectionEnabled = it))
                     }
                     listOf(
-                        Triple("Anus", "anus", preferences.protectAnus),
                         Triple("Nude breasts", "nude_breasts", preferences.protectNudeBreasts),
                         Triple("Nipple", "nipple", preferences.protectNipple),
                         Triple("Penis", "penis", preferences.protectPenis),
@@ -4421,7 +4419,6 @@ private fun InAppVideoPlayer(
                     ).forEach { (name, label, checked) ->
                         PreferenceSwitch(name, checked) { enabled ->
                             onSavePlayerPreferences(when (label) {
-                                "anus" -> preferences.copy(protectAnus = enabled)
                                 "nude_breasts" -> preferences.copy(protectNudeBreasts = enabled)
                                 "nipple" -> preferences.copy(protectNipple = enabled)
                                 "penis" -> preferences.copy(protectPenis = enabled)
@@ -4885,7 +4882,6 @@ private fun SettingsPlayerLivePreview(videos: List<VideoEntry>, preferences: Pla
     }
     DisposableEffect(exoPlayer) { onDispose { exoPlayer.release() } }
     val enabledCategories = buildSet {
-        if (preferences.protectAnus) add("anus")
         if (preferences.protectNudeBreasts) add("nude_breasts")
         if (preferences.protectNipple) add("nipple")
         if (preferences.protectPenis) add("penis")
@@ -5337,7 +5333,6 @@ private fun GallerySettingsDialog(
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionEnabled = it))
                         }
                         listOf(
-                            Triple("Anus", "anus", playerPreferences.protectAnus),
                             Triple("Nude breasts", "nude_breasts", playerPreferences.protectNudeBreasts),
                             Triple("Nipple", "nipple", playerPreferences.protectNipple),
                             Triple("Penis", "penis", playerPreferences.protectPenis),
@@ -5346,7 +5341,6 @@ private fun GallerySettingsDialog(
                         ).forEach { (name, label, checked) ->
                             SettingsSwitchCard(name, "${if (checked) "On" else "Off"} · ${if (checked) "Censor" else "Leave visible"} detections for this category.", Icons.Default.Shield, checked) { enabled ->
                                 onSavePlayerPreferences(when (label) {
-                                    "anus" -> playerPreferences.copy(protectAnus = enabled)
                                     "nude_breasts" -> playerPreferences.copy(protectNudeBreasts = enabled)
                                     "nipple" -> playerPreferences.copy(protectNipple = enabled)
                                     "penis" -> playerPreferences.copy(protectPenis = enabled)
@@ -5504,7 +5498,6 @@ private fun GallerySettingsDialog(
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         SettingsSectionTitle("Category sensitivity", "Each category inherits the overall sensitivity until you adjust it here.")
                         listOf(
-                            Triple("Anus", "anus", playerPreferences.smartProtectionAnusConfidence),
                             Triple("Nude breasts", "nude_breasts", playerPreferences.smartProtectionNudeBreastsConfidence),
                             Triple("Nipple", "nipple", playerPreferences.smartProtectionNippleConfidence),
                             Triple("Penis", "penis", playerPreferences.smartProtectionPenisConfidence),
@@ -5516,7 +5509,6 @@ private fun GallerySettingsDialog(
                             Slider(value = effectiveThreshold, onValueChange = { value ->
                                 val threshold = value.coerceIn(0.15f, 0.85f)
                                 onSavePlayerPreferences(when (label) {
-                                    "anus" -> playerPreferences.copy(smartProtectionAnusConfidence = threshold)
                                     "nude_breasts" -> playerPreferences.copy(smartProtectionNudeBreastsConfidence = threshold)
                                     "nipple" -> playerPreferences.copy(smartProtectionNippleConfidence = threshold)
                                     "penis" -> playerPreferences.copy(smartProtectionPenisConfidence = threshold)
@@ -5525,7 +5517,6 @@ private fun GallerySettingsDialog(
                             }, valueRange = 0.15f..0.85f)
                             if (customThreshold != null) TextButton(onClick = {
                                 onSavePlayerPreferences(when (label) {
-                                    "anus" -> playerPreferences.copy(smartProtectionAnusConfidence = null)
                                     "nude_breasts" -> playerPreferences.copy(smartProtectionNudeBreastsConfidence = null)
                                     "nipple" -> playerPreferences.copy(smartProtectionNippleConfidence = null)
                                     "penis" -> playerPreferences.copy(smartProtectionPenisConfidence = null)
@@ -5536,7 +5527,7 @@ private fun GallerySettingsDialog(
                         SettingsSectionTitle("Model coverage")
                         Text("${SmartProtectionDetector.MODEL_NAME} · ${SmartProtectionDetector.MODEL_LICENSE}\n${SmartProtectionDetector.LABELS.filterNot { it.startsWith("__") }.joinToString(" · ")}",
                             style = MaterialTheme.typography.bodyMedium)
-                        Text("${SmartProtectionModelManager.installedModelCount(context)} of 3 anatomy segmentation models installed. Nipple/breast, vagina, and penis masks are included in the app and copied to private storage on first use (about 40.5 MB each), with SHA-256 verification. Anus uses the built-in box detector; Face uses on-device ML Kit face-outline detection.",
+                        Text("${SmartProtectionModelManager.installedModelCount(context)} of 3 anatomy segmentation models installed. Nipple/breast, vagina, and penis masks are included in the app and copied to private storage on first use (about 40.5 MB each), with SHA-256 verification. Face uses on-device ML Kit face-outline detection.",
                             Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (modelProgress.installing) Text("Installing ${modelProgress.modelName} segmentation model · ${modelProgress.percent}%",
@@ -5548,7 +5539,7 @@ private fun GallerySettingsDialog(
                             TextButton(onClick = { SmartProtectionModelManager.requestInstall(context,
                                 setOf("nipple", "vagina", "penis"), retry = true) }) { Text("Retry model installation") }
                         }
-                        Text("Nipple, vagina, and penis use pixel-level instance masks when their models are installed. Anus uses detection boxes. Face uses the ML Kit face contour when available and falls back to the face box.",
+                        Text("Nipple, vagina, and penis use pixel-level instance masks when their models are installed. Face uses the ML Kit face contour when available and falls back to the face box.",
                             Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         HorizontalDivider(Modifier.padding(top = 10.dp))
@@ -7752,7 +7743,6 @@ private fun ShortsFeed(
                 confidence = playerPreferences.smartProtectionConfidence,
                 categoryThresholds = playerPreferences.smartProtectionCategoryThresholds(),
                 enabledCategories = buildSet {
-                    if (playerPreferences.protectAnus) add("anus")
                 if (playerPreferences.protectNudeBreasts) add("nude_breasts")
                     if (playerPreferences.protectNipple) add("nipple")
                     if (playerPreferences.protectPenis) add("penis")
@@ -7984,7 +7974,6 @@ private fun ShortsFeed(
                     onSavePlayerPreferences(playerPreferences.copy(smartProtectionEnabled = it))
                 }
                 listOf(
-                    Triple("Anus", "anus", playerPreferences.protectAnus),
                     Triple("Nude breasts", "nude_breasts", playerPreferences.protectNudeBreasts),
                     Triple("Nipple", "nipple", playerPreferences.protectNipple),
                     Triple("Penis", "penis", playerPreferences.protectPenis),
@@ -7992,7 +7981,6 @@ private fun ShortsFeed(
                     Triple("Face", "face", playerPreferences.protectFace)
                 ).forEach { (label, category, checked) ->
                     PreferenceSwitch(label, checked) { enabled -> onSavePlayerPreferences(when (category) {
-                        "anus" -> playerPreferences.copy(protectAnus = enabled)
                         "nude_breasts" -> playerPreferences.copy(protectNudeBreasts = enabled)
                         "nipple" -> playerPreferences.copy(protectNipple = enabled)
                         "penis" -> playerPreferences.copy(protectPenis = enabled)

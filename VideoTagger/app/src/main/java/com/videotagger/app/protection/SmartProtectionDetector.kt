@@ -451,7 +451,7 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         private const val LETTERBOX_COLOR = 0xFF727272.toInt()
         /** Model output slot 1 is retained only to preserve the trained class indices; it is disabled in Gallery. */
         val LABELS = listOf("anus", "__disabled_class_1", "nipple", "penis", "vagina")
-        private val ACTIVE_BOX_CATEGORIES = listOf("anus", "nipple", "penis", "vagina")
+        private val ACTIVE_BOX_CATEGORIES = listOf("nipple", "penis", "vagina")
 
         fun segmentationModelAvailable(context: Context): Boolean {
             val file = File(context.applicationContext.filesDir, SEGMENTATION_MODEL_FILE)

@@ -40,15 +40,21 @@ internal data class SmartProtectionGpuFrame(
  * itself stays on the GPU; only a compact detection map and a user-selected image are uploaded.
  */
 /** One detection result tagged with the playback position of the frame it was found in. */
-/** One detection result: up to MAX_REGIONS boxes in texture space, tagged with the frame's playback position. */
-internal class SmartProtectionMaskEntry(val positionMs: Long, val count: Int, val boxes: FloatArray, val info: FloatArray)
+/**
+ * One detection result. Faces are drawn as boxes (and ellipses in accurate mode). Other categories keep their
+ * per-pixel masks in a grid. [id] changes with each result so the GPU side uploads the grid only when it changes.
+ */
+internal class SmartProtectionMaskEntry(val positionMs: Long, val id: Int, val count: Int, val boxes: FloatArray,
+    val info: FloatArray, val grid: ByteArray)
 
 class SmartProtectionGpuState {
     @Volatile private var frame = SmartProtectionGpuFrame()
     private var maskGeneration = 0
     private var imageGeneration = 0
     private val timeline = kotlin.collections.ArrayDeque<SmartProtectionMaskEntry>()
-    private val emptyMask = SmartProtectionMaskEntry(Long.MIN_VALUE, 0, FloatArray(0), FloatArray(0))
+    private var entryCounter = 0
+    private val emptyMask = SmartProtectionMaskEntry(Long.MIN_VALUE, -1, 0, FloatArray(0), FloatArray(0),
+        ByteArray(MASK_SIZE * MASK_SIZE * 4))
 
     @Synchronized fun setRenderSettings(enabled: Boolean, style: String, intensity: Int, color: Int,
         reverse: Boolean, opacity: Int, customScale: Int, customPadding: Int) {
@@ -67,11 +73,12 @@ class SmartProtectionGpuState {
             timeline.clear()
             return
         }
-        val count = minOf(detections.size, MAX_REGIONS)
+        val faces = detections.filter { it.label == "face" }.take(MAX_REGIONS)
+        val others = detections.filter { it.label != "face" }
+        val count = faces.size
         val boxes = FloatArray(count * 4)
         val info = FloatArray(count * 4)
-        for (i in 0 until count) {
-            val detection = detections[i]
+        faces.forEachIndexed { i, detection ->
             val left = detection.left.coerceIn(0f, 1f)
             val right = detection.right.coerceIn(left + 0.001f, 1f)
             val top = detection.top.coerceIn(0f, 1f)
@@ -82,11 +89,48 @@ class SmartProtectionGpuState {
             boxes[i * 4 + 2] = right
             boxes[i * 4 + 3] = 1f - top
             val aspect = (((right - left) * frameWidth) / ((bottom - top) * frameHeight)).coerceIn(0.1f, 10f)
-            info[i * 4] = if (accurate && detection.label == "face") 1f else 0f
+            info[i * 4] = if (accurate) 1f else 0f
             info[i * 4 + 1] = aspect
         }
-        timeline.addLast(SmartProtectionMaskEntry(positionMs, count, boxes, info))
+        entryCounter++
+        timeline.addLast(SmartProtectionMaskEntry(positionMs, entryCounter, count, boxes, info,
+            paintGrid(others, accurate, frameWidth, frameHeight)))
         while (timeline.size > MAX_TIMELINE) timeline.removeFirst()
+    }
+
+    /** Paints per-pixel masks for non-face categories into a MASK_SIZE grid (rows bottom-up). */
+    private fun paintGrid(detections: List<SmartProtectionDetector.Detection>, accurate: Boolean,
+        frameWidth: Int, frameHeight: Int): ByteArray {
+        val size = MASK_SIZE
+        val pixels = ByteArray(size * size * 4)
+        detections.take(MAX_REGIONS).forEach { detection ->
+            val left = (detection.left.coerceIn(0f, 1f) * size).toInt().coerceIn(0, size - 1)
+            val right = (detection.right.coerceIn(0f, 1f) * size).toInt().coerceIn(left + 1, size)
+            val top = (detection.top.coerceIn(0f, 1f) * size).toInt().coerceIn(0, size - 1)
+            val bottom = (detection.bottom.coerceIn(0f, 1f) * size).toInt().coerceIn(top + 1, size)
+            val aspect = (((detection.right - detection.left).coerceAtLeast(0.001f) * frameWidth) /
+                ((detection.bottom - detection.top).coerceAtLeast(0.001f) * frameHeight)).coerceIn(0.1f, 10f)
+            val mask = detection.mask?.takeIf { accurate && it.width > 0 && it.height > 0 && it.alpha.size == it.width * it.height }
+            for (y in top until bottom) for (x in left until right) {
+                val localX = ((x + 0.5f - left) / (right - left)).coerceIn(0f, 1f)
+                val localY = ((y + 0.5f - top) / (bottom - top)).coerceIn(0f, 1f)
+                val alpha = if (mask == null) 255 else {
+                    val mx = (localX * mask.width).toInt().coerceIn(0, mask.width - 1)
+                    val my = (localY * mask.height).toInt().coerceIn(0, mask.height - 1)
+                    mask.alpha[my * mask.width + mx].toInt() and 0xff
+                }
+                // GL texture row zero is the bottom row; detector coordinates start at the top.
+                val index = ((size - 1 - y) * size + x) * 4
+                val existingAlpha = pixels[index].toInt() and 0xff
+                if (alpha >= existingAlpha) {
+                    pixels[index] = alpha.toByte()
+                    pixels[index + 1] = (localX * 255f).toInt().toByte()
+                    pixels[index + 2] = (localY * 255f).toInt().toByte()
+                    pixels[index + 3] = ((aspect / 10f) * 255f).toInt().toByte()
+                }
+            }
+        }
+        return pixels
     }
 
     /**
@@ -169,6 +213,7 @@ private class SmartProtectionGpuProgram(
     private var textureWidth = 1
     private var textureHeight = 1
     private var uploadedImageGeneration = -1
+    private var uploadedEntryId = -2
     private var configured = false
 
     init {
@@ -198,12 +243,17 @@ private class SmartProtectionGpuProgram(
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
         val snapshot = state.snapshot()
         val entry = state.maskFor(presentationTimeUs)
+        if (entry.id != uploadedEntryId) {
+            uploadTexture(textureIds[0], SmartProtectionGpuState.MASK_SIZE, SmartProtectionGpuState.MASK_SIZE, entry.grid)
+            uploadedEntryId = entry.id
+        }
         if (snapshot.imageGeneration != uploadedImageGeneration) {
             uploadTexture(textureIds[1], snapshot.imageWidth, snapshot.imageHeight, snapshot.imageRgba)
             uploadedImageGeneration = snapshot.imageGeneration
         }
         program.use()
         program.setSamplerTexIdUniform("uVideo", inputTexId, 0)
+        program.setSamplerTexIdUniform("uDetectionMap", textureIds[0], 1)
         program.setSamplerTexIdUniform("uCustomImage", textureIds[1], 2)
         program.setIntUniform("uBoxCount", entry.count)
         for (i in 0 until entry.count) {

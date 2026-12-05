@@ -1,6 +1,7 @@
 precision mediump float;
 varying vec2 vTexSamplingCoord;
 uniform sampler2D uVideo;
+uniform sampler2D uDetectionMap;
 uniform sampler2D uCustomImage;
 uniform vec2 uTexelSize;
 uniform float uBlockPixels;
@@ -55,6 +56,15 @@ void main() {
     local = vec2((uv.x - b.x) / (b.z - b.x), (b.w - uv.y) / (b.w - b.y));
     boxAspect = uBoxInfo[i].y;
     break;
+  }
+  if (mask <= 0.0) {
+    // Non-face categories: per-pixel masks from the grid. Red = alpha, green/blue = local x/y, alpha = aspect / 10.
+    vec4 region = texture2D(uDetectionMap, uv);
+    if (region.r > 0.003) {
+      mask = region.r;
+      local = vec2(region.g, region.b);
+      boxAspect = max(region.a * 10.0, 0.1);
+    }
   }
   if (uReverse == 1) {
     mask = 1.0 - mask;
