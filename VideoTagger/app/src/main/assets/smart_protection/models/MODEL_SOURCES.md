@@ -6,9 +6,6 @@ These ONNX files are exports of the YOLO11s checkpoints from [NSFW-API/NSFW_Segm
 
 | Packaged model | Upstream checkpoint | Classes used by Gallery | Upstream mask mAP@0.5:0.95 |
 | --- | --- | --- | ---: |
-| `nsfw-seg-breast-s.onnx` | `nsfw-seg-breast-s.pt` | `nipple` (`nipple`/`areola`) and `nude_breasts` (`breast`) | 0.636 |
-| `nsfw-seg-vagina-s.onnx` | `nsfw-seg-vagina-s.pt` | `vagina` | 0.871 |
-| `nsfw-seg-penis-s.onnx` | `nsfw-seg-penis-s.pt` | `penis` | 0.975 |
 
 The model card reports its training and evaluation details but does not state a model-weight license. No redistribution permission is asserted here. The app package includes the exports for this user's requested personal, non-commercial build; the user is responsible for evaluating the applicable terms.
 
@@ -20,7 +17,7 @@ Face detection uses Google's bundled Android ML Kit dependency `com.google.mlkit
 
 ## Existing detector fallback
 
-The existing EraX Anti-NSFW YOLO11n model remains the box fallback for `anus` and for anatomy categories while their segmentation model is unavailable. Its source card identifies the model as Apache-2.0: [EraX-Anti-NSFW-V1.1](https://huggingface.co/erax-ai/EraX-Anti-NSFW-V1.1). Its legacy second output slot is retained only as `__disabled_class_1` in the model's class-index table because removing a tensor slot would shift the trained indices. Gallery does not map that output to a category, expose it in Settings or persist it.
+The EraX models and the anatomy segmentation models were removed from the app; PuryFi is the only bundled detector.
 
 ## Reviewed alternatives not yet integrated
 

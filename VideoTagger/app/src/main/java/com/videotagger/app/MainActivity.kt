@@ -182,7 +182,6 @@ import com.videotagger.app.browser.YtDlpDownloadWorker
 import com.videotagger.app.browser.YtDlpEngine
 import com.videotagger.app.browser.YtDlpExtraction
 import com.videotagger.app.browser.YtDlpFormat
-import com.videotagger.app.protection.SegmentationBenchmark
 import com.videotagger.app.protection.SmartProtectionDetector
 import com.videotagger.app.protection.SmartProtectionTuning
 import com.videotagger.app.protection.BodyDetectorKind
@@ -5144,31 +5143,6 @@ private fun SettingsSectionTitle(title: String, description: String? = null) {
 }
 
 @Composable
-private fun BenchmarkPanel(running: Boolean, progress: String, results: List<SegmentationBenchmark.Result>, finishedAt: String) {
-    Surface(modifier = Modifier.fillMaxWidth().padding(top = 6.dp), shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (running) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Column {
-                        Text("Benchmark running. Keep the app open.", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                        Text(progress, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            } else {
-                Text("Benchmark finished at $finishedAt, ${results.size} measurements",
-                    style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            }
-            results.forEach { result ->
-                Text("${result.model}, ${result.provider}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                Text(result.describe(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
-
-@Composable
 @OptIn(ExperimentalMaterial3Api::class)
 private fun GallerySettingsDialog(
     onDismiss: () -> Unit,
@@ -5198,10 +5172,6 @@ private fun GallerySettingsDialog(
     var diagnosticFeatureSearch by remember { mutableStateOf("") }
     var selectedDiagnostic by remember { mutableStateOf<DiagnosticEvent?>(null) }
     var confirmClearDiagnostics by remember { mutableStateOf(false) }
-    var benchmarkRunning by remember { mutableStateOf(false) }
-    var benchmarkProgress by remember { mutableStateOf("") }
-    var benchmarkResults by remember { mutableStateOf<List<SegmentationBenchmark.Result>>(emptyList()) }
-    var benchmarkFinishedAt by remember { mutableStateOf("") }
     var diagnosticLoggingEnabled by remember { mutableStateOf(AppDiagnostics.isEnabled(context)) }
     var showAdvancedAiSettings by remember { mutableStateOf(false) }
     var settingsSearchQuery by remember { mutableStateOf("") }
@@ -5747,29 +5717,9 @@ private fun GallerySettingsDialog(
                             }, enabled = diagnosticEvents.isNotEmpty()) { Text("Export all (${diagnosticEvents.size})") }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            TextButton(onClick = {
-                                benchmarkRunning = true
-                                benchmarkResults = emptyList()
-                                benchmarkFinishedAt = ""
-                                benchmarkProgress = "Starting..."
-                                coroutineScope.launch {
-                                    Toast.makeText(context, "Benchmark started. Keep the app open.", Toast.LENGTH_SHORT).show()
-                                    val results = SegmentationBenchmark.run(context) { benchmarkProgress = it }
-                                    benchmarkResults = results
-                                    benchmarkProgress = ""
-                                    benchmarkRunning = false
-                                    benchmarkFinishedAt = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
-                                        .format(java.util.Date())
-                                    diagnosticEvents = withContext(Dispatchers.IO) { AppDiagnostics.load(context) }
-                                    Toast.makeText(context, "Benchmark finished. Results are shown below.", Toast.LENGTH_LONG).show()
-                                }
-                            }, enabled = !benchmarkRunning) { Text(if (benchmarkRunning) "Benchmarking..." else "Benchmark models") }
                             TextButton(onClick = { confirmClearDiagnostics = true }, enabled = diagnosticEvents.isNotEmpty()) {
                                 Icon(Icons.Default.DeleteOutline, null); Text("Clear all")
                             }
-                        }
-                        if (benchmarkRunning || benchmarkResults.isNotEmpty()) {
-                            BenchmarkPanel(benchmarkRunning, benchmarkProgress, benchmarkResults, benchmarkFinishedAt)
                         }
                         val visibleDiagnostics = diagnosticEvents.filter { event ->
                             (diagnosticSeverity == "ALL" || event.severity == diagnosticSeverity) &&

@@ -45,16 +45,8 @@ object SmartProtectionModelManager {
     private val mutableProgress = MutableStateFlow(SmartProtectionModelProgress())
     val progress = mutableProgress.asStateFlow()
 
-    internal val models = listOf(
-        SmartProtectionModelSpec("nipple", "nsfw-seg-breast-s.onnx", listOf("breast", "areola", "nipple"), "nipple",
-            40_516_239L, "88fe160bc203e2cb6362e767e814e08f6702ef3cf35c6a237862a2ea39fda715"),
-        SmartProtectionModelSpec("nude_breasts", "nsfw-seg-breast-s.onnx", listOf("breast", "areola", "nipple"), "nude_breasts",
-            40_516_239L, "88fe160bc203e2cb6362e767e814e08f6702ef3cf35c6a237862a2ea39fda715"),
-        SmartProtectionModelSpec("vagina", "nsfw-seg-vagina-s.onnx", listOf("vagina"), "vagina",
-            40_513_115L, "75426f1c41e9dc41c5859af6697b895e98587603ea2e4957ebaca9e102bc4ba4"),
-        SmartProtectionModelSpec("penis", "nsfw-seg-penis-s.onnx", listOf("penis"), "penis",
-            40_513_114L, "7c01ccfa58ece44a5d015663b233cb2e908fa72809e2b8a0757546e74b40f7cc")
-    )
+    /** Segmentation models were removed with the EraX path; PuryFi needs none. */
+    internal val models = emptyList<SmartProtectionModelSpec>()
 
     internal fun modelsFor(enabledCategories: Set<String>): List<SmartProtectionModelSpec> =
         models.filter { it.category in enabledCategories }
