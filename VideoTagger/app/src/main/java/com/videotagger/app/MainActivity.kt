@@ -185,6 +185,8 @@ import com.videotagger.app.browser.YtDlpFormat
 import com.videotagger.app.protection.SegmentationBenchmark
 import com.videotagger.app.protection.SmartProtectionDetector
 import com.videotagger.app.protection.SmartProtectionTuning
+import com.videotagger.app.protection.BodyDetectorKind
+import com.videotagger.app.protection.FaceDetectorKind
 import com.videotagger.app.protection.SmartProtectionGpuEffect
 import com.videotagger.app.protection.SmartProtectionGpuState
 import com.videotagger.app.protection.SmartProtectionModelManager
@@ -1123,6 +1125,8 @@ class MainActivity : ComponentActivity() {
             .put("smartProtectionNippleConfidence", player.smartProtectionNippleConfidence ?: JSONObject.NULL)
             .put("smartProtectionPenisConfidence", player.smartProtectionPenisConfidence ?: JSONObject.NULL)
             .put("smartProtectionVaginaConfidence", player.smartProtectionVaginaConfidence ?: JSONObject.NULL)
+            .put("smartProtectionFaceDetector", player.smartProtectionFaceDetector)
+            .put("smartProtectionPuryFiThreshold", player.smartProtectionPuryFiThreshold.toDouble())
             .put("protectFace", player.protectFace)
             .put("playerControlVisibility", player.playerControlVisibility)
             .put("showPlayerFileName", player.showPlayerFileName)
@@ -1229,6 +1233,9 @@ class MainActivity : ComponentActivity() {
             smartProtectionNippleConfidence = json.nullableFloat("smartProtectionNippleConfidence", oldPlayer.smartProtectionNippleConfidence),
             smartProtectionPenisConfidence = json.nullableFloat("smartProtectionPenisConfidence", oldPlayer.smartProtectionPenisConfidence),
             smartProtectionVaginaConfidence = json.nullableFloat("smartProtectionVaginaConfidence", oldPlayer.smartProtectionVaginaConfidence),
+            smartProtectionFaceDetector = json.string("smartProtectionFaceDetector", oldPlayer.smartProtectionFaceDetector)
+                .takeIf { it == "ML_KIT" || it == "PURYFI" } ?: oldPlayer.smartProtectionFaceDetector,
+            smartProtectionPuryFiThreshold = json.float("smartProtectionPuryFiThreshold", oldPlayer.smartProtectionPuryFiThreshold).coerceIn(0.5f, 0.99f),
             protectFace = json.bool("protectFace", oldPlayer.protectFace),
             playerControlVisibility = json.string("playerControlVisibility", oldPlayer.playerControlVisibility).take(10000),
             showPlayerFileName = json.bool("showPlayerFileName", oldPlayer.showPlayerFileName),
@@ -3246,6 +3253,13 @@ private fun formatResolutionLabel(format: YtDlpFormat): String = formatResolutio
     ?: formatResolutionHeight(format)?.let { "${it}p" }
     ?: format.quality.ifBlank { format.formatNote }.ifBlank { "Resolution unavailable" }
 
+/** Applies the PuryFi body detector and the chosen face detector, and returns the threshold for this mode. */
+private fun PlayerPreferencesEntity.applySmartProtectionTuning(): Float {
+    SmartProtectionTuning.bodyDetector = BodyDetectorKind.PURYFI
+    SmartProtectionTuning.faceDetector = if (smartProtectionFaceDetector == "PURYFI") FaceDetectorKind.PURYFI else FaceDetectorKind.ML_KIT
+    return smartProtectionPuryFiThreshold
+}
+
 private fun PlayerPreferencesEntity.smartProtectionCategoryThresholds(): Map<String, Float> = buildMap {
     smartProtectionAnusConfidence?.let { put("anus", it) }
     smartProtectionNudeBreastsConfidence?.let { put("nude_breasts", it) }
@@ -4135,7 +4149,7 @@ private fun InAppVideoPlayer(
             samplingIntervalMs = preferences.smartProtectionSamplingIntervalMs,
             resizeMode = if (fillMode) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT,
             enabled = preferences.smartProtectionEnabled,
-            confidence = preferences.smartProtectionConfidence,
+            confidence = preferences.applySmartProtectionTuning(),
             categoryThresholds = preferences.smartProtectionCategoryThresholds(),
             enabledCategories = buildSet {
                 if (preferences.protectNudeBreasts) add("nude_breasts")
@@ -5044,7 +5058,7 @@ private fun SettingsPlayerLivePreview(videos: List<VideoEntry>, preferences: Pla
                 gpuState = gpuState, texture = texture, playbackPlayer = exoPlayer,
                 samplingIntervalMs = preferences.smartProtectionSamplingIntervalMs,
                 enabled = if (showCensorPreview) preferences.smartProtectionEnabled else false,
-                confidence = preferences.smartProtectionConfidence,
+                confidence = preferences.applySmartProtectionTuning(),
                 categoryThresholds = preferences.smartProtectionCategoryThresholds(),
                 enabledCategories = enabledCategories,
                 censorStyle = preferences.smartProtectionCensorStyle,
@@ -5514,6 +5528,21 @@ private fun GallerySettingsDialog(
                             Icons.Default.Shield, playerPreferences.smartProtectionReverseMode) {
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionReverseMode = it))
                         }
+                        SettingsSectionTitle("Face detector", "Body parts always use PuryFi. Choose which model finds faces.")
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("ML_KIT" to "ML Kit (contours)", "PURYFI" to "PuryFi (boxes)").forEach { (mode, title) ->
+                                FilterChip(selected = playerPreferences.smartProtectionFaceDetector == mode,
+                                    onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionFaceDetector = mode)) },
+                                    label = { Text(title) })
+                            }
+                        }
+                        Text("PuryFi detection threshold: ${"%.2f".format(playerPreferences.smartProtectionPuryFiThreshold)}", style = MaterialTheme.typography.titleSmall)
+                        Slider(value = playerPreferences.smartProtectionPuryFiThreshold, onValueChange = {
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionPuryFiThreshold = (it * 100).roundToInt() / 100f))
+                        }, valueRange = 0.5f..0.99f)
+                        Text("Higher values miss more detections but produce fewer false positives. Start at 0.90 and tune on your own footage.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 5.dp))
                         SettingsSectionTitle("Censor appearance", "Choose how detected regions are obscured in the regular player and Shorts.")
                         Text("Detection area", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 3.dp))
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -7919,7 +7948,7 @@ private fun ShortsFeed(
                 resizeMode = if (preferences.scaling == "STRETCH") AspectRatioFrameLayout.RESIZE_MODE_FILL else AspectRatioFrameLayout.RESIZE_MODE_FIT,
                 samplingIntervalMs = playerPreferences.smartProtectionSamplingIntervalMs,
                 enabled = playerPreferences.smartProtectionEnabled && isActive,
-                confidence = playerPreferences.smartProtectionConfidence,
+                confidence = playerPreferences.applySmartProtectionTuning(),
                 categoryThresholds = playerPreferences.smartProtectionCategoryThresholds(),
                 enabledCategories = buildSet {
                 if (playerPreferences.protectNudeBreasts) add("nude_breasts")
