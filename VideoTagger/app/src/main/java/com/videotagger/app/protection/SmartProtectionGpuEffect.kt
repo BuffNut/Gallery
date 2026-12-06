@@ -274,10 +274,27 @@ private class SmartProtectionGpuProgram(
         val pixel = ByteBuffer.allocateDirect(4)
         GLES20.glReadPixels(textureWidth / 2, textureHeight / 2, 1, 1, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixel)
         val centre = (0 until 4).joinToString(",") { (pixel.get(it).toInt() and 0xff).toString() }
+        // Input frame the effect received, read through a temporary framebuffer (then the previous binding is restored).
+        val previousFramebuffer = IntArray(1).also { GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, it, 0) }[0]
+        val inputFramebuffer = IntArray(1).also { GLES20.glGenFramebuffers(1, it, 0) }[0]
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, inputFramebuffer)
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, inputTexId, 0)
+        val inputStatus = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
+        val inputPixel = ByteBuffer.allocateDirect(4)
+        if (inputStatus == GLES20.GL_FRAMEBUFFER_COMPLETE) {
+            GLES20.glReadPixels(textureWidth / 2, textureHeight / 2, 1, 1, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, inputPixel)
+        }
+        val inputCentre = (0 until 4).joinToString(",") { (inputPixel.get(it).toInt() and 0xff).toString() }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, previousFramebuffer)
+        GLES20.glDeleteFramebuffers(1, intArrayOf(inputFramebuffer), 0)
+        val inputErrors = generateSequence { GLES20.glGetError() }.takeWhile { it != GLES20.GL_NO_ERROR }
+            .map { "0x%04x".format(it) }.toList()
         AppDiagnostics.recordInformation(appContext, "Smart Protection", "GPU censor frame",
             "GPU censor frame sample",
             "frame=$framesDrawn; input_tex=$inputTexId; size=${textureWidth}x${textureHeight}; enabled=$enabled; " +
                 "style=$style; boxes=$boxCount; centre_rgba=$centre; gl_errors=${errors.ifEmpty { listOf("none") }.joinToString(",")}; " +
+                "input_status=0x${inputStatus.toString(16)}; input_centre_rgba=$inputCentre; input_gl_errors=${inputErrors.ifEmpty { listOf("none") }.joinToString(",")}; " +
+                "previous_fbo=$previousFramebuffer; " +
                 "missing_uniforms=${missingUniforms.joinToString(",").ifEmpty { "none" }}")
     }
 
