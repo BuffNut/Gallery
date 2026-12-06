@@ -33,3 +33,9 @@ The existing EraX Anti-NSFW YOLO11n model remains the box fallback for `anus` an
 | [Foot Refinement ONNX](https://huggingface.co/RabbitDaisuke/Foot-Refinement-onnx) | Foot pose keypoints, not a segmentation mask | ONNX and mobile-oriented YOLO pose format, but no Gallery benchmark | AGPL-3.0 | Could locate foot landmarks, but the available output is not suitable as a censor mask without additional validated region reconstruction. |
 
 These are research notes, not claims that those models have been benchmarked on Gallery or the OnePlus 13. The covered-region labels are the most relevant available path toward the requested `non_nude` behavior; clothing-aware box detections should be presented as approximate localization, not precise segmentation.
+
+## PuryFi body and face detector (this branch)
+
+`assets/smart_protection/puryfi/puryfi-body-320.onnx` is a TensorFlow.js graph from the PuryFi browser extension (version 0.8.6.3, developer 0131), converted to ONNX with its in-graph NMS loop removed. Input 320x320 RGB, floats in [0, 1], NHWC. Outputs: boxes `[1, 6300, 4]` (normalised x1, y1, x2, y2) and class probabilities `[1, 6300, 20]`. Channel k is class k (see `PuryFiDecoder.CHANNELS`).
+
+The original project was made by a friend, who gave permission for this app. The archive has no licence file, and the permission is not written down. The file SHA-256 is `747a1de4e8f99973993de75f213aec5b532f58c595e86acd756ee348296495ab`. Confirm the licence status before distributing a build outside this project.

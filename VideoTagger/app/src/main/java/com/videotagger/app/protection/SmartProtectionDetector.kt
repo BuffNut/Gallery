@@ -35,6 +35,10 @@ object SmartProtectionTuning {
     @Volatile var faceAccurate: Boolean = false
     /** Smallest face as a fraction of frame width. Baseline is 0.06. */
     @Volatile var faceMinSizeFraction: Float = 0.06f
+    /** Body-part detector. PuryFi replaces EraX in this branch; EraX stays selectable for comparison. */
+    @Volatile var bodyDetector: BodyDetectorKind = BodyDetectorKind.PURYFI
+    /** Face detector. ML Kit keeps contour masks and is the default. */
+    @Volatile var faceDetector: FaceDetectorKind = FaceDetectorKind.ML_KIT
     /** Longest side of the analysed frame in pixels. Baseline is 960. */
     @Volatile var detectionMaxDimension: Int = 960
 }
@@ -64,6 +68,7 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
     private val segmentationRuntimes = mutableMapOf<String, YoloSegmentationRuntime>()
     private var legacySegmentationRuntime: YoloSegmentationRuntime? = null
     private var faceDetector: FaceDetector? = null
+    private var puryFiBodyDetector: PuryFiBodyDetector? = null
     private var segmentationChecked = false
     private var segmentationLoadError: String? = null
     private var loadError: String? = null
@@ -81,7 +86,8 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         var usedSegmentation = false
         var yoloMs = 0L
         var faceMs = 0L
-        val segmentationSpecs = SmartProtectionModelManager.modelsFor(enabledCategories).groupBy { it.fileName }
+        val usePuryFi = SmartProtectionTuning.bodyDetector == BodyDetectorKind.PURYFI
+        val segmentationSpecs = if (usePuryFi) emptyMap() else SmartProtectionModelManager.modelsFor(enabledCategories).groupBy { it.fileName }
         for ((fileName, specs) in segmentationSpecs) {
             val spec = specs.first()
             currentCoroutineContext().ensureActive()
@@ -133,7 +139,7 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         }
 
         val uncovered = enabledCategories - protectedByMask
-        if (uncovered.isNotEmpty()) {
+        if (!usePuryFi && uncovered.isNotEmpty()) {
             currentCoroutineContext().ensureActive()
             val legacy = try { synchronized(lock) { checkOpen(); loadSegmentationRuntimeIfAvailable() } } catch (failure: Exception) {
                 if (failure is kotlinx.coroutines.CancellationException) throw failure
@@ -162,7 +168,19 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         // Face is detected by ML Kit below; running YOLO for it only wastes inference time.
         val boxCategories = enabledCategories - protectedByMask - "face"
         val yoloStarted = System.nanoTime()
-        if (boxCategories.isNotEmpty()) {
+        if (usePuryFi) {
+            val includeFace = SmartProtectionTuning.faceDetector == FaceDetectorKind.PURYFI && "face" in enabledCategories
+            val puryFiStarted = System.nanoTime()
+            val puryFiResults = synchronized(lock) {
+                checkOpen()
+                val detector = puryFiBodyDetector ?: loadPuryFiBodyDetector().also { puryFiBodyDetector = it }
+                providers += detector.executionProvider
+                detector.detect(frame, threshold, includeFace)
+            }
+            detections += puryFiResults
+            yoloMs = (System.nanoTime() - puryFiStarted) / 1_000_000L
+        }
+        if (!usePuryFi && boxCategories.isNotEmpty()) {
             val input = preprocess(frame)
             val tensor = OnnxTensor.createTensor(OrtEnvironment.getEnvironment(), FloatBuffer.wrap(input), longArrayOf(1, 3, INPUT_SIZE.toLong(), INPUT_SIZE.toLong()))
             try {
@@ -197,7 +215,7 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         }
         yoloMs = (System.nanoTime() - yoloStarted) / 1_000_000L
         val faceStarted = System.nanoTime()
-        if ("face" in enabledCategories) {
+        if ("face" in enabledCategories && !(usePuryFi && SmartProtectionTuning.faceDetector == FaceDetectorKind.PURYFI)) {
             try {
                 val faces = synchronized(lock) {
                     checkOpen()
@@ -330,6 +348,15 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
             ?: throw IllegalStateException("The bundled YOLO11-seg model is missing or incomplete.")
     }
 
+    private fun loadPuryFiBodyDetector(): PuryFiBodyDetector {
+        val file = File(appContext.filesDir, PURYFI_MODEL_FILE)
+        if (!file.isFile || file.length() != PURYFI_MODEL_BYTES) {
+            file.parentFile?.mkdirs()
+            appContext.assets.open(PURYFI_ASSET_PATH).use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+        }
+        return PuryFiBodyDetector(appContext, file, forceCpuProvider)
+    }
+
     private fun createSession(): OrtSession {
         return try {
             val file = File(appContext.filesDir, MODEL_FILE)
@@ -417,6 +444,7 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
     override fun close() {
         closed = true
         synchronized(lock) {
+            puryFiBodyDetector?.close(); puryFiBodyDetector = null
             session?.close(); session = null
             segmentationRuntimes.values.forEach { it.close() }
             segmentationRuntimes.clear()
@@ -445,6 +473,9 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         const val SEGMENTATION_MODEL_FILE = "smart_protection/$SEGMENTATION_ASSET_NAME"
         const val INPUT_SIZE = 640
         const val LABEL_COUNT = 5
+        const val PURYFI_ASSET_PATH = "smart_protection/puryfi/puryfi-body-320.onnx"
+        const val PURYFI_MODEL_FILE = "smart_protection/puryfi-body-320.onnx"
+        const val PURYFI_MODEL_BYTES = 28_517_911L
         private const val CANDIDATES = 8400
         private const val INPUT_NAME = "images"
         private const val OUTPUT_NAME = "output0"
