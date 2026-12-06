@@ -3771,8 +3771,10 @@ private fun tightenCensorBounds(frame: Bitmap, detections: List<SmartProtectionD
         fun edgeStrength(isVertical: Boolean, edge: Int, sample: Int, positive: Boolean): Int {
             val x = if (isVertical) edge else sample
             val y = if (isVertical) sample else edge
-            val a = frame.getPixel(if (positive) x - 1 else x, if (positive) y - 1 else y)
-            val b = frame.getPixel(if (positive) x else x + 1, if (positive) y else y + 1)
+            // Clamp: the edge may sit on the last row or column, so x+1 / y+1 can fall outside the frame.
+            fun pixel(px: Int, py: Int): Int = frame.getPixel(px.coerceIn(0, frame.width - 1), py.coerceIn(0, frame.height - 1))
+            val a = pixel(if (positive) x - 1 else x, if (positive) y - 1 else y)
+            val b = pixel(if (positive) x else x + 1, if (positive) y else y + 1)
             return kotlin.math.abs(android.graphics.Color.red(a) - android.graphics.Color.red(b)) +
                 kotlin.math.abs(android.graphics.Color.green(a) - android.graphics.Color.green(b)) +
                 kotlin.math.abs(android.graphics.Color.blue(a) - android.graphics.Color.blue(b))
@@ -4516,7 +4518,14 @@ private fun InAppVideoPlayer(
                     PreferenceSwitch("Protect video frames", preferences.smartProtectionEnabled) {
                         onSavePlayerPreferences(preferences.copy(smartProtectionEnabled = it))
                     }
-                    PuryFiCategories.ALL.forEach { category ->
+                    Text("Exposed (naked)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
+                    PuryFiCategories.EXPOSED.forEach { category ->
+                        PreferenceSwitch(category.title, category.label in preferences.puryFiLabels()) { enabled ->
+                            onSavePlayerPreferences(preferences.withPuryFiLabel(category.label, enabled))
+                        }
+                    }
+                    Text("Covered", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
+                    PuryFiCategories.COVERED.forEach { category ->
                         PreferenceSwitch(category.title, category.label in preferences.puryFiLabels()) { enabled ->
                             onSavePlayerPreferences(preferences.withPuryFiLabel(category.label, enabled))
                         }
@@ -5459,7 +5468,16 @@ private fun GallerySettingsDialog(
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionEnabled = it))
                         }
                         SettingsSectionTitle("Body parts", "Pick exactly which PuryFi body-part categories are detected and censored.")
-                        PuryFiCategories.ALL.forEach { category ->
+                        Text("Exposed (naked)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
+                        PuryFiCategories.EXPOSED.forEach { category ->
+                            val checked = category.label in playerPreferences.puryFiLabels()
+                            SettingsSwitchCard(category.title, "${if (checked) "On · Censor" else "Off · Leave visible"} detections for this category.",
+                                Icons.Default.Shield, checked) { enabled ->
+                                onSavePlayerPreferences(playerPreferences.withPuryFiLabel(category.label, enabled))
+                            }
+                        }
+                        Text("Covered", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
+                        PuryFiCategories.COVERED.forEach { category ->
                             val checked = category.label in playerPreferences.puryFiLabels()
                             SettingsSwitchCard(category.title, "${if (checked) "On · Censor" else "Off · Leave visible"} detections for this category.",
                                 Icons.Default.Shield, checked) { enabled ->
@@ -8039,7 +8057,14 @@ private fun ShortsFeed(
                 PreferenceSwitch("Protect video frames", playerPreferences.smartProtectionEnabled) {
                     onSavePlayerPreferences(playerPreferences.copy(smartProtectionEnabled = it))
                 }
-                PuryFiCategories.ALL.forEach { category ->
+                Text("Exposed (naked)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
+                PuryFiCategories.EXPOSED.forEach { category ->
+                    PreferenceSwitch(category.title, category.label in playerPreferences.puryFiLabels()) { enabled ->
+                        onSavePlayerPreferences(playerPreferences.withPuryFiLabel(category.label, enabled))
+                    }
+                }
+                Text("Covered", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
+                PuryFiCategories.COVERED.forEach { category ->
                     PreferenceSwitch(category.title, category.label in playerPreferences.puryFiLabels()) { enabled ->
                         onSavePlayerPreferences(playerPreferences.withPuryFiLabel(category.label, enabled))
                     }

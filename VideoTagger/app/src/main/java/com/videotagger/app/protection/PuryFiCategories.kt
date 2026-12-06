@@ -29,6 +29,12 @@ object PuryFiCategories {
         Category("anus_covered", "Anus · covered")
     )
 
+    /** Exposed (naked) variants, shown as their own group in settings. */
+    val EXPOSED: List<Category> = ALL.filter { it.label.endsWith("_exposed") }
+
+    /** Covered variants, shown as their own group in settings. */
+    val COVERED: List<Category> = ALL.filter { it.label.endsWith("_covered") }
+
     /** Every body label, in settings order. This is the default selection. */
     val ALL_LABELS: Set<String> = ALL.map { it.label }.toSet()
 
