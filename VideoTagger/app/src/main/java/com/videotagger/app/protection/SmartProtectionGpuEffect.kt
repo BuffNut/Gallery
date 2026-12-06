@@ -289,12 +289,24 @@ private class SmartProtectionGpuProgram(
         GLES20.glDeleteFramebuffers(1, intArrayOf(inputFramebuffer), 0)
         val inputErrors = generateSequence { GLES20.glGetError() }.takeWhile { it != GLES20.GL_NO_ERROR }
             .map { "0x%04x".format(it) }.toList()
+        // Draw state: the vertex shader places every vertex at uTransformationMatrix * aFramePosition.
+        val glProgramId = currentGlProgramId()
+        val matrix = FloatArray(16)
+        GLES20.glGetUniformfv(glProgramId, GLES20.glGetUniformLocation(glProgramId, "uTransformationMatrix"), matrix, 0)
+        val positionLocation = GLES20.glGetAttribLocation(glProgramId, "aFramePosition")
+        val positionEnabled = IntArray(1).also { GLES20.glGetVertexAttribiv(positionLocation, GLES20.GL_VERTEX_ATTRIB_ARRAY_ENABLED, it, 0) }[0]
+        val viewport = IntArray(4).also { GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, it, 0) }
+        val colorMask = BooleanArray(4).also { GLES20.glGetBooleanv(GLES20.GL_COLOR_WRITEMASK, it, 0) }
+        val drawState = "program=$glProgramId; matrix_diag=${matrix[0]},${matrix[5]},${matrix[10]},${matrix[15]}; " +
+            "position_loc=$positionLocation; position_enabled=$positionEnabled; viewport=${viewport.joinToString("x")}; " +
+            "blend=${GLES20.glIsEnabled(GLES20.GL_BLEND)}; scissor=${GLES20.glIsEnabled(GLES20.GL_SCISSOR_TEST)}; " +
+            "colour_mask=${colorMask.joinToString(",")}"
         AppDiagnostics.recordInformation(appContext, "Smart Protection", "GPU censor frame",
             "GPU censor frame sample",
             "frame=$framesDrawn; input_tex=$inputTexId; size=${textureWidth}x${textureHeight}; enabled=$enabled; " +
                 "style=$style; boxes=$boxCount; centre_rgba=$centre; gl_errors=${errors.ifEmpty { listOf("none") }.joinToString(",")}; " +
                 "input_status=0x${inputStatus.toString(16)}; input_centre_rgba=$inputCentre; input_gl_errors=${inputErrors.ifEmpty { listOf("none") }.joinToString(",")}; " +
-                "previous_fbo=$previousFramebuffer; " +
+                "previous_fbo=$previousFramebuffer; $drawState; " +
                 "missing_uniforms=${missingUniforms.joinToString(",").ifEmpty { "none" }}")
     }
 
