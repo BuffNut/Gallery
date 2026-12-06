@@ -3,6 +3,7 @@ package com.videotagger.app.protection
 import android.content.Context
 import android.graphics.Bitmap
 import android.opengl.GLES20
+import com.videotagger.app.diagnostics.AppDiagnostics
 import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.common.util.GlProgram
 import androidx.media3.common.util.GlUtil
@@ -205,8 +206,11 @@ private class SmartProtectionGpuProgram(
     private val state: SmartProtectionGpuState,
     useHdr: Boolean
 ) : BaseGlShaderProgram(useHdr, 3) {
+    private val appContext = context.applicationContext
     private val program = GlProgram(context, "smart_protection/shaders/censor_vertex.glsl",
         "smart_protection/shaders/censor_fragment.glsl")
+    private var framesDrawn = 0L
+    private val missingUniforms = LinkedHashSet<String>()
     private val vertices = floatArrayOf(-1f, -1f, 0f, 1f, -1f, 1f, 0f, 1f,
         1f, -1f, 0f, 1f, 1f, 1f, 0f, 1f)
     private val textureIds = IntArray(2)
@@ -250,12 +254,31 @@ private class SmartProtectionGpuProgram(
     /** Skips a uniform the compiled shader does not have (optimised out or not an element). */
     private fun setVec4Direct(programId: Int, name: String, value: FloatArray) {
         val location = GLES20.glGetUniformLocation(programId, name)
-        if (location >= 0) GLES20.glUniform4fv(location, 1, value, 0)
+        if (location >= 0) GLES20.glUniform4fv(location, 1, value, 0) else missingUniforms += name.substringBefore('[')
     }
 
     private fun setMatrixDirect(programId: Int, name: String, value: FloatArray) {
         val location = GLES20.glGetUniformLocation(programId, name)
-        if (location >= 0) GLES20.glUniformMatrix4fv(location, 1, false, value, 0)
+        if (location >= 0) GLES20.glUniformMatrix4fv(location, 1, false, value, 0) else missingUniforms += name
+    }
+
+    /**
+     * Diagnostics for black output. Records the first frames and then every 300th: GL errors,
+     * the centre pixel of the framebuffer that was drawn into, and uniforms the shader lacks.
+     */
+    private fun reportFrame(inputTexId: Int, enabled: Boolean, style: String, boxCount: Int) {
+        framesDrawn++
+        if (framesDrawn > 5 && framesDrawn % 300 != 0L) return
+        val errors = generateSequence { GLES20.glGetError() }.takeWhile { it != GLES20.GL_NO_ERROR }
+            .map { "0x%04x".format(it) }.toList()
+        val pixel = ByteBuffer.allocateDirect(4)
+        GLES20.glReadPixels(textureWidth / 2, textureHeight / 2, 1, 1, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixel)
+        val centre = (0 until 4).joinToString(",") { (pixel.get(it).toInt() and 0xff).toString() }
+        AppDiagnostics.recordInformation(appContext, "Smart Protection", "GPU censor frame",
+            "GPU censor frame sample",
+            "frame=$framesDrawn; input_tex=$inputTexId; size=${textureWidth}x${textureHeight}; enabled=$enabled; " +
+                "style=$style; boxes=$boxCount; centre_rgba=$centre; gl_errors=${errors.ifEmpty { listOf("none") }.joinToString(",")}; " +
+                "missing_uniforms=${missingUniforms.joinToString(",").ifEmpty { "none" }}")
     }
 
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
@@ -305,6 +328,7 @@ private class SmartProtectionGpuProgram(
         program.setIntUniform("uReverse", if (snapshot.reverse) 1 else 0)
         program.bindAttributesAndUniforms()
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        reportFrame(inputTexId, snapshot.enabled, snapshot.style, entry.count)
         GlUtil.checkGlError()
     }
 
