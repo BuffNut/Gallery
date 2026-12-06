@@ -29,10 +29,18 @@ class PuryFiBodyDetector(context: Context, modelFile: File, forceCpu: Boolean) :
 
     /**
      * @param threshold score threshold applied to every PuryFi class; tuned in settings, not fixed here.
+     * @param bodyLabels PuryFi body labels the user enabled; only these channels are decoded.
      * @param includeFace also return face channels (12, 13) as a single "face" category.
      */
-    fun detect(frame: Bitmap, threshold: Float, includeFace: Boolean): List<SmartProtectionDetector.Detection> = synchronized(lock) {
+    fun detect(frame: Bitmap, threshold: Float, bodyLabels: Set<String>, includeFace: Boolean): List<SmartProtectionDetector.Detection> = synchronized(lock) {
         check(!closed) { "PuryFi detector is closed" }
+        val bodyChannels = PuryFiDecoder.BODY_CHANNELS.filter { PuryFiDecoder.CHANNELS[it] in bodyLabels }.toSet()
+        val channels = if (includeFace) bodyChannels + PuryFiDecoder.FACE_CHANNELS else bodyChannels
+        // Nothing selected: skip the inference entirely.
+        if (channels.isEmpty()) emptyList() else runInference(frame, threshold, channels)
+    }
+
+    private fun runInference(frame: Bitmap, threshold: Float, channels: Set<Int>): List<SmartProtectionDetector.Detection> {
         preprocess(frame)
         val tensor = OnnxTensor.createTensor(OrtEnvironment.getEnvironment(), FloatBuffer.wrap(input),
             longArrayOf(1, size.toLong(), size.toLong(), 3))
@@ -40,7 +48,6 @@ class PuryFiBodyDetector(context: Context, modelFile: File, forceCpu: Boolean) :
             session.run(mapOf(INPUT_NAME to tensor)).use { result ->
                 val boxes = floatsOf(result.get(BOXES_OUTPUT).orElseThrow { IllegalStateException("Missing $BOXES_OUTPUT") })
                 val scores = floatsOf(result.get(SCORES_OUTPUT).orElseThrow { IllegalStateException("Missing $SCORES_OUTPUT") })
-                val channels = if (includeFace) PuryFiDecoder.BODY_CHANNELS + PuryFiDecoder.FACE_CHANNELS else PuryFiDecoder.BODY_CHANNELS
                 decoder.decode(boxes, scores, channels = channels, threshold = threshold).map { detection ->
                     SmartProtectionDetector.Detection(
                         label = if (detection.channel in PuryFiDecoder.FACE_CHANNELS) "face" else detection.label,

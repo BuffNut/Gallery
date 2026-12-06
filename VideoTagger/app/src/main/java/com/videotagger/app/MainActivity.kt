@@ -186,6 +186,7 @@ import com.videotagger.app.protection.SegmentationBenchmark
 import com.videotagger.app.protection.SmartProtectionDetector
 import com.videotagger.app.protection.SmartProtectionTuning
 import com.videotagger.app.protection.BodyDetectorKind
+import com.videotagger.app.protection.PuryFiCategories
 import com.videotagger.app.protection.FaceDetectorKind
 import com.videotagger.app.protection.SmartProtectionGpuEffect
 import com.videotagger.app.protection.SmartProtectionGpuState
@@ -1126,6 +1127,7 @@ class MainActivity : ComponentActivity() {
             .put("smartProtectionPenisConfidence", player.smartProtectionPenisConfidence ?: JSONObject.NULL)
             .put("smartProtectionVaginaConfidence", player.smartProtectionVaginaConfidence ?: JSONObject.NULL)
             .put("smartProtectionFaceDetector", player.smartProtectionFaceDetector)
+            .put("smartProtectionPuryFiCategories", player.smartProtectionPuryFiCategories)
             .put("smartProtectionPuryFiThreshold", player.smartProtectionPuryFiThreshold.toDouble())
             .put("protectFace", player.protectFace)
             .put("playerControlVisibility", player.playerControlVisibility)
@@ -1235,6 +1237,8 @@ class MainActivity : ComponentActivity() {
             smartProtectionVaginaConfidence = json.nullableFloat("smartProtectionVaginaConfidence", oldPlayer.smartProtectionVaginaConfidence),
             smartProtectionFaceDetector = json.string("smartProtectionFaceDetector", oldPlayer.smartProtectionFaceDetector)
                 .takeIf { it == "ML_KIT" || it == "PURYFI" } ?: oldPlayer.smartProtectionFaceDetector,
+            smartProtectionPuryFiCategories = PuryFiCategories.format(PuryFiCategories.parse(
+                json.string("smartProtectionPuryFiCategories", oldPlayer.smartProtectionPuryFiCategories))),
             smartProtectionPuryFiThreshold = json.float("smartProtectionPuryFiThreshold", oldPlayer.smartProtectionPuryFiThreshold).coerceIn(0.5f, 0.99f),
             protectFace = json.bool("protectFace", oldPlayer.protectFace),
             playerControlVisibility = json.string("playerControlVisibility", oldPlayer.playerControlVisibility).take(10000),
@@ -3254,10 +3258,24 @@ private fun formatResolutionLabel(format: YtDlpFormat): String = formatResolutio
     ?: format.quality.ifBlank { format.formatNote }.ifBlank { "Resolution unavailable" }
 
 /** Applies the PuryFi body detector and the chosen face detector, and returns the threshold for this mode. */
+private fun PlayerPreferencesEntity.puryFiLabels(): Set<String> = PuryFiCategories.parse(smartProtectionPuryFiCategories)
+
+private fun PlayerPreferencesEntity.withPuryFiLabel(label: String, enabled: Boolean): PlayerPreferencesEntity {
+    val labels = puryFiLabels().toMutableSet()
+    if (enabled) labels.add(label) else labels.remove(label)
+    return copy(smartProtectionPuryFiCategories = PuryFiCategories.format(labels))
+}
+
+private fun PlayerPreferencesEntity.smartProtectionCategories(): Set<String> = buildSet {
+    addAll(puryFiLabels())
+    if (protectFace) add("face")
+}
+
+/** Applies detector routing and returns the existing "Detection sensitivity" value used for PuryFi. */
 private fun PlayerPreferencesEntity.applySmartProtectionTuning(): Float {
     SmartProtectionTuning.bodyDetector = BodyDetectorKind.PURYFI
     SmartProtectionTuning.faceDetector = if (smartProtectionFaceDetector == "PURYFI") FaceDetectorKind.PURYFI else FaceDetectorKind.ML_KIT
-    return smartProtectionPuryFiThreshold
+    return smartProtectionConfidence
 }
 
 private fun PlayerPreferencesEntity.smartProtectionCategoryThresholds(): Map<String, Float> = buildMap {
@@ -4151,13 +4169,7 @@ private fun InAppVideoPlayer(
             enabled = preferences.smartProtectionEnabled,
             confidence = preferences.applySmartProtectionTuning(),
             categoryThresholds = preferences.smartProtectionCategoryThresholds(),
-            enabledCategories = buildSet {
-                if (preferences.protectNudeBreasts) add("nude_breasts")
-                if (preferences.protectNipple) add("nipple")
-                if (preferences.protectPenis) add("penis")
-                if (preferences.protectVagina) add("vagina")
-                if (preferences.protectFace) add("face")
-            },
+            enabledCategories = preferences.smartProtectionCategories(),
             censorStyle = preferences.smartProtectionCensorStyle,
             areaMode = preferences.smartProtectionAreaMode,
             censorIntensity = preferences.smartProtectionCensorIntensity,
@@ -4505,22 +4517,13 @@ private fun InAppVideoPlayer(
                     PreferenceSwitch("Protect video frames", preferences.smartProtectionEnabled) {
                         onSavePlayerPreferences(preferences.copy(smartProtectionEnabled = it))
                     }
-                    listOf(
-                        Triple("Nude breasts", "nude_breasts", preferences.protectNudeBreasts),
-                        Triple("Nipple", "nipple", preferences.protectNipple),
-                        Triple("Penis", "penis", preferences.protectPenis),
-                        Triple("Vagina", "vagina", preferences.protectVagina),
-                        Triple("Face", "face", preferences.protectFace)
-                    ).forEach { (name, label, checked) ->
-                        PreferenceSwitch(name, checked) { enabled ->
-                            onSavePlayerPreferences(when (label) {
-                                "nude_breasts" -> preferences.copy(protectNudeBreasts = enabled)
-                                "nipple" -> preferences.copy(protectNipple = enabled)
-                                "penis" -> preferences.copy(protectPenis = enabled)
-                                "vagina" -> preferences.copy(protectVagina = enabled)
-                                else -> preferences.copy(protectFace = enabled)
-                            })
+                    PuryFiCategories.ALL.forEach { category ->
+                        PreferenceSwitch(category.title, category.label in preferences.puryFiLabels()) { enabled ->
+                            onSavePlayerPreferences(preferences.withPuryFiLabel(category.label, enabled))
                         }
+                    }
+                    PreferenceSwitch("Face", preferences.protectFace) {
+                        onSavePlayerPreferences(preferences.copy(protectFace = it))
                     }
                     Text("Censor area", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -4925,7 +4928,7 @@ private fun LibrarySettingsPreview(videos: List<VideoEntry>, preferences: Galler
                                 if (preferences.showGridDuration) video.durationMs?.let { add(formatTime(it)) }
                                 if (preferences.showGridResolution) video.width?.let { w -> video.height?.let { h -> add("${w}x${h}") } }
                                 if (preferences.showGridSize) add(formatBytes(video.size))
-                            }.joinToString(" � "), style = MaterialTheme.typography.labelSmall,
+                            }.joinToString(" · "), style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -5023,13 +5026,7 @@ private fun SettingsPlayerLivePreview(videos: List<VideoEntry>, preferences: Pla
             SettingsPreviewPlayers.scheduleRelease(video.uri.toString())
         }
     }
-    val enabledCategories = buildSet {
-        if (preferences.protectNudeBreasts) add("nude_breasts")
-        if (preferences.protectNipple) add("nipple")
-        if (preferences.protectPenis) add("penis")
-        if (preferences.protectVagina) add("vagina")
-        if (preferences.protectFace) add("face")
-    }
+    val enabledCategories = preferences.smartProtectionCategories()
     SettingsPreviewPanel(if (showCensorPreview) "Live censor preview" else "Live player preview",
         if (showCensorPreview) "Real local playback, on-device detection and the production censor renderer."
         else "A muted local video with the production player surface and live playback controls.") {
@@ -5503,26 +5500,14 @@ private fun GallerySettingsDialog(
                             playerPreferences.smartProtectionEnabled) {
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionEnabled = it))
                         }
-                        listOf(
-                            Triple("Nude breasts", "nude_breasts", playerPreferences.protectNudeBreasts),
-                            Triple("Nipple", "nipple", playerPreferences.protectNipple),
-                            Triple("Penis", "penis", playerPreferences.protectPenis),
-                            Triple("Vagina", "vagina", playerPreferences.protectVagina),
-                            Triple("Face", "face", playerPreferences.protectFace)
-                        ).forEach { (name, label, checked) ->
-                            SettingsSwitchCard(name, "${if (checked) "On" else "Off"} · ${if (checked) "Censor" else "Leave visible"} detections for this category.", Icons.Default.Shield, checked) { enabled ->
-                                onSavePlayerPreferences(when (label) {
-                                    "nude_breasts" -> playerPreferences.copy(protectNudeBreasts = enabled)
-                                    "nipple" -> playerPreferences.copy(protectNipple = enabled)
-                                    "penis" -> playerPreferences.copy(protectPenis = enabled)
-                                    "face" -> playerPreferences.copy(protectFace = enabled)
-                                    else -> playerPreferences.copy(protectVagina = enabled)
-                                })
+                        SettingsSectionTitle("Body parts", "Pick exactly which PuryFi body-part categories are detected and censored.")
+                        PuryFiCategories.ALL.forEach { category ->
+                            val checked = category.label in playerPreferences.puryFiLabels()
+                            SettingsSwitchCard(category.title, "${if (checked) "On · Censor" else "Off · Leave visible"} detections for this category.",
+                                Icons.Default.Shield, checked) { enabled ->
+                                onSavePlayerPreferences(playerPreferences.withPuryFiLabel(category.label, enabled))
                             }
                         }
-                        Text("Nude breasts uses the breast mask from the bundled segmentation model; Nipple remains an independent category using its own class mask.",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 4.dp))
                         SettingsSwitchCard("Reverse censor mode",
                             "Censor the full video frame, then reveal detected regions. Blur and pixelation use the current frame; solid uses the selected mask color.",
                             Icons.Default.Shield, playerPreferences.smartProtectionReverseMode) {
@@ -5536,13 +5521,11 @@ private fun GallerySettingsDialog(
                                     label = { Text(title) })
                             }
                         }
-                        Text("PuryFi detection threshold: ${"%.2f".format(playerPreferences.smartProtectionPuryFiThreshold)}", style = MaterialTheme.typography.titleSmall)
-                        Slider(value = playerPreferences.smartProtectionPuryFiThreshold, onValueChange = {
-                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionPuryFiThreshold = (it * 100).roundToInt() / 100f))
-                        }, valueRange = 0.5f..0.99f)
-                        Text("Higher values miss more detections but produce fewer false positives. Start at 0.90 and tune on your own footage.",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 5.dp))
+                        SettingsSwitchCard("Censor faces",
+                            "${if (playerPreferences.protectFace) "On · Censor" else "Off · Leave visible"} faces from the selected face detector.",
+                            Icons.Default.Shield, playerPreferences.protectFace) {
+                            onSavePlayerPreferences(playerPreferences.copy(protectFace = it))
+                        }
                         SettingsSectionTitle("Censor appearance", "Choose how detected regions are obscured in the regular player and Shorts.")
                         Text("Detection area", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 3.dp))
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -7950,13 +7933,7 @@ private fun ShortsFeed(
                 enabled = playerPreferences.smartProtectionEnabled && isActive,
                 confidence = playerPreferences.applySmartProtectionTuning(),
                 categoryThresholds = playerPreferences.smartProtectionCategoryThresholds(),
-                enabledCategories = buildSet {
-                if (playerPreferences.protectNudeBreasts) add("nude_breasts")
-                    if (playerPreferences.protectNipple) add("nipple")
-                    if (playerPreferences.protectPenis) add("penis")
-                    if (playerPreferences.protectVagina) add("vagina")
-                    if (playerPreferences.protectFace) add("face")
-                },
+                enabledCategories = playerPreferences.smartProtectionCategories(),
                 censorStyle = playerPreferences.smartProtectionCensorStyle,
                 areaMode = playerPreferences.smartProtectionAreaMode,
                 censorIntensity = playerPreferences.smartProtectionCensorIntensity,
@@ -8181,20 +8158,13 @@ private fun ShortsFeed(
                 PreferenceSwitch("Protect video frames", playerPreferences.smartProtectionEnabled) {
                     onSavePlayerPreferences(playerPreferences.copy(smartProtectionEnabled = it))
                 }
-                listOf(
-                    Triple("Nude breasts", "nude_breasts", playerPreferences.protectNudeBreasts),
-                    Triple("Nipple", "nipple", playerPreferences.protectNipple),
-                    Triple("Penis", "penis", playerPreferences.protectPenis),
-                    Triple("Vagina", "vagina", playerPreferences.protectVagina),
-                    Triple("Face", "face", playerPreferences.protectFace)
-                ).forEach { (label, category, checked) ->
-                    PreferenceSwitch(label, checked) { enabled -> onSavePlayerPreferences(when (category) {
-                        "nude_breasts" -> playerPreferences.copy(protectNudeBreasts = enabled)
-                        "nipple" -> playerPreferences.copy(protectNipple = enabled)
-                        "penis" -> playerPreferences.copy(protectPenis = enabled)
-                        "vagina" -> playerPreferences.copy(protectVagina = enabled)
-                        else -> playerPreferences.copy(protectFace = enabled)
-                    }) }
+                PuryFiCategories.ALL.forEach { category ->
+                    PreferenceSwitch(category.title, category.label in playerPreferences.puryFiLabels()) { enabled ->
+                        onSavePlayerPreferences(playerPreferences.withPuryFiLabel(category.label, enabled))
+                    }
+                }
+                PreferenceSwitch("Face", playerPreferences.protectFace) {
+                    onSavePlayerPreferences(playerPreferences.copy(protectFace = it))
                 }
                 Text("Censor area", style = MaterialTheme.typography.labelLarge)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {

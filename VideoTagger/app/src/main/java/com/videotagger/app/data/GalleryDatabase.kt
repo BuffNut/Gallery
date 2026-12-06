@@ -63,6 +63,7 @@ data class PlayerPreferencesEntity(
     @ColumnInfo(defaultValue = "NULL") val smartProtectionVaginaConfidence: Float? = null,
     @ColumnInfo(defaultValue = "'ML_KIT'") val smartProtectionFaceDetector: String = "ML_KIT",
     @ColumnInfo(defaultValue = "0.9") val smartProtectionPuryFiThreshold: Float = 0.9f,
+    @ColumnInfo(defaultValue = "'belly_exposed,belly_covered,buttocks_exposed,buttocks_covered,female_breast_exposed,female_breast_covered,female_genitalia_exposed,female_genitalia_covered,male_genitalia_exposed,male_genitalia_covered,male_breast_exposed,male_breast_covered,feet_exposed,feet_covered,armpits_exposed,armpits_covered,anus_exposed,anus_covered'") val smartProtectionPuryFiCategories: String = "belly_exposed,belly_covered,buttocks_exposed,buttocks_covered,female_breast_exposed,female_breast_covered,female_genitalia_exposed,female_genitalia_covered,male_genitalia_exposed,male_genitalia_covered,male_breast_exposed,male_breast_covered,feet_exposed,feet_covered,armpits_exposed,armpits_covered,anus_exposed,anus_covered",
     @ColumnInfo(defaultValue = "1") val protectAnus: Boolean = true,
     @ColumnInfo(defaultValue = "1") val protectNudeBreasts: Boolean = true,
     @ColumnInfo(defaultValue = "1") val protectNipple: Boolean = true,
@@ -383,7 +384,7 @@ interface TagDao {
     entities = [FolderSourceEntity::class, FolderRuleEntity::class, VideoEntity::class, TagEntity::class, VideoTagCrossRef::class,
         PlaybackPositionEntity::class, ShortsWatchedEntity::class, FolderPlaybackSettingsEntity::class,
         PlayerPreferencesEntity::class, ShortsPreferencesEntity::class, ShortsFilterRuleEntity::class, GalleryPreferencesEntity::class],
-    version = 29,
+    version = 30,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -623,6 +624,12 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_29_30 = object : Migration(29, 30) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionPuryFiCategories TEXT NOT NULL DEFAULT 'belly_exposed,belly_covered,buttocks_exposed,buttocks_covered,female_breast_exposed,female_breast_covered,female_genitalia_exposed,female_genitalia_covered,male_genitalia_exposed,male_genitalia_covered,male_breast_exposed,male_breast_covered,feet_exposed,feet_covered,armpits_exposed,armpits_covered,anus_exposed,anus_covered'")
+            }
+        }
+
         @Volatile private var instance: GalleryDatabase? = null
 
         fun get(context: Context): GalleryDatabase = instance ?: synchronized(this) {
@@ -630,7 +637,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                 context.applicationContext,
                 GalleryDatabase::class.java,
                 "gallery-library.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30).build().also { instance = it }
         }
     }
 }

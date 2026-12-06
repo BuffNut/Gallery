@@ -175,7 +175,8 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
                 checkOpen()
                 val detector = puryFiBodyDetector ?: loadPuryFiBodyDetector().also { puryFiBodyDetector = it }
                 providers += detector.executionProvider
-                detector.detect(frame, threshold, includeFace)
+                val puryFiBodyLabels = enabledCategories.filterTo(HashSet()) { it in PuryFiCategories.ALL_LABELS }
+                detector.detect(frame, threshold, puryFiBodyLabels, includeFace)
             }
             detections += puryFiResults
             yoloMs = (System.nanoTime() - puryFiStarted) / 1_000_000L
