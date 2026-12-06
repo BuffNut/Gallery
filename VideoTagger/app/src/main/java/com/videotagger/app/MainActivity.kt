@@ -4525,18 +4525,6 @@ private fun InAppVideoPlayer(
                     PreferenceSwitch("Face", preferences.protectFace) {
                         onSavePlayerPreferences(preferences.copy(protectFace = it))
                     }
-                    Text("Censor area", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf("BOX" to "Box", "ACCURATE" to "Accurate").forEach { (mode, label) ->
-                            FilterChip(selected = preferences.smartProtectionAreaMode == mode,
-                                onClick = { onSavePlayerPreferences(preferences.copy(smartProtectionAreaMode = mode)) },
-                                label = { Text(label) })
-                        }
-                    }
-                    Text(if (preferences.smartProtectionAreaMode == "ACCURATE")
-                        "Uses model masks where supplied; other detections remain boxes."
-                    else "Uses rectangular boxes for every detection.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("Censor style", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         listOf("SOLID" to "Solid", "BLUR" to "Blur", "PIXELATE" to "Pixelate", "CUSTOM_IMAGE" to "Image")
@@ -5527,19 +5515,6 @@ private fun GallerySettingsDialog(
                             onSavePlayerPreferences(playerPreferences.copy(protectFace = it))
                         }
                         SettingsSectionTitle("Censor appearance", "Choose how detected regions are obscured in the regular player and Shorts.")
-                        Text("Detection area", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 3.dp))
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("BOX" to "Box style", "ACCURATE" to "Segmentation / accurate").forEach { (mode, title) ->
-                                FilterChip(selected = playerPreferences.smartProtectionAreaMode == mode,
-                                    onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionAreaMode = mode)) },
-                                    label = { Text(title) })
-                            }
-                        }
-                        Text(if (playerPreferences.smartProtectionAreaMode == "ACCURATE")
-                            "Uses real model masks when available. Categories without a mask fall back to their detection box."
-                        else "Censors each detection as a rectangle, even when the model also supplies a mask.",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 5.dp))
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf("SOLID" to "Solid", "BLUR" to "Blur", "PIXELATE" to "Pixelate", "CUSTOM_IMAGE" to "Custom image").forEach { (style, title) ->
                                 FilterChip(selected = playerPreferences.smartProtectionCensorStyle == style,
@@ -5667,52 +5642,6 @@ private fun GallerySettingsDialog(
                             + "most real body-part detections score above it. Lower values catch more, but in testing some empty scenes already scored around 0.89, "
                             + "so values below 0.90 will likely censor harmless areas. Raise it if harmless areas get covered; lower it only if real detections are missed.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        SettingsSectionTitle("Category sensitivity", "Each category inherits the overall sensitivity until you adjust it here.")
-                        listOf(
-                            Triple("Nude breasts", "nude_breasts", playerPreferences.smartProtectionNudeBreastsConfidence),
-                            Triple("Nipple", "nipple", playerPreferences.smartProtectionNippleConfidence),
-                            Triple("Penis", "penis", playerPreferences.smartProtectionPenisConfidence),
-                            Triple("Vagina", "vagina", playerPreferences.smartProtectionVaginaConfidence)
-                        ).forEach { (name, label, customThreshold) ->
-                            val effectiveThreshold = customThreshold ?: playerPreferences.smartProtectionConfidence
-                            Text("$name · ${"%.2f".format(effectiveThreshold)}${if (customThreshold == null) " · overall" else ""}",
-                                style = MaterialTheme.typography.bodyMedium)
-                            Slider(value = effectiveThreshold, onValueChange = { value ->
-                                val threshold = value.coerceIn(0.15f, 0.85f)
-                                onSavePlayerPreferences(when (label) {
-                                    "nude_breasts" -> playerPreferences.copy(smartProtectionNudeBreastsConfidence = threshold)
-                                    "nipple" -> playerPreferences.copy(smartProtectionNippleConfidence = threshold)
-                                    "penis" -> playerPreferences.copy(smartProtectionPenisConfidence = threshold)
-                                    else -> playerPreferences.copy(smartProtectionVaginaConfidence = threshold)
-                                })
-                            }, valueRange = 0.15f..0.85f)
-                            if (customThreshold != null) TextButton(onClick = {
-                                onSavePlayerPreferences(when (label) {
-                                    "nude_breasts" -> playerPreferences.copy(smartProtectionNudeBreastsConfidence = null)
-                                    "nipple" -> playerPreferences.copy(smartProtectionNippleConfidence = null)
-                                    "penis" -> playerPreferences.copy(smartProtectionPenisConfidence = null)
-                                    else -> playerPreferences.copy(smartProtectionVaginaConfidence = null)
-                                })
-                            }) { Text("Use overall sensitivity") }
-                        }
-                        SettingsSectionTitle("Model coverage")
-                        Text("${SmartProtectionDetector.MODEL_NAME} · ${SmartProtectionDetector.MODEL_LICENSE}\n${SmartProtectionDetector.LABELS.filterNot { it.startsWith("__") }.joinToString(" · ")}",
-                            style = MaterialTheme.typography.bodyMedium)
-                        Text("${SmartProtectionModelManager.installedModelCount(context)} of 3 anatomy segmentation models installed. Nipple/breast, vagina, and penis masks are included in the app and copied to private storage on first use (about 40.5 MB each), with SHA-256 verification. Face uses on-device ML Kit face-outline detection.",
-                            Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (modelProgress.installing) Text("Installing ${modelProgress.modelName} segmentation model · ${modelProgress.percent}%",
-                            Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
-                        modelProgress.error?.let { failure ->
-                            Text("Model installation failed: ${failure.take(120)}. Box detection remains available.",
-                                Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error)
-                            TextButton(onClick = { SmartProtectionModelManager.requestInstall(context,
-                                setOf("nipple", "vagina", "penis"), retry = true) }) { Text("Retry model installation") }
-                        }
-                        Text("Nipple, vagina, and penis use pixel-level instance masks when their models are installed. Face uses the ML Kit face contour when available and falls back to the face box.",
-                            Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                         HorizontalDivider(Modifier.padding(top = 10.dp))
                         TextButton(onClick = { showAdvancedAiSettings = !showAdvancedAiSettings },
                             modifier = Modifier.fillMaxWidth()) {
@@ -8168,17 +8097,6 @@ private fun ShortsFeed(
                 PreferenceSwitch("Face", playerPreferences.protectFace) {
                     onSavePlayerPreferences(playerPreferences.copy(protectFace = it))
                 }
-                Text("Censor area", style = MaterialTheme.typography.labelLarge)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("BOX" to "Box", "ACCURATE" to "Accurate").forEach { (mode, label) ->
-                        FilterChip(selected = playerPreferences.smartProtectionAreaMode == mode,
-                            onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionAreaMode = mode)) },
-                            label = { Text(label) })
-                    }
-                }
-                if (playerPreferences.smartProtectionAreaMode == "ACCURATE") Text(
-                    "Uses pixel masks for supported categories; other detections fall back to boxes.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Censor style", style = MaterialTheme.typography.labelLarge)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf("SOLID" to "Solid", "BLUR" to "Blur", "PIXELATE" to "Pixelate", "CUSTOM_IMAGE" to "Image").forEach { (style, label) ->

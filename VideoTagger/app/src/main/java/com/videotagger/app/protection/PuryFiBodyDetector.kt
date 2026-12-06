@@ -44,7 +44,7 @@ class PuryFiBodyDetector(context: Context, modelFile: File, forceCpu: Boolean) :
         preprocess(frame)
         val tensor = OnnxTensor.createTensor(OrtEnvironment.getEnvironment(), FloatBuffer.wrap(input),
             longArrayOf(1, size.toLong(), size.toLong(), 3))
-        try {
+        return try {
             session.run(mapOf(INPUT_NAME to tensor)).use { result ->
                 val boxes = floatsOf(result.get(BOXES_OUTPUT).orElseThrow { IllegalStateException("Missing $BOXES_OUTPUT") })
                 val scores = floatsOf(result.get(SCORES_OUTPUT).orElseThrow { IllegalStateException("Missing $SCORES_OUTPUT") })
