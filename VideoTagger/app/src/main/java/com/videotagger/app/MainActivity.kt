@@ -5545,12 +5545,15 @@ private fun GallerySettingsDialog(
                         }, valueRange = 1f..99f, steps = 97)
                     }
                     "protection" -> {
-                        SmartProtectionSamplePreview(previewPlayerPreferences)
                         SettingsSectionTitle("On-device detector", "Video frames stay on this device. Detection runs while regular video playback or Shorts is active.")
                         SettingsSwitchCard("Protect video frames", "Cover sensitive regions detected in the playing video.", Icons.Default.Shield,
                             playerPreferences.smartProtectionEnabled) {
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionEnabled = it))
                         }
+                        var advancedExpanded by remember { mutableStateOf(false) }
+                        SettingsCollapsibleRow("Advanced options", "Detection categories and reverse mode", Icons.Default.Settings,
+                            advancedExpanded) { advancedExpanded = !advancedExpanded }
+                        if (advancedExpanded) {
                         listOf(
                             Triple("Nude breasts", "nude_breasts", playerPreferences.protectNudeBreasts),
                             Triple("Nipple", "nipple", playerPreferences.protectNipple),
@@ -5576,31 +5579,24 @@ private fun GallerySettingsDialog(
                             Icons.Default.Shield, playerPreferences.smartProtectionReverseMode) {
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionReverseMode = it))
                         }
+                        }
                         SettingsSectionTitle("Censor appearance", "Choose how detected regions are obscured in the regular player and Shorts.")
                         Text("Detection area", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 3.dp))
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("BOX" to "Box style", "ACCURATE" to "Segmentation / accurate").forEach { (mode, title) ->
-                                FilterChip(selected = playerPreferences.smartProtectionAreaMode == mode,
-                                    onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionAreaMode = mode)) },
-                                    label = { Text(title) })
-                            }
+                        SettingsSegmentedControl(listOf("BOX" to "Box style", "ACCURATE" to "Segmentation"),
+                            playerPreferences.smartProtectionAreaMode) { mode ->
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionAreaMode = mode))
                         }
                         Text(if (playerPreferences.smartProtectionAreaMode == "ACCURATE")
                             "Uses real model masks when available. Categories without a mask fall back to their detection box."
                         else "Censors each detection as a rectangle, even when the model also supplies a mask.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(bottom = 5.dp))
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("SOLID" to "Solid", "BLUR" to "Blur", "PIXELATE" to "Pixelate", "CUSTOM_IMAGE" to "Custom image").forEach { (style, title) ->
-                                FilterChip(selected = playerPreferences.smartProtectionCensorStyle == style,
-                                    onClick = {
-                                        if (style == "CUSTOM_IMAGE" && playerPreferences.smartProtectionCustomImagePath.isBlank() &&
-                                            playerPreferences.smartProtectionCustomImageFolderUri.isBlank())
-                                            customImagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
-                                        else onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorStyle = style))
-                                    },
-                                    label = { Text(title) })
-                            }
+                        SettingsSegmentedControl(listOf("SOLID" to "Solid", "BLUR" to "Blur", "PIXELATE" to "Pixelate", "CUSTOM_IMAGE" to "Custom"),
+                            playerPreferences.smartProtectionCensorStyle) { style ->
+                            if (style == "CUSTOM_IMAGE" && playerPreferences.smartProtectionCustomImagePath.isBlank() &&
+                                playerPreferences.smartProtectionCustomImageFolderUri.isBlank())
+                                customImagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
+                            else onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorStyle = style))
                         }
                         Text("Solid replaces each region with the selected color. Blur softens image detail; Pixelate breaks it into blocks. Custom image places your selected picture over each region.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -5784,6 +5780,7 @@ private fun GallerySettingsDialog(
                                 Modifier.padding(top = 5.dp), style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        SmartProtectionSamplePreview(previewPlayerPreferences)
                     }
                     "shorts" -> {
                         SettingsSectionTitle("Feed")
@@ -8572,4 +8569,39 @@ private fun PlayerPill(
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         content = content
     )
+}
+
+
+@Composable
+private fun SettingsSegmentedControl(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)).padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        options.forEach { (value, label) ->
+            val isSelected = value == selected
+            Box(Modifier.weight(1f).clip(RoundedCornerShape(11.dp))
+                .background(if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                .clickable { onSelect(value) }.padding(vertical = 10.dp, horizontal = 4.dp),
+                contentAlignment = Alignment.Center) {
+                Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCollapsibleRow(title: String, description: String, icon: ImageVector, expanded: Boolean, onToggle: () -> Unit) {
+    Surface(onClick = onToggle, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)) {
+        Row(Modifier.heightIn(min = 60.dp).padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+            Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(Icons.Default.ExpandMore, if (expanded) "Collapse" else "Expand", Modifier.size(20.dp)
+                .graphicsLayer { rotationZ = if (expanded) 180f else 0f }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
