@@ -240,6 +240,24 @@ private class SmartProtectionGpuProgram(
         return Size(inputWidth, inputHeight)
     }
 
+    /** Program currently bound by Media3 (program.use() ran first). */
+    private fun currentGlProgramId(): Int {
+        val id = IntArray(1)
+        GLES20.glGetIntegerv(GLES20.GL_CURRENT_PROGRAM, id, 0)
+        return id[0]
+    }
+
+    /** Skips a uniform the compiled shader does not have (optimised out or not an element). */
+    private fun setVec4Direct(programId: Int, name: String, value: FloatArray) {
+        val location = GLES20.glGetUniformLocation(programId, name)
+        if (location >= 0) GLES20.glUniform4fv(location, 1, value, 0)
+    }
+
+    private fun setMatrixDirect(programId: Int, name: String, value: FloatArray) {
+        val location = GLES20.glGetUniformLocation(programId, name)
+        if (location >= 0) GLES20.glUniformMatrix4fv(location, 1, false, value, 0)
+    }
+
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
         val snapshot = state.snapshot()
         val entry = state.maskFor(presentationTimeUs)
@@ -256,17 +274,20 @@ private class SmartProtectionGpuProgram(
         program.setSamplerTexIdUniform("uDetectionMap", textureIds[0], 1)
         program.setSamplerTexIdUniform("uCustomImage", textureIds[1], 2)
         program.setIntUniform("uBoxCount", entry.count)
+        // Array elements are set directly on the bound program: Media3's name map does not contain
+        // every element (uBoxes[i]), so its setter threw a NullPointerException mid-playback.
+        val glProgramId = currentGlProgramId()
         for (i in 0 until entry.count) {
-            program.setFloatsUniform("uBoxes[$i]", floatArrayOf(entry.boxes[i * 4], entry.boxes[i * 4 + 1],
+            setVec4Direct(glProgramId, "uBoxes[$i]", floatArrayOf(entry.boxes[i * 4], entry.boxes[i * 4 + 1],
                 entry.boxes[i * 4 + 2], entry.boxes[i * 4 + 3]))
-            program.setFloatsUniform("uBoxInfo[$i]", floatArrayOf(entry.info[i * 4], entry.info[i * 4 + 1], 0f, 0f))
+            setVec4Direct(glProgramId, "uBoxInfo[$i]", floatArrayOf(entry.info[i * 4], entry.info[i * 4 + 1], 0f, 0f))
         }
         program.setFloatsUniform("uTexelSize", floatArrayOf(1f / textureWidth, 1f / textureHeight))
         program.setFloatUniform("uBlockPixels", (2f + snapshot.intensity * 0.22f).coerceIn(2f, 46f))
         program.setFloatUniform("uBlurRadius", (1f + snapshot.intensity * 0.075f).coerceIn(1f, 16f))
         program.setFloatUniform("uImageAspect", snapshot.imageAspect)
-        program.setFloatsUniform("uTransformationMatrix", IDENTITY_MATRIX)
-        program.setFloatsUniform("uTexTransformationMatrix", IDENTITY_MATRIX)
+        setMatrixDirect(glProgramId, "uTransformationMatrix", IDENTITY_MATRIX)
+        setMatrixDirect(glProgramId, "uTexTransformationMatrix", IDENTITY_MATRIX)
         program.setFloatUniform("uVideoAspect", textureWidth.toFloat() / textureHeight)
         program.setFloatUniform("uImageScale", (snapshot.customScale / 100f) * (1f + snapshot.customPadding / 50f))
         program.setIntUniform("uEffect", when (snapshot.style) {
