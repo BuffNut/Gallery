@@ -3266,13 +3266,13 @@ private fun PlayerPreferencesEntity.withPuryFiLabel(label: String, enabled: Bool
     return copy(smartProtectionPuryFiCategories = PuryFiCategories.format(labels))
 }
 
-private fun PlayerPreferencesEntity.smartProtectionCategories(): Set<String> = buildSet {
+internal fun PlayerPreferencesEntity.smartProtectionCategories(): Set<String> = buildSet {
     addAll(puryFiLabels())
     if (protectFace) add("face")
 }
 
 /** Applies detector routing and returns the existing "Detection sensitivity" value used for PuryFi. */
-private fun PlayerPreferencesEntity.applySmartProtectionTuning(): Float {
+internal fun PlayerPreferencesEntity.applySmartProtectionTuning(): Float {
     SmartProtectionTuning.bodyDetector = BodyDetectorKind.PURYFI
     SmartProtectionTuning.faceDetector = if (smartProtectionFaceDetector == "PURYFI") FaceDetectorKind.PURYFI else FaceDetectorKind.ML_KIT
     return smartProtectionConfidence

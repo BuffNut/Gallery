@@ -31,6 +31,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
 import com.videotagger.app.data.PlayerPreferencesEntity
+import com.videotagger.app.applySmartProtectionTuning
+import com.videotagger.app.smartProtectionCategories
 import com.videotagger.app.smartProtectionCategoryThresholds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -56,13 +58,7 @@ fun SmartProtectionSamplePreview(preferences: PlayerPreferencesEntity, modifier:
         value = withContext(Dispatchers.IO) { decodeBundledSample(context) }
     }
 
-    val enabledCategories = buildSet {
-        if (preferences.protectNudeBreasts) add("nude_breasts")
-        if (preferences.protectNipple) add("nipple")
-        if (preferences.protectPenis) add("penis")
-        if (preferences.protectVagina) add("vagina")
-        if (preferences.protectFace) add("face")
-    }
+    val enabledCategories = preferences.smartProtectionCategories()
     val thresholds = preferences.smartProtectionCategoryThresholds()
     val usesCustomImage = preferences.smartProtectionCensorStyle == "CUSTOM_IMAGE" &&
         preferences.smartProtectionCustomImagePath.isNotBlank()
@@ -75,11 +71,12 @@ fun SmartProtectionSamplePreview(preferences: PlayerPreferencesEntity, modifier:
     // Detection is the expensive step, so it only reruns when a detection setting changes.
     var detections by remember { mutableStateOf<List<SmartProtectionDetector.Detection>?>(null) }
     var detectionError by remember { mutableStateOf<String?>(null) }
-    val detectionKey = Triple(preferences.smartProtectionConfidence, enabledCategories, thresholds)
+    val detectionKey = listOf(preferences.smartProtectionConfidence, enabledCategories, thresholds, preferences.smartProtectionFaceDetector)
     LaunchedEffect(sample, detectionKey) {
         val bitmap = sample ?: return@LaunchedEffect
         detections = null
         detectionError = null
+        preferences.applySmartProtectionTuning()
         try {
             detections = SmartProtectionDetector.shared(context).detect(bitmap, preferences.smartProtectionConfidence,
                 enabledCategories, thresholds).detections
