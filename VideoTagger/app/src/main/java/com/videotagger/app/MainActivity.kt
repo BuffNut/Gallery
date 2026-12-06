@@ -1172,7 +1172,7 @@ class MainActivity : ComponentActivity() {
         fun JSONObject.nullableFloat(key: String, current: Float?): Float? = when {
             !has(key) -> current
             isNull(key) -> null
-            else -> optDouble(key, current?.toDouble() ?: 0.45).toFloat().coerceIn(0.15f, 0.85f)
+            else -> optDouble(key, current?.toDouble() ?: 0.9).toFloat().coerceIn(0.5f, 0.99f)
         }
         fun JSONObject.string(key: String, current: String) = if (has(key)) optString(key, current) else current
 
@@ -1214,7 +1214,7 @@ class MainActivity : ComponentActivity() {
             volumeWarningThreshold = json.int("volumeWarningThreshold", oldPlayer.volumeWarningThreshold).coerceIn(1, 99),
             disableWarningWhenHeadphones = json.bool("disableWarningWhenHeadphones", oldPlayer.disableWarningWhenHeadphones),
             smartProtectionEnabled = json.bool("smartProtectionEnabled", oldPlayer.smartProtectionEnabled),
-            smartProtectionConfidence = json.float("smartProtectionConfidence", oldPlayer.smartProtectionConfidence).coerceIn(0.15f, 0.85f),
+            smartProtectionConfidence = json.float("smartProtectionConfidence", oldPlayer.smartProtectionConfidence).coerceIn(0.5f, 0.99f),
             smartProtectionSamplingIntervalMs = json.int("smartProtectionSamplingIntervalMs", oldPlayer.smartProtectionSamplingIntervalMs)
                 .takeIf { it == -1 || it == 0 || it in 50..1000 } ?: oldPlayer.smartProtectionSamplingIntervalMs,
             smartProtectionAreaMode = json.string("smartProtectionAreaMode", oldPlayer.smartProtectionAreaMode)
@@ -5661,9 +5661,11 @@ private fun GallerySettingsDialog(
                         }
                         SettingsSectionTitle("Detection sensitivity · ${"%.2f".format(playerPreferences.smartProtectionConfidence)}")
                         Slider(value = playerPreferences.smartProtectionConfidence, onValueChange = { value ->
-                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionConfidence = value.coerceIn(0.15f, 0.85f)))
-                        }, valueRange = 0.15f..0.85f)
-                        Text("Lower values cover more detections and may include false positives. Higher values are more selective and can miss some regions.",
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionConfidence = ((value * 100).roundToInt() / 100f).coerceIn(0.5f, 0.99f)))
+                        }, valueRange = 0.5f..0.99f)
+                        Text("This is the minimum score a detection needs before it is censored. 0.90 is the default because it is the level PuryFi is designed for: "
+                            + "most real body-part detections score above it. Lower values catch more, but in testing some empty scenes already scored around 0.89, "
+                            + "so values below 0.90 will likely censor harmless areas. Raise it if harmless areas get covered; lower it only if real detections are missed.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         SettingsSectionTitle("Category sensitivity", "Each category inherits the overall sensitivity until you adjust it here.")
                         listOf(

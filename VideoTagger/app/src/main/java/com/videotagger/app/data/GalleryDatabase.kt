@@ -54,7 +54,7 @@ data class PlayerPreferencesEntity(
     @ColumnInfo(defaultValue = "0") val disableWarningWhenHeadphones: Boolean = false,
     @ColumnInfo(defaultValue = "''") val playerControlVisibility: String = "",
     @ColumnInfo(defaultValue = "0") val smartProtectionEnabled: Boolean = false,
-    @ColumnInfo(defaultValue = "0.45") val smartProtectionConfidence: Float = 0.45f,
+    @ColumnInfo(defaultValue = "0.45") val smartProtectionConfidence: Float = 0.9f,
     @ColumnInfo(defaultValue = "400") val smartProtectionSamplingIntervalMs: Int = 400,
     @ColumnInfo(defaultValue = "NULL") val smartProtectionAnusConfidence: Float? = null,
     @ColumnInfo(defaultValue = "NULL") val smartProtectionNudeBreastsConfidence: Float? = null,
@@ -626,6 +626,8 @@ abstract class GalleryDatabase : RoomDatabase() {
 
         private val MIGRATION_29_30 = object : Migration(29, 30) {
             override fun migrate(db: SupportSQLiteDatabase) {
+                // Move installs still on the old 0.45 default to the PuryFi default; custom values are kept.
+                db.execSQL("UPDATE player_preferences SET smartProtectionConfidence = 0.9 WHERE smartProtectionConfidence = 0.45")
                 db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionPuryFiCategories TEXT NOT NULL DEFAULT 'belly_exposed,belly_covered,buttocks_exposed,buttocks_covered,female_breast_exposed,female_breast_covered,female_genitalia_exposed,female_genitalia_covered,male_genitalia_exposed,male_genitalia_covered,male_breast_exposed,male_breast_covered,feet_exposed,feet_covered,armpits_exposed,armpits_covered,anus_exposed,anus_covered'")
             }
         }
