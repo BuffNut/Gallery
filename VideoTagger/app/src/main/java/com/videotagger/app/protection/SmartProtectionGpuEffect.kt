@@ -46,7 +46,8 @@ internal data class SmartProtectionGpuFrame(
  * per-pixel masks in a grid. [id] changes with each result so the GPU side uploads the grid only when it changes.
  */
 internal class SmartProtectionMaskEntry(val positionMs: Long, val id: Int, val count: Int, val boxes: FloatArray,
-    val info: FloatArray, val grid: ByteArray)
+    val info: FloatArray, val grid: ByteArray, val faces: List<SmartProtectionDetector.Detection> = emptyList(),
+    val bodyGrid: ByteArray = grid, val frameWidth: Int = 1, val frameHeight: Int = 1, val accurate: Boolean = false)
 
 class SmartProtectionGpuState {
     @Volatile private var frame = SmartProtectionGpuFrame()
@@ -74,33 +75,21 @@ class SmartProtectionGpuState {
             timeline.clear()
             return
         }
-        // Faces are drawn through the same mask grid as body parts. Face boxes used a separate uniform-array
-        // path that drew nothing on device while the body grid did, so that path is no longer used.
-        // Each detection is applied a few hundred ms after its frame, and faces are small and move, so a margin
-        // keeps a face covered in the gap.
-        val painted = detections.take(MAX_REGIONS).map { detection ->
-            if (detection.label != "face") detection else {
-                val marginX = (detection.right - detection.left) * FACE_MARGIN
-                val marginY = (detection.bottom - detection.top) * FACE_MARGIN
-                detection.copy(
-                    left = (detection.left - marginX).coerceIn(0f, 1f),
-                    top = (detection.top - marginY).coerceIn(0f, 1f),
-                    right = (detection.right + marginX).coerceIn(0f, 1f),
-                    bottom = (detection.bottom + marginY).coerceIn(0f, 1f)
-                )
-            }
-        }
+        // Faces share the mask grid with body parts. The body grid is kept apart so interpolated frames can repaint faces.
+        val faces = detections.filter { it.label == "face" }.take(MAX_REGIONS).map { expandFace(it) }
+        val others = detections.filter { it.label != "face" }
+        val bodyGrid = paintGrid(ByteArray(MASK_SIZE * MASK_SIZE * 4), others, accurate, frameWidth, frameHeight)
+        val grid = paintGrid(bodyGrid.copyOf(), faces, accurate, frameWidth, frameHeight)
         entryCounter++
-        timeline.addLast(SmartProtectionMaskEntry(positionMs, entryCounter, 0, FloatArray(0), FloatArray(0),
-            paintGrid(painted, accurate, frameWidth, frameHeight)))
+        timeline.addLast(SmartProtectionMaskEntry(positionMs, entryCounter, 0, FloatArray(0), FloatArray(0), grid,
+            faces = faces, bodyGrid = bodyGrid, frameWidth = frameWidth, frameHeight = frameHeight, accurate = accurate))
         while (timeline.size > MAX_TIMELINE) timeline.removeFirst()
     }
 
     /** Paints per-pixel masks for non-face categories into a MASK_SIZE grid (rows bottom-up). */
-    private fun paintGrid(detections: List<SmartProtectionDetector.Detection>, accurate: Boolean,
+    private fun paintGrid(pixels: ByteArray, detections: List<SmartProtectionDetector.Detection>, accurate: Boolean,
         frameWidth: Int, frameHeight: Int): ByteArray {
         val size = MASK_SIZE
-        val pixels = ByteArray(size * size * 4)
         detections.take(MAX_REGIONS).forEach { detection ->
             val left = (detection.left.coerceIn(0f, 1f) * size).toInt().coerceIn(0, size - 1)
             val right = (detection.right.coerceIn(0f, 1f) * size).toInt().coerceIn(left + 1, size)
@@ -161,27 +150,50 @@ class SmartProtectionGpuState {
     private fun interpolateBetween(a: SmartProtectionMaskEntry, b: SmartProtectionMaskEntry,
         ptsMs: Long): SmartProtectionMaskEntry {
         val span = b.positionMs - a.positionMs
-        if (span <= 0L || a.count == 0 || b.count == 0) return a
+        if (span <= 0L || a.faces.isEmpty() || b.faces.isEmpty()) return a
         val t = ((ptsMs - a.positionMs).toFloat() / span).coerceIn(0f, 1f)
-        val boxes = a.boxes.copyOf()
-        val info = a.info.copyOf()
-        val used = BooleanArray(b.count)
-        for (i in 0 until a.count) {
+        val used = BooleanArray(b.faces.size)
+        val moved = a.faces.map { face ->
             var best = -1
             var bestIou = 0.1f
-            for (j in 0 until b.count) {
+            for (j in b.faces.indices) {
                 if (used[j]) continue
-                val iou = boxIou(a.boxes, i, b.boxes, j)
+                val iou = detectionIou(face, b.faces[j])
                 if (iou >= bestIou) { bestIou = iou; best = j }
             }
-            if (best < 0) continue
-            used[best] = true
-            for (k in 0 until 4) {
-                boxes[i * 4 + k] = a.boxes[i * 4 + k] + (b.boxes[best * 4 + k] - a.boxes[i * 4 + k]) * t
-                info[i * 4 + k] = a.info[i * 4 + k] + (b.info[best * 4 + k] - a.info[i * 4 + k]) * t
+            if (best < 0) face else {
+                used[best] = true
+                val other = b.faces[best]
+                face.copy(
+                    left = face.left + (other.left - face.left) * t,
+                    top = face.top + (other.top - face.top) * t,
+                    right = face.right + (other.right - face.right) * t,
+                    bottom = face.bottom + (other.bottom - face.bottom) * t
+                )
             }
         }
-        return SmartProtectionMaskEntry(a.positionMs, a.id, a.count, boxes, info, a.grid)
+        val grid = paintGrid(a.bodyGrid.copyOf(), moved, a.accurate, a.frameWidth, a.frameHeight)
+        return SmartProtectionMaskEntry(a.positionMs, a.id, 0, FloatArray(0), FloatArray(0), grid, faces = moved,
+            bodyGrid = a.bodyGrid, frameWidth = a.frameWidth, frameHeight = a.frameHeight, accurate = a.accurate)
+    }
+
+    /** Widens a face box by [FACE_MARGIN] on each side, clamped to the frame. */
+    private fun expandFace(detection: SmartProtectionDetector.Detection): SmartProtectionDetector.Detection {
+        val marginX = (detection.right - detection.left) * FACE_MARGIN
+        val marginY = (detection.bottom - detection.top) * FACE_MARGIN
+        return detection.copy(
+            left = (detection.left - marginX).coerceIn(0f, 1f),
+            top = (detection.top - marginY).coerceIn(0f, 1f),
+            right = (detection.right + marginX).coerceIn(0f, 1f),
+            bottom = (detection.bottom + marginY).coerceIn(0f, 1f)
+        )
+    }
+
+    private fun detectionIou(a: SmartProtectionDetector.Detection, b: SmartProtectionDetector.Detection): Float {
+        val inter = (minOf(a.right, b.right) - maxOf(a.left, b.left)).coerceAtLeast(0f) *
+            (minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)).coerceAtLeast(0f)
+        val union = (a.right - a.left) * (a.bottom - a.top) + (b.right - b.left) * (b.bottom - b.top) - inter
+        return if (union <= 0f) 0f else inter / union
     }
 
     private fun boxIou(a: FloatArray, ai: Int, b: FloatArray, bi: Int): Float {
@@ -264,7 +276,7 @@ private class SmartProtectionGpuProgram(
     private var textureWidth = 1
     private var textureHeight = 1
     private var uploadedImageGeneration = -1
-    private var uploadedEntryId = -2
+    private var uploadedEntry: SmartProtectionMaskEntry? = null
     private var configured = false
 
     init {
@@ -376,9 +388,9 @@ private class SmartProtectionGpuProgram(
         val snapshot = state.snapshot()
         val entry = state.maskFor(presentationTimeUs)
         if (entry.id >= 0) reportEntry(entry, presentationTimeUs)
-        if (entry.id != uploadedEntryId) {
+        if (entry !== uploadedEntry) {
             uploadTexture(textureIds[0], SmartProtectionGpuState.MASK_SIZE, SmartProtectionGpuState.MASK_SIZE, entry.grid)
-            uploadedEntryId = entry.id
+            uploadedEntry = entry
         }
         if (snapshot.imageGeneration != uploadedImageGeneration) {
             uploadTexture(textureIds[1], snapshot.imageWidth, snapshot.imageHeight, snapshot.imageRgba)
