@@ -4087,9 +4087,24 @@ private fun InAppVideoPlayer(
             Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         player.setPlaybackSpeed(playbackSpeed)
         val savedTarget = savedPositions[video.uri.toString()] ?: 0L
-        player.seekTo(savedTarget)
-        AppDiagnostics.recordInformation(context, "Smart Protection", "Seek to saved position",
-            "The video opened at a saved position", "target_ms=$savedTarget; player=${System.identityHashCode(player)}")
+        if (savedTarget > 0L) {
+            // Seek only once the player is READY: a seek issued straight after prepare() was lost on device.
+            val seekListener = object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState != Player.STATE_READY) return
+                    player.removeListener(this)
+                    if (player.currentMediaItem?.localConfiguration?.uri != video.uri) return
+                    val beforeMs = player.currentPosition
+                    player.seekTo(savedTarget)
+                    AppDiagnostics.recordInformation(context, "Smart Protection", "Seek to saved position",
+                        "The video opened at a saved position",
+                        "target_ms=$savedTarget; before_ms=$beforeMs; player=${System.identityHashCode(player)}")
+                }
+            }
+            player.addListener(seekListener)
+        } else {
+            player.seekTo(0L)
+        }
         val currentVolume = mediaVolumePercent(context)
         val latestPreferences = latestPlayerPreferences.value
         val suppressForExternalAudio = latestPreferences.disableWarningWhenHeadphones && latestExternalAudioConnected.value
