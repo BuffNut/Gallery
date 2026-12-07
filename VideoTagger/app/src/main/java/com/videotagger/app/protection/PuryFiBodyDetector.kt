@@ -48,7 +48,13 @@ class PuryFiBodyDetector(context: Context, modelFile: File, forceCpu: Boolean) :
             session.run(mapOf(INPUT_NAME to tensor)).use { result ->
                 val boxes = floatsOf(result.get(BOXES_OUTPUT).orElseThrow { IllegalStateException("Missing $BOXES_OUTPUT") })
                 val scores = floatsOf(result.get(SCORES_OUTPUT).orElseThrow { IllegalStateException("Missing $SCORES_OUTPUT") })
-                decoder.decodeAgnostic(boxes, scores, channels).filter { it.score >= threshold }.map { detection ->
+                // Same result as decodeAgnostic(boxes, scores, channels): NMS over all classes, then the enabled ones.
+                val all = decoder.decodeAgnostic(boxes, scores)
+                val enabled = all.filter { it.channel in channels }
+                val kept = enabled.filter { it.score >= threshold }
+                lastStats = summarize(scores, channels, threshold, all.size, enabled.size, kept.size,
+                    enabled.maxByOrNull { it.score })
+                kept.map { detection ->
                     SmartProtectionDetector.Detection(
                         label = if (detection.channel in PuryFiDecoder.FACE_CHANNELS) "face" else detection.label,
                         confidence = detection.score,
@@ -72,6 +78,24 @@ class PuryFiBodyDetector(context: Context, modelFile: File, forceCpu: Boolean) :
             input[i * 3 + 1] = ((p shr 8) and 0xff) / 255f
             input[i * 3 + 2] = (p and 0xff) / 255f
         }
+    }
+
+    /** One-line summary of the last frame, for diagnostics. Empty until the first frame has run. */
+    @Volatile var lastStats: String = ""
+        private set
+
+    private fun summarize(scores: FloatArray, channels: Set<Int>, threshold: Float, all: Int, enabled: Int, kept: Int,
+                          best: PuryFiDecoder.Detection?): String {
+        var rawMax = 0f
+        var rawChannel = -1
+        for (anchor in 0 until PuryFiDecoder.ANCHOR_COUNT) for (channel in channels) {
+            val score = scores[anchor * PuryFiDecoder.CHANNEL_COUNT + channel]
+            if (score > rawMax) { rawMax = score; rawChannel = channel }
+        }
+        fun f(value: Float) = String.format(java.util.Locale.ROOT, "%.3f", value)
+        return "puryfi_threshold=${f(threshold)}; enabled_channels=${channels.size}; nms_all=$all; nms_enabled=$enabled; " +
+            "kept=$kept; raw_max_enabled=${f(rawMax)}:${if (rawChannel >= 0) PuryFiDecoder.CHANNELS[rawChannel] else "none"}; " +
+            "best=${best?.let { "${it.label}:${f(it.score)}" } ?: "none"}"
     }
 
     private fun floatsOf(value: OnnxValue): FloatArray {

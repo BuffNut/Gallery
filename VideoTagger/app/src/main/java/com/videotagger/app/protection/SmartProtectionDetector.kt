@@ -85,6 +85,7 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         val notices = ArrayList<String>()
         var usedSegmentation = false
         var yoloMs = 0L
+        var puryFiStats = ""
         var faceMs = 0L
         val usePuryFi = SmartProtectionTuning.bodyDetector == BodyDetectorKind.PURYFI
         val segmentationSpecs = if (usePuryFi) emptyMap() else SmartProtectionModelManager.modelsFor(enabledCategories).groupBy { it.fileName }
@@ -179,6 +180,7 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
                 detector.detect(frame, threshold, puryFiBodyLabels, includeFace)
             }
             detections += puryFiResults
+            puryFiStats = puryFiBodyDetector?.lastStats.orEmpty()
             yoloMs = (System.nanoTime() - puryFiStarted) / 1_000_000L
         }
         if (!usePuryFi && boxCategories.isNotEmpty()) {
@@ -257,7 +259,8 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         Result(frame.width, frame.height, detections, (System.nanoTime() - started) / 1_000_000L,
             usedSegmentation = usedSegmentation, executionProvider = providers.joinToString(" + ").ifBlank { "CPU" },
             segmentationNotice = notices.distinct().takeIf { it.isNotEmpty() }?.joinToString(" · "),
-            stageTimings = "yolo_ms=$yoloMs; face_ms=$faceMs; face_accurate=${SmartProtectionTuning.faceAccurate}; min_face=${SmartProtectionTuning.faceMinSizeFraction}")
+            stageTimings = "yolo_ms=$yoloMs; face_ms=$faceMs; face_accurate=${SmartProtectionTuning.faceAccurate}; min_face=${SmartProtectionTuning.faceMinSizeFraction}" +
+                if (puryFiStats.isNotEmpty()) "; $puryFiStats" else "")
     }
 
     /** Converts ML Kit's face-oval contour to a compact pixel mask; other faces fall back to their detector box. */
