@@ -59,6 +59,13 @@ class SmartProtectionGpuState {
     }
 
     /** Increases on each seek or video change. Results captured under an older value are discarded. */
+    private val interpolationSteps = 32f
+    private var interpolationKey = Long.MIN_VALUE
+    private var interpolated: SmartProtectionMaskEntry? = null
+    private var scratchGrid: ByteArray? = null
+    private var rebuilds = 0L
+    private var rebuildNanos = 0L
+
     @Volatile var currentGeneration: Int = 0
         private set
 
@@ -150,6 +157,9 @@ class SmartProtectionGpuState {
      * made from a frame up to [LOOKAHEAD_MS] ahead is accepted when nothing older exists. Frames with no
      * matching detection get no boxes.
      */
+    @Synchronized internal fun rebuildSummary(): String =
+        "mask_rebuilds=$rebuilds; mask_rebuild_ms_total=${rebuildNanos / 1_000_000L}"
+
     @Synchronized internal fun timelineSummary(): String =
         if (timeline.isEmpty()) "timeline=empty"
         else "timeline_entries=${timeline.size}; first_pos_ms=${timeline.first().positionMs}; last_pos_ms=${timeline.last().positionMs}"
@@ -182,6 +192,10 @@ class SmartProtectionGpuState {
         val span = b.positionMs - a.positionMs
         if (span <= 0L || a.faces.isEmpty() || b.faces.isEmpty()) return a
         val t = ((ptsMs - a.positionMs).toFloat() / span).coerceIn(0f, 1f)
+        // Interpolated masks only change every 1/interpolationSteps of a sample interval; reuse the last one.
+        val step = Math.round(t * interpolationSteps)
+        val key = ((a.id.toLong() * 100_000L + b.id) * 64L) + step
+        interpolated?.let { if (key == interpolationKey) return it }
         val used = BooleanArray(b.faces.size)
         val moved = a.faces.map { face ->
             var best = -1
@@ -202,9 +216,18 @@ class SmartProtectionGpuState {
                 )
             }
         }
-        val grid = paintGrid(a.bodyGrid.copyOf(), moved, a.accurate, a.frameWidth, a.frameHeight)
-        return SmartProtectionMaskEntry(a.positionMs, a.id, 0, FloatArray(0), FloatArray(0), grid, faces = moved,
+        val size = SmartProtectionGpuState.MASK_SIZE * SmartProtectionGpuState.MASK_SIZE * 4
+        val grid = scratchGrid?.takeIf { it.size == size } ?: ByteArray(size).also { scratchGrid = it }
+        val started = System.nanoTime()
+        System.arraycopy(a.bodyGrid, 0, grid, 0, size)
+        paintGrid(grid, moved, a.accurate, a.frameWidth, a.frameHeight)
+        rebuildNanos += System.nanoTime() - started
+        rebuilds++
+        val entry = SmartProtectionMaskEntry(a.positionMs, a.id, 0, FloatArray(0), FloatArray(0), grid, faces = moved,
             bodyGrid = a.bodyGrid, frameWidth = a.frameWidth, frameHeight = a.frameHeight, accurate = a.accurate)
+        interpolated = entry
+        interpolationKey = key
+        return entry
     }
 
     /** Widens a face box by [FACE_MARGIN] on each side, clamped to the frame. */
@@ -427,7 +450,7 @@ private class SmartProtectionGpuProgram(
             lastTimingLogMs = nowMs
             AppDiagnostics.recordInformation(appContext, "Smart Protection", "GPU frame timing",
                 "Frame timestamp while the censor effect runs", "frame_pts_ms=${presentationTimeUs / 1000L}; " +
-                    "entry_found=${entry.id >= 0}; " + state.timelineSummary())
+                    "entry_found=${entry.id >= 0}; " + state.timelineSummary() + "; " + state.rebuildSummary())
         }
         if (!firstFrameLogged) {
             firstFrameLogged = true
