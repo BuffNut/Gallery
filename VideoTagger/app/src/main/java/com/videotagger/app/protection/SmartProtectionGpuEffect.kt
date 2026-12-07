@@ -125,6 +125,10 @@ class SmartProtectionGpuState {
      * made from a frame up to [LOOKAHEAD_MS] ahead is accepted when nothing older exists. Frames with no
      * matching detection get no boxes.
      */
+    @Synchronized internal fun timelineSummary(): String =
+        if (timeline.isEmpty()) "timeline=empty"
+        else "timeline_entries=${timeline.size}; first_pos_ms=${timeline.first().positionMs}; last_pos_ms=${timeline.last().positionMs}"
+
     @Synchronized internal fun maskFor(presentationTimeUs: Long): SmartProtectionMaskEntry {
         val ptsMs = presentationTimeUs / 1000L
         for (i in timeline.indices.reversed()) {
@@ -365,6 +369,7 @@ private class SmartProtectionGpuProgram(
     }
 
     private var lastEntryLogMs = 0L
+    private var firstFrameLogged = false
 
     /**
      * Diagnostics for detections on screen. Logs, at most every 2 s, the frames drawn with a detection entry:
@@ -387,6 +392,12 @@ private class SmartProtectionGpuProgram(
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
         val snapshot = state.snapshot()
         val entry = state.maskFor(presentationTimeUs)
+        if (!firstFrameLogged) {
+            firstFrameLogged = true
+            AppDiagnostics.recordInformation(appContext, "Smart Protection", "GPU first frame",
+                "First frame drawn by the censor effect", "frame_pts_ms=${presentationTimeUs / 1000L}; " +
+                    state.timelineSummary())
+        }
         if (entry.id >= 0) reportEntry(entry, presentationTimeUs)
         if (entry !== uploadedEntry) {
             uploadTexture(textureIds[0], SmartProtectionGpuState.MASK_SIZE, SmartProtectionGpuState.MASK_SIZE, entry.grid)

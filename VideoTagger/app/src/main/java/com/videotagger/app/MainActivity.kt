@@ -3461,6 +3461,7 @@ private fun SmartProtectionOverlay(
         // Detection runs off the main thread; capture keeps sampling while it works.
         var samples = 0
         var misses = 0
+        var firstSampleLogged = false
         var errorCount = 0
         var sizeWaitLogged = false
         val worker = launch(Dispatchers.Default) {
@@ -3490,6 +3491,11 @@ private fun SmartProtectionOverlay(
                     val videoSpace = PuryFiGeometry.mapToVideoFrame(currentDetections, captured.videoAspect,
                         frame.width.toFloat() / frame.height, captured.resizeMode)
                     gpuState.setDetections(videoSpace, settings.areaMode == "ACCURATE", frame.width, frame.height, captured.positionMs)
+                    if (!firstSampleLogged) {
+                        firstSampleLogged = true
+                        AppDiagnostics.recordInformation(context, "Smart Protection", "First sample",
+                            "First detection sample of this run", "sample_pos_ms=${captured.positionMs}; loop=$loopId; player=${System.identityHashCode(playbackPlayer)}")
+                    }
                     withContext(Dispatchers.Main) {
                         detections = currentDetections
                         inferenceTimeMs = result.elapsedMs
@@ -4000,7 +4006,10 @@ private fun InAppVideoPlayer(
         player.repeatMode = if (repeatCurrentState.value)
             Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         player.setPlaybackSpeed(playbackSpeed)
-        player.seekTo(savedPositions[video.uri.toString()] ?: 0L)
+        val savedTarget = savedPositions[video.uri.toString()] ?: 0L
+        player.seekTo(savedTarget)
+        AppDiagnostics.recordInformation(context, "Smart Protection", "Seek to saved position",
+            "The video opened at a saved position", "target_ms=$savedTarget; player=${System.identityHashCode(player)}")
         val currentVolume = mediaVolumePercent(context)
         val latestPreferences = latestPlayerPreferences.value
         val suppressForExternalAudio = latestPreferences.disableWarningWhenHeadphones && latestExternalAudioConnected.value
