@@ -3753,7 +3753,8 @@ private class SmartFramePool(private val maxFree: Int = 3) {
 
 private fun tightenCensorBounds(frame: Bitmap, detections: List<SmartProtectionDetector.Detection>): List<SmartProtectionDetector.Detection> =
     detections.map { detection ->
-        if (detection.mask != null) return@map detection
+        // Faces keep their detected size: shrinking them left small faces partly uncovered.
+        if (detection.mask != null || detection.label == "face") return@map detection
         val left = (detection.left * frame.width).toInt().coerceIn(0, frame.width - 1)
         val top = (detection.top * frame.height).toInt().coerceIn(0, frame.height - 1)
         val right = (detection.right * frame.width).toInt().coerceIn(left + 1, frame.width)

@@ -80,10 +80,14 @@ class SmartProtectionGpuState {
         val boxes = FloatArray(count * 4)
         val info = FloatArray(count * 4)
         faces.forEachIndexed { i, detection ->
-            val left = detection.left.coerceIn(0f, 1f)
-            val right = detection.right.coerceIn(left + 0.001f, 1f)
-            val top = detection.top.coerceIn(0f, 1f)
-            val bottom = detection.bottom.coerceIn(top + 0.001f, 1f)
+            // Each box is applied a few hundred ms after the frame it came from, and faces are small and move.
+            // A margin around the detected face keeps it covered in that gap.
+            val marginX = (detection.right - detection.left) * FACE_MARGIN
+            val marginY = (detection.bottom - detection.top) * FACE_MARGIN
+            val left = (detection.left - marginX).coerceIn(0f, 1f)
+            val right = (detection.right + marginX).coerceIn(left + 0.001f, 1f)
+            val top = (detection.top - marginY).coerceIn(0f, 1f)
+            val bottom = (detection.bottom + marginY).coerceIn(top + 0.001f, 1f)
             // Texture rows run bottom-up, so flip the vertical range.
             boxes[i * 4] = left
             boxes[i * 4 + 1] = 1f - bottom
@@ -232,6 +236,9 @@ class SmartProtectionGpuState {
     companion object {
         const val MASK_SIZE = 256
         private const val MAX_REGIONS = 40
+
+        /** Extra room on each side of a face box, as a fraction of the face's width and height. */
+        private const val FACE_MARGIN = 0.15f
         private const val MAX_TIMELINE = 8
         private const val LOOKAHEAD_MS = 100L
         private const val MAX_IMAGE_DIMENSION = 1024
@@ -366,7 +373,10 @@ private class SmartProtectionGpuProgram(
         AppDiagnostics.recordInformation(appContext, "Smart Protection", "GPU censor entry",
             "A detection is applied to a drawn frame",
             "frame_pts_ms=${presentationTimeUs / 1000L}; entry_pos_ms=${entry.positionMs}; boxes=${entry.count}; " +
-                "mask_cells=$painted; entry_id=${entry.id}")
+                "mask_cells=$painted; entry_id=${entry.id}; " +
+                "box0_permille_lrbt=" + (if (entry.count > 0) (0 until 4).joinToString(",") {
+                    (entry.boxes[it] * 1000f).toInt().toString()
+                } else "none"))
     }
 
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
