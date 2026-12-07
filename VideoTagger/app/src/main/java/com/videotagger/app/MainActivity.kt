@@ -1942,6 +1942,13 @@ private fun LibraryScreen(
     visible: Boolean,
     onPlay: (List<VideoEntry>, Int) -> Unit
 ) {
+    // The Shorts player and its censor state live here, not in ShortsFeed, so switching library tabs keeps them.
+    val shortsContext = LocalContext.current
+    val shortsGpuState = remember { SmartProtectionGpuState() }
+    val shortsPlayer = remember { ExoPlayer.Builder(shortsContext).build().apply {
+        setVideoEffects(listOf(SmartProtectionGpuEffect(shortsGpuState)))
+    } }
+    DisposableEffect(shortsPlayer) { onDispose { shortsPlayer.release() } }
     var selectedSource by remember { mutableStateOf<Uri?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var sort by remember(galleryPreferences.sortOrder) {
@@ -2260,6 +2267,7 @@ private fun LibraryScreen(
                 onClose = { browserImmersive = false; currentTab = LibraryTab.FOLDERS })
         } else if (currentTab == LibraryTab.SHORTS) {
             ShortsFeed(
+                player = shortsPlayer, smartProtectionGpuState = shortsGpuState,
                 sources = sources, videos = videos, tags = tags,
                 preferences = shortsPreferences, filterRules = shortsFilterRules,
                 playerPreferences = playerPreferences,
@@ -7583,6 +7591,8 @@ private fun ShortsFeed(
     onSaveRule: (ShortsFilterRuleEntity) -> Unit,
     onClearRule: (String, String) -> Unit,
     onClose: () -> Unit,
+    player: ExoPlayer,
+    smartProtectionGpuState: SmartProtectionGpuState,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -7601,10 +7611,6 @@ private fun ShortsFeed(
         }
     }
     val externalAudioConnected = rememberExternalAudioOutputConnected()
-    val smartProtectionGpuState = remember { SmartProtectionGpuState() }
-    val player = remember { ExoPlayer.Builder(context).build().apply {
-        setVideoEffects(listOf(SmartProtectionGpuEffect(smartProtectionGpuState)))
-    } }
     LaunchedEffect(isActive) { if (!isActive) player.pause() }
     val animationScope = rememberCoroutineScope()
     var shortsDragOffset by remember { mutableFloatStateOf(0f) }
@@ -7712,7 +7718,6 @@ private fun ShortsFeed(
                 onSavePosition(video.uri.toString(), player.currentPosition.coerceAtLeast(0L))
             }
             player.removeListener(listener)
-            player.release()
         }
     }
     LaunchedEffect(shortsQueue, activeIndex) {
