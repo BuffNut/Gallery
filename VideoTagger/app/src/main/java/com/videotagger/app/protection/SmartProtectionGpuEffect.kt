@@ -58,6 +58,22 @@ class SmartProtectionGpuState {
         latestPresentationMs = ptsMs
     }
 
+    /** Increases on each seek or video change. Results captured under an older value are discarded. */
+    @Volatile var currentGeneration: Int = 0
+        private set
+
+    /** Wall-clock time after which the mask is cleared; Long.MAX_VALUE while results are arriving normally. */
+    private var clearDeadlineMs = Long.MAX_VALUE
+
+    @Synchronized fun bumpGeneration() {
+        currentGeneration++
+    }
+
+    /** After an inference failure, keeps the last mask for [holdMs], then clears it until a new result arrives. */
+    @Synchronized fun holdThenClear(holdMs: Long) {
+        clearDeadlineMs = System.currentTimeMillis() + holdMs
+    }
+
     @Volatile private var frame = SmartProtectionGpuFrame()
     private var maskGeneration = 0
     private var imageGeneration = 0
@@ -79,6 +95,7 @@ class SmartProtectionGpuState {
      */
     @Synchronized fun setDetections(detections: List<SmartProtectionDetector.Detection>, accurate: Boolean,
         frameWidth: Int = 1, frameHeight: Int = 1, positionMs: Long = Long.MIN_VALUE) {
+        clearDeadlineMs = Long.MAX_VALUE
         if (positionMs == Long.MIN_VALUE) {
             timeline.clear()
             return
@@ -138,6 +155,7 @@ class SmartProtectionGpuState {
         else "timeline_entries=${timeline.size}; first_pos_ms=${timeline.first().positionMs}; last_pos_ms=${timeline.last().positionMs}"
 
     @Synchronized internal fun maskFor(presentationTimeUs: Long): SmartProtectionMaskEntry {
+        if (System.currentTimeMillis() >= clearDeadlineMs) return emptyMask
         val ptsMs = presentationTimeUs / 1000L
         for (i in timeline.indices.reversed()) {
             if (timeline[i].positionMs <= ptsMs) {

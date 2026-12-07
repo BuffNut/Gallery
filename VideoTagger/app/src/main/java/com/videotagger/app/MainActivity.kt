@@ -3480,7 +3480,8 @@ private fun SmartProtectionOverlay(
                     val inView = if (region == null) result.detections
                         else PuryFiGeometry.regionToView(result.detections, region, frame.width, frame.height)
                     val refineStarted = System.nanoTime()
-                    val refinedDetections = tightenCensorBounds(frame, inView)
+                    // Masks are not shrunk: shrinking uncovered body parts. Only the detector output is used.
+                    val refinedDetections = inView
                     val refineMs = (System.nanoTime() - refineStarted) / 1_000_000L
                     samples++
                     if (refinedDetections.isEmpty()) misses++
@@ -3490,7 +3491,9 @@ private fun SmartProtectionOverlay(
                     // Tagged with the frame's playback position so the GPU effect shows it on the matching frame.
                     val videoSpace = PuryFiGeometry.mapToVideoFrame(currentDetections, captured.videoAspect,
                         frame.width.toFloat() / frame.height, captured.resizeMode)
-                    gpuState.setDetections(videoSpace, settings.areaMode == "ACCURATE", frame.width, frame.height, captured.positionMs)
+                    if (captured.generation == gpuState.currentGeneration) {
+                        gpuState.setDetections(videoSpace, settings.areaMode == "ACCURATE", frame.width, frame.height, captured.positionMs)
+                    }
                     if (!firstSampleLogged) {
                         firstSampleLogged = true
                         AppDiagnostics.recordInformation(context, "Smart Protection", "First sample",
@@ -3514,6 +3517,7 @@ private fun SmartProtectionOverlay(
                     if (failure is kotlinx.coroutines.CancellationException) throw failure
                     errorCount++
                     tracks.clear()
+                    gpuState.holdThenClear(SMART_ERROR_HOLD_MS)
                     withContext(Dispatchers.Main) {
                         error = failure.message ?: "Detector could not analyze this frame"
                         detections = emptyList()
@@ -3543,6 +3547,7 @@ private fun SmartProtectionOverlay(
                         (positionDelta < -120L || positionDelta > 2_000L)
                     if (seekDiscontinuity) {
                         detections = emptyList()
+                        gpuState.bumpGeneration()
                         gpuState.setDetections(emptyList(), settings.areaMode == "ACCURATE")
                         tracks.clear()
                     }
@@ -3586,7 +3591,8 @@ private fun SmartProtectionOverlay(
                             } else {
                                 lastAnalyzedPositionMs = positionMs
                                 val videoAspect: Float = sampleAspect
-                                if (!frames.trySend(SmartCapturedFrame(target, gpuState.latestPresentationMs.takeIf { it >= 0L } ?: positionMs, videoAspect, settings.resizeMode)).isSuccess) pool.release(target)
+                                if (!frames.trySend(SmartCapturedFrame(target, gpuState.latestPresentationMs.takeIf { it >= 0L } ?: positionMs, videoAspect, settings.resizeMode,
+                                    gpuState.currentGeneration)).isSuccess) pool.release(target)
                             }
                         } catch (failure: Exception) {
                             if (failure is kotlinx.coroutines.CancellationException) throw failure
@@ -3738,7 +3744,8 @@ private fun videoAspectOf(videoSize: androidx.media3.common.VideoSize): Float {
     return if (videoSize.unappliedRotationDegrees % 180 != 0) 1f / aspect else aspect
 }
 
-private class SmartCapturedFrame(val bitmap: Bitmap, val positionMs: Long, val videoAspect: Float, val resizeMode: Int)
+private class SmartCapturedFrame(val bitmap: Bitmap, val positionMs: Long, val videoAspect: Float, val resizeMode: Int,
+    val generation: Int = 0)
 
 /** Reuses capture bitmaps so each sample doesn't allocate a new full-frame bitmap. */
 private class SmartFramePool(private val maxFree: Int = 3) {
@@ -3765,47 +3772,8 @@ private class SmartFramePool(private val maxFree: Int = 3) {
     }
 }
 
-private fun tightenCensorBounds(frame: Bitmap, detections: List<SmartProtectionDetector.Detection>): List<SmartProtectionDetector.Detection> =
-    detections.map { detection ->
-        // Faces keep their detected size: shrinking them left small faces partly uncovered.
-        if (detection.mask != null || detection.label == "face") return@map detection
-        val left = (detection.left * frame.width).toInt().coerceIn(0, frame.width - 1)
-        val top = (detection.top * frame.height).toInt().coerceIn(0, frame.height - 1)
-        val right = (detection.right * frame.width).toInt().coerceIn(left + 1, frame.width)
-        val bottom = (detection.bottom * frame.height).toInt().coerceIn(top + 1, frame.height)
-        fun edgeStrength(isVertical: Boolean, edge: Int, sample: Int, positive: Boolean): Int {
-            val x = if (isVertical) edge else sample
-            val y = if (isVertical) sample else edge
-            // Clamp: the edge may sit on the last row or column, so x+1 / y+1 can fall outside the frame.
-            fun pixel(px: Int, py: Int): Int = frame.getPixel(px.coerceIn(0, frame.width - 1), py.coerceIn(0, frame.height - 1))
-            val a = pixel(if (positive) x - 1 else x, if (positive) y - 1 else y)
-            val b = pixel(if (positive) x else x + 1, if (positive) y else y + 1)
-            return kotlin.math.abs(android.graphics.Color.red(a) - android.graphics.Color.red(b)) +
-                kotlin.math.abs(android.graphics.Color.green(a) - android.graphics.Color.green(b)) +
-                kotlin.math.abs(android.graphics.Color.blue(a) - android.graphics.Color.blue(b))
-        }
-        fun refine(start: Int, end: Int, isVertical: Boolean, positive: Boolean): Int {
-            val span = end - start
-            val maxInset = (span * 0.08f).toInt()
-            val minimumInset = maxOf(2, (span * 0.015f).toInt())
-            if (maxInset <= minimumInset) return start
-            val samples = (1..5).map { start + span * it / 6 }
-            for (inset in minimumInset..maxInset) {
-                val edge = if (positive) end - inset else start + inset
-                val strongEdges = samples.count { edgeStrength(isVertical, edge, it, positive) >= 60 }
-                if (strongEdges >= 4) return if (positive) end - inset else start + inset
-            }
-            return start
-        }
-        val newLeft = refine(left, right, true, false)
-        val refinedRight = refine(left, right, true, true)
-        val newRight = if (refinedRight != left) refinedRight else right
-        val newTop = refine(top, bottom, false, false)
-        val newBottomCandidate = refine(top, bottom, false, true)
-        val newBottom = if (newBottomCandidate != top) newBottomCandidate else bottom
-        detection.copy(left = newLeft.toFloat() / frame.width, top = newTop.toFloat() / frame.height,
-            right = newRight.toFloat() / frame.width, bottom = newBottom.toFloat() / frame.height)
-    }
+/** After an inference failure, the last censor mask is held this long, then cleared until a new result arrives. */
+private const val SMART_ERROR_HOLD_MS = 500L
 
 private fun smoothCensorDetections(
     previous: List<SmartProtectionDetector.Detection>,
