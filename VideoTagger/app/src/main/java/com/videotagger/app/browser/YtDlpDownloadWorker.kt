@@ -41,6 +41,7 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
         val referer = inputData.getString(KEY_REFERER).orEmpty()
         val cookieFile = inputData.getString(KEY_COOKIE_FILE).orEmpty()
         val staging = File(applicationContext.cacheDir, "yt-dlp/$id")
+        var retryScheduled = false
         val parsedUrl = runCatching { android.net.Uri.parse(url) }.getOrNull()
         if (parsedUrl == null || parsedUrl.scheme !in setOf("http", "https") || parsedUrl.host.isNullOrBlank()) return failure("The selected media page has an invalid web address.")
         if (formatId.length > 256 || formatId.isBlank()) return failure("The selected video format is invalid.")
@@ -55,6 +56,7 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
                 setProgress(Data.Builder().putString("status_text", "Waiting for a working internet connection")
                     .putInt("progress", 0).putString(KEY_TITLE, title).build())
                 if (runAttemptCount >= MAX_NETWORK_RETRIES) return failure("No working internet connection is available after several retries.")
+                retryScheduled = true
                 return Result.retry()
             }
             if (!staging.exists() && !staging.mkdirs()) return failure("Could not create a temporary download folder.")
@@ -77,6 +79,7 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
                         "A temporary network failure will be retried", details = message)
                     setProgress(Data.Builder().putString("status_text", "Network error; retrying")
                         .putInt("progress", 0).putString(KEY_TITLE, title).build())
+                    retryScheduled = true
                     return Result.retry()
                 }
                 return failure(message)
@@ -183,15 +186,18 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
             if (isRetryableNetworkError(error.message.orEmpty()) && runAttemptCount < MAX_NETWORK_RETRIES) {
                 setProgress(Data.Builder().putString("status_text", "Network error; retrying")
                     .putInt("progress", 0).putString(KEY_TITLE, title).build())
+                retryScheduled = true
                 return Result.retry()
             }
             failure(error.message ?: "The download failed.")
         } finally {
             staging.deleteRecursively()
+            if (!retryScheduled && cookieFile.isNotBlank()) File(cookieFile).delete()
         }
     }
 
     private fun failure(message: String): Result {
+        inputData.getString(KEY_COOKIE_FILE)?.takeIf { it.isNotBlank() }?.let { File(it).delete() }
         if (message.isNotBlank()) Log.e(LOG_TAG, "Download failed: $message")
         AppDiagnostics.recordError(applicationContext, "Downloads", "yt-dlp background transfer", "Download failed: $message",
             contextDetails = "workId=$id; attempt=$runAttemptCount; selected kind=${inputData.getString(KEY_KIND).orEmpty()}; media address and cookies omitted.")

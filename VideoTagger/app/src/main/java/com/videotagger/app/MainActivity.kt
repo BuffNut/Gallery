@@ -197,6 +197,9 @@ import com.videotagger.app.diagnostics.DiagnosticEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -207,6 +210,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.sync.withLock
 import kotlin.coroutines.coroutineContext
 import kotlin.math.max
 import kotlin.math.roundToLong
@@ -245,9 +249,24 @@ private data class VideoMetadata(
     val bitrate: Int? = null, val frameRate: Float? = null, val videoCodec: String? = null,
     val audioCodec: String? = null, val audioBitrate: Int? = null
 )
+private fun VideoEntry.withMetadata(metadata: VideoMetadata): VideoEntry = copy(
+    durationMs = metadata.durationMs,
+    width = metadata.width,
+    height = metadata.height,
+    hasAudio = metadata.hasAudio,
+    aspectRatio = metadata.aspectRatio,
+    automaticTags = metadata.automaticTags,
+    mimeType = metadata.mimeType,
+    bitrate = metadata.bitrate,
+    frameRate = metadata.frameRate,
+    videoCodec = metadata.videoCodec,
+    audioCodec = metadata.audioCodec,
+    audioBitrate = metadata.audioBitrate
+)
 private data class TrackMetadata(val videoCodec: String?, val audioCodec: String?, val frameRate: Float?, val audioBitrate: Int?)
 private data class DuplicateGroup(val size: Long, val videos: List<VideoEntry>)
 private enum class LibraryTab { FOLDERS, SHORTS, TAGS, QUEUE, BROWSER }
+private const val SCAN_METADATA_PARALLELISM = 2
 private enum class OrientationFilter { ANY, PORTRAIT, LANDSCAPE, SQUARE }
 private enum class AudioFilter { ANY, WITH_AUDIO, WITHOUT_AUDIO }
 private enum class ResolutionFilter(val minHeight: Int) { ANY(0), HD(720), FULL_HD(1080), UHD(2160) }
@@ -405,9 +424,15 @@ private fun providerSupportsTrash(context: android.content.Context, uri: Uri): B
 }
 
 private object ThumbnailCache {
+    private const val MAX_THUMBNAIL_DIMENSION = 480
     private val foregroundDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(3)
     private val prefetchDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val writesSinceTrim = java.util.concurrent.atomic.AtomicInteger()
+    private class LoadLock {
+        val mutex = kotlinx.coroutines.sync.Mutex()
+        var users = 0
+    }
+    private val loadLocks = HashMap<String, LoadLock>()
     private val cache = object : LruCache<String, Bitmap>(
         (Runtime.getRuntime().maxMemory() / 24 / 1024).toInt().coerceIn(16 * 1024, 48 * 1024)
     ) {
@@ -417,68 +442,107 @@ private object ThumbnailCache {
     fun get(key: String): Bitmap? = cache.get(key)
     fun put(key: String, bitmap: Bitmap) { cache.put(key, bitmap) }
 
+    private fun retainLoadLock(key: String): LoadLock = synchronized(loadLocks) {
+        loadLocks.getOrPut(key) { LoadLock() }.also { it.users++ }
+    }
+
+    private fun releaseLoadLock(key: String, lock: LoadLock) = synchronized(loadLocks) {
+        lock.users--
+        if (lock.users == 0 && loadLocks[key] === lock) loadLocks.remove(key)
+    }
+
+    private fun decodeCachedThumbnail(file: File): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (max(bounds.outWidth / sample, bounds.outHeight / sample) > MAX_THUMBNAIL_DIMENSION) sample *= 2
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: return null
+        return fitThumbnail(decoded)
+    }
+
+    private fun fitThumbnail(bitmap: Bitmap): Bitmap {
+        val largestDimension = max(bitmap.width, bitmap.height)
+        if (largestDimension <= MAX_THUMBNAIL_DIMENSION) return bitmap
+        val scale = MAX_THUMBNAIL_DIMENSION.toFloat() / largestDimension
+        val scaled = Bitmap.createScaledBitmap(bitmap,
+            (bitmap.width * scale).toInt().coerceAtLeast(1), (bitmap.height * scale).toInt().coerceAtLeast(1), true)
+        if (scaled !== bitmap) bitmap.recycle()
+        return scaled
+    }
+
     suspend fun load(context: android.content.Context, video: VideoEntry, key: String, prefetchOnly: Boolean): Bitmap? =
         withContext(if (prefetchOnly) prefetchDispatcher else foregroundDispatcher) {
-            cache.get(key)?.let { return@withContext it }
-            val directory = File(context.cacheDir, "video-thumbnails").apply { if (!exists()) mkdirs() }
-            val diskFile = File(directory, "${key.sha256()}.jpg")
-            if (diskFile.isFile) {
-                val options = BitmapFactory.Options().apply { inSampleSize = 1 }
-                val diskBitmap = runCatching { BitmapFactory.decodeFile(diskFile.absolutePath, options) }.getOrNull()
-                if (diskBitmap != null) {
-                    diskFile.setLastModified(System.currentTimeMillis())
-                    cache.put(key, diskBitmap)
-                    return@withContext diskBitmap
-                }
-                diskFile.delete()
+            val loadLock = retainLoadLock(key)
+            try {
+                loadLock.mutex.withLock { loadUncached(context, video, key) }
+            } finally {
+                releaseLoadLock(key, loadLock)
             }
-            coroutineContext.ensureActive()
-            val providerThumbnail = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                runCatching { context.contentResolver.loadThumbnail(video.uri, android.util.Size(480, 480), null) }.getOrNull()
-            } else null
-            val decoded = providerThumbnail ?: runCatching {
-                val retriever = MediaMetadataRetriever()
-                try {
-                    if (video.uri.scheme == "file") retriever.setDataSource(video.uri.path!!)
-                    else retriever.setDataSource(context, video.uri)
-                    val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
-                    val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
-                    val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-                    val sourceWidth = if (rotation % 180 != 0) height else width
-                    val sourceHeight = if (rotation % 180 != 0) width else height
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && sourceWidth != null && sourceHeight != null &&
-                        sourceWidth > 0 && sourceHeight > 0) {
-                        val scale = minOf(1f, 480f / max(sourceWidth, sourceHeight))
-                        retriever.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                            (sourceWidth * scale).toInt().coerceAtLeast(1), (sourceHeight * scale).toInt().coerceAtLeast(1))
-                    } else {
-                        retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { source ->
-                            val scale = minOf(1f, 480f / max(source.width, source.height))
-                            if (scale >= 1f) source else Bitmap.createScaledBitmap(source,
-                                (source.width * scale).toInt().coerceAtLeast(1), (source.height * scale).toInt().coerceAtLeast(1), true)
-                                .also { if (it !== source) source.recycle() }
-                        }
-                    }
-                } finally { retriever.release() }
-            }.getOrNull()
-            coroutineContext.ensureActive()
-            decoded?.let { bitmap ->
-                cache.put(key, bitmap)
-                val temp = File(directory, "${diskFile.name}.tmp")
-                runCatching {
-                    FileOutputStream(temp).use { output ->
-                        bitmap.compress(Bitmap.CompressFormat.JPEG, 88, output)
-                        output.fd.sync()
-                    }
-                    if (!temp.renameTo(diskFile)) temp.delete()
-                }
-                if (writesSinceTrim.incrementAndGet() >= 24) {
-                    writesSinceTrim.set(0)
-                    trimDiskCache(directory)
-                }
-            }
-            decoded
         }
+
+    private suspend fun loadUncached(context: android.content.Context, video: VideoEntry, key: String): Bitmap? {
+        cache.get(key)?.let { return it }
+        val directory = File(context.cacheDir, "video-thumbnails").apply { if (!exists()) mkdirs() }
+        val diskFile = File(directory, "${key.sha256()}.jpg")
+        if (diskFile.isFile) {
+            val diskBitmap = runCatching { decodeCachedThumbnail(diskFile) }.getOrNull()
+            if (diskBitmap != null) {
+                diskFile.setLastModified(System.currentTimeMillis())
+                cache.put(key, diskBitmap)
+                return diskBitmap
+            }
+            diskFile.delete()
+        }
+        coroutineContext.ensureActive()
+        val providerThumbnail = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching { context.contentResolver.loadThumbnail(video.uri, android.util.Size(MAX_THUMBNAIL_DIMENSION, MAX_THUMBNAIL_DIMENSION), null) }
+                .getOrNull()?.let(::fitThumbnail)
+        } else null
+        val decoded = providerThumbnail ?: runCatching {
+            val retriever = MediaMetadataRetriever()
+            try {
+                if (video.uri.scheme == "file") retriever.setDataSource(video.uri.path!!)
+                else retriever.setDataSource(context, video.uri)
+                val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+                val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+                val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                val sourceWidth = if (rotation % 180 != 0) height else width
+                val sourceHeight = if (rotation % 180 != 0) width else height
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && sourceWidth != null && sourceHeight != null &&
+                    sourceWidth > 0 && sourceHeight > 0) {
+                    val scale = minOf(1f, MAX_THUMBNAIL_DIMENSION.toFloat() / max(sourceWidth, sourceHeight))
+                    retriever.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        (sourceWidth * scale).toInt().coerceAtLeast(1), (sourceHeight * scale).toInt().coerceAtLeast(1))
+                } else {
+                    retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { source ->
+                        val scale = minOf(1f, MAX_THUMBNAIL_DIMENSION.toFloat() / max(source.width, source.height))
+                        if (scale >= 1f) source else Bitmap.createScaledBitmap(source,
+                            (source.width * scale).toInt().coerceAtLeast(1), (source.height * scale).toInt().coerceAtLeast(1), true)
+                            .also { if (it !== source) source.recycle() }
+                    }
+                }
+            } finally { retriever.release() }
+        }.getOrNull()?.let(::fitThumbnail)
+        coroutineContext.ensureActive()
+        decoded?.let { bitmap ->
+            cache.put(key, bitmap)
+            val temp = File(directory, "${diskFile.name}.tmp")
+            runCatching {
+                FileOutputStream(temp).use { output ->
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 88, output)
+                    output.fd.sync()
+                }
+                if (!temp.renameTo(diskFile)) temp.delete()
+            }
+            if (writesSinceTrim.incrementAndGet() >= 24) {
+                writesSinceTrim.set(0)
+                trimDiskCache(directory)
+            }
+        }
+        return decoded
+    }
 
     private fun trimDiskCache(directory: File) {
         val files = directory.listFiles()?.filter { it.isFile && it.extension == "jpg" } ?: return
@@ -561,6 +625,7 @@ class MainActivity : ComponentActivity() {
     private var queuedVideos by mutableStateOf<List<VideoEntry>>(emptyList())
     private var isPlayingCustomQueue by mutableStateOf(false)
     private var scanJob: Job? = null
+    private var scanGeneration = 0
     private var tagBackupJob: Job? = null
 
     private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -763,18 +828,22 @@ class MainActivity : ComponentActivity() {
         }
         observeDatabase()
         hasAllFilesAccess = allFilesAccessGranted()
-        ensureBrowserDownloadsSource()
-        migrateLegacySourcesAndScan()
+        lifecycleScope.launch {
+            ensureBrowserDownloadsSource()
+            migrateLegacySourcesAndScan()
+        }
     }
 
-    private fun ensureBrowserDownloadsSource() {
-        lifecycleScope.launch {
-            val directory = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "GalleryDownloads")
+    private suspend fun ensureBrowserDownloadsSource() {
+        val directory = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "GalleryDownloads")
+        val sourceUri = Uri.fromFile(directory).toString()
+        if (allFilesAccessGranted()) {
             if (!directory.exists()) directory.mkdirs()
-            database.folderSourceDao().upsert(FolderSourceEntity(Uri.fromFile(directory).toString(), "Browser downloads"))
-            kotlinx.coroutines.delay(250)
-            if (hasAllFilesAccess) scanVideos()
+            database.folderSourceDao().upsert(FolderSourceEntity(sourceUri, "Browser downloads"))
+        } else {
+            database.folderSourceDao().delete(sourceUri)
         }
+        kotlinx.coroutines.delay(250)
     }
 
     override fun onResume() {
@@ -782,7 +851,11 @@ class MainActivity : ComponentActivity() {
         val granted = allFilesAccessGranted()
         if (hasAllFilesAccess != granted) {
             hasAllFilesAccess = granted
-            if (granted && ::database.isInitialized) scanVideos()
+            if (::database.isInitialized) lifecycleScope.launch {
+                ensureBrowserDownloadsSource()
+                sources = database.folderSourceDao().getAll().map { FolderSource(Uri.parse(it.uri), it.name) }
+                scanVideos()
+            }
         }
     }
 
@@ -916,18 +989,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun migrateLegacySourcesAndScan() {
-        lifecycleScope.launch {
-            val existing = database.folderSourceDao().getAll()
-            if (existing.isEmpty()) {
-                val legacy = loadLegacySources()
-                if (legacy.isNotEmpty()) {
-                    database.folderSourceDao().upsertAll(legacy.map { FolderSourceEntity(it.uri.toString(), it.name) })
-                }
+    private suspend fun migrateLegacySourcesAndScan() {
+        val existing = database.folderSourceDao().getAll()
+        if (existing.isEmpty()) {
+            val legacy = loadLegacySources()
+            if (legacy.isNotEmpty()) {
+                database.folderSourceDao().upsertAll(legacy.map { FolderSourceEntity(it.uri.toString(), it.name) })
             }
-            sources = database.folderSourceDao().getAll().map { FolderSource(Uri.parse(it.uri), it.name) }
-            scanVideos()
         }
+        sources = database.folderSourceDao().getAll().map { FolderSource(Uri.parse(it.uri), it.name) }
+        scanVideos()
     }
 
     private fun createTag(name: String) {
@@ -1048,7 +1119,7 @@ class MainActivity : ComponentActivity() {
                 val records = JSONArray()
                 taggedRows.forEachIndexed { index, row ->
                     coroutineContext.ensureActive()
-                    val hash = (if (row.available) hashVideoCancellable(Uri.parse(row.uri)) else row.contentHash)
+                    val hash = (if (row.available) row.contentHash ?: hashVideoCancellable(Uri.parse(row.uri)) else row.contentHash)
                         ?: if (row.available) error("Fingerprint unavailable for ${row.name}; backup canceled to avoid an unreliable restore") else null
                     if (hash != null && hash != row.contentHash) database.videoDao().updateContentHash(row.uri, hash)
                     val assignedNames = JSONArray()
@@ -1056,7 +1127,7 @@ class MainActivity : ComponentActivity() {
                     records.put(JSONObject().put("uri", row.uri).put("sha256", hash ?: "")
                         .put("name", row.name).put("size", row.size).put("durationMs", row.durationMs ?: JSONObject.NULL)
                         .put("source", row.sourceName).put("tags", assignedNames))
-                    backupProgressText = "Fingerprinting tagged videos · ${index + 1} of ${taggedRows.size}"
+                    backupProgressText = "Checking tagged videos · ${index + 1} of ${taggedRows.size}"
                 }
                 val pending = runCatching { JSONArray(getSharedPreferences("gallery_library", MODE_PRIVATE)
                     .getString("pending_tag_restore", "[]") ?: "[]") }.getOrDefault(JSONArray())
@@ -1308,18 +1379,6 @@ class MainActivity : ComponentActivity() {
                 val tagIds = database.tagDao().getAll().associate { it.name.lowercase() to it.id }
                 val activeRows = database.videoDao().getAll().filter { it.available }
                 val byUri = activeRows.associateBy { it.uri }
-                val currentHashes = HashMap<String, String>()
-                val byHash = HashMap<String, MutableList<VideoEntity>>()
-                activeRows.forEachIndexed { index, row ->
-                    val hash = hashVideoCancellable(Uri.parse(row.uri))?.also {
-                        database.videoDao().updateContentHash(row.uri, it)
-                    }
-                    if (!hash.isNullOrBlank()) {
-                        currentHashes[row.uri] = hash
-                        byHash.getOrPut(hash) { mutableListOf() }.add(row)
-                    }
-                    if (index % 10 == 0 || index == activeRows.lastIndex) backupProgressText = "Matching library videos · ${index + 1} of ${activeRows.size}"
-                }
                 val importedVideos = json.optJSONArray("videos") ?: JSONArray()
                 val previousPending = runCatching { JSONArray(getSharedPreferences("gallery_library", MODE_PRIVATE)
                     .getString("pending_tag_restore", "[]") ?: "[]") }.getOrDefault(JSONArray())
@@ -1331,6 +1390,30 @@ class MainActivity : ComponentActivity() {
                         val key = candidate.optString("sha256").ifBlank { candidate.optString("uri") }
                         if (seenCandidates.add(key)) restoreCandidates.put(candidate)
                     }
+                val expectedHashes = (0 until restoreCandidates.length()).mapNotNull { index ->
+                    restoreCandidates.optJSONObject(index)?.optString("sha256")?.takeIf { it.isNotBlank() }
+                }.toSet()
+                val candidateSizes = (0 until restoreCandidates.length()).mapNotNull { index ->
+                    restoreCandidates.optJSONObject(index)?.takeIf { it.optString("sha256").isNotBlank() }
+                        ?.optLong("size", -1L)?.takeIf { it >= 0L }
+                }.toSet()
+                val rowsToIndex = activeRows.filter { row ->
+                    expectedHashes.isNotEmpty() && (
+                        row.contentHash?.let { it in expectedHashes } == true || candidateSizes.isEmpty() || row.size in candidateSizes
+                    )
+                }
+                val currentHashes = HashMap<String, String>()
+                val byHash = HashMap<String, MutableList<VideoEntity>>()
+                rowsToIndex.forEachIndexed { index, row ->
+                    val hash = row.contentHash ?: hashVideoCancellable(Uri.parse(row.uri))?.also {
+                        database.videoDao().updateContentHash(row.uri, it)
+                    }
+                    if (!hash.isNullOrBlank()) {
+                        currentHashes[row.uri] = hash
+                        byHash.getOrPut(hash) { mutableListOf() }.add(row)
+                    }
+                    if (index % 10 == 0 || index == rowsToIndex.lastIndex) backupProgressText = "Matching library videos · ${index + 1} of ${rowsToIndex.size}"
+                }
                 val unresolved = JSONArray()
                 var restoredCount = 0
                 for (i in 0 until restoreCandidates.length()) {
@@ -1616,13 +1699,14 @@ class MainActivity : ComponentActivity() {
 
     private fun scanVideos() {
         scanJob?.cancel()
+        val generation = ++scanGeneration
         scanJob = lifecycleScope.launch {
             isScanning = true
             scannedCount = 0
             scanError = null
             if (sources.isEmpty()) {
                 database.videoDao().markAllUnavailable()
-                isScanning = false
+                if (generation == scanGeneration) isScanning = false
                 return@launch
             }
             try {
@@ -1632,6 +1716,7 @@ class MainActivity : ComponentActivity() {
                     .mapValues { (_, rows) -> rows.associate { it.folderUri to it.included } }
                 val result = withContext(Dispatchers.IO) {
                     val found = LinkedHashMap<String, VideoEntry>()
+                    val pendingMetadata = ArrayList<Pair<String, Boolean>>()
                     scanSources.forEach { source ->
                         coroutineContext.ensureActive()
                         val sourceRules = folderRules[source.uri.toString()].orEmpty()
@@ -1641,10 +1726,11 @@ class MainActivity : ComponentActivity() {
                             if (!root.canRead()) throw SecurityException("Storage access is unavailable")
                             suspend fun walk(folder: File, inheritedIncluded: Boolean) {
                                 coroutineContext.ensureActive()
+                                if (!folder.canRead()) throw SecurityException("Storage folder is unreadable")
                                 val folderUri = Uri.fromFile(folder)
                                 val included = if (folder.absolutePath == root.absolutePath) inheritedIncluded
                                     else sourceRules[folderUri.toString()] ?: inheritedIncluded
-                                folder.listFiles()?.forEach { file ->
+                                (folder.listFiles() ?: throw IllegalStateException("Storage folder could not be listed")).forEach { file ->
                                     coroutineContext.ensureActive()
                                     if (file.isDirectory) {
                                         walk(file, included)
@@ -1655,28 +1741,30 @@ class MainActivity : ComponentActivity() {
                                         val size = file.length()
                                         val previous = oldVideos[uriKey]
                                         val unchanged = previous != null && previous.modified == modified && previous.size == size
-                                        val metadata = if (unchanged) {
-                                            metadataFrom(previous)
-                                        } else readVideoMetadata(this@MainActivity, uri)
-                                        found.putIfAbsent(uriKey, VideoEntry(
+                                        val metadata = if (unchanged) metadataFrom(previous) else null
+                                        val entry = VideoEntry(
                                             name = file.name ?: "Unnamed video",
                                             uri = uri,
                                             sourceUri = source.uri,
                                             sourceName = source.name,
                                             modified = modified,
                                             size = size,
-                                            durationMs = metadata.durationMs,
-                                            width = metadata.width,
-                                            height = metadata.height,
-                                            hasAudio = metadata.hasAudio,
-                                            aspectRatio = metadata.aspectRatio,
-                                            automaticTags = metadata.automaticTags,
+                                            durationMs = metadata?.durationMs,
+                                            width = metadata?.width,
+                                            height = metadata?.height,
+                                            hasAudio = metadata?.hasAudio,
+                                            aspectRatio = metadata?.aspectRatio,
+                                            automaticTags = metadata?.automaticTags.orEmpty(),
                                             parentUri = folderUri,
                                             contentHash = if (unchanged) previous?.contentHash else null,
-                                            mimeType = metadata.mimeType, bitrate = metadata.bitrate, frameRate = metadata.frameRate,
+                                            mimeType = metadata?.mimeType, bitrate = metadata?.bitrate, frameRate = metadata?.frameRate,
                                             hidden = previous?.hidden ?: false,
-                                            videoCodec = metadata.videoCodec, audioCodec = metadata.audioCodec, audioBitrate = metadata.audioBitrate
-                                        ))
+                                            videoCodec = metadata?.videoCodec, audioCodec = metadata?.audioCodec,
+                                            audioBitrate = metadata?.audioBitrate
+                                        )
+                                        if (found.putIfAbsent(uriKey, entry) == null && metadata == null) {
+                                            pendingMetadata += uriKey to true
+                                        }
                                         if (found.size % 25 == 0) {
                                             withContext(Dispatchers.Main) { scannedCount = found.size }
                                         }
@@ -1686,9 +1774,12 @@ class MainActivity : ComponentActivity() {
                             walk(root, true)
                         } else {
                             val root = DocumentFile.fromTreeUri(this@MainActivity, source.uri)
-                            if (root != null && root.canRead()) {
+                                ?: throw SecurityException("Selected folder is unavailable")
+                            if (!root.canRead()) throw SecurityException("Selected folder is unreadable")
+                            run {
                                 suspend fun walk(folder: DocumentFile, inheritedIncluded: Boolean) {
                                     coroutineContext.ensureActive()
+                                    if (!folder.canRead()) throw SecurityException("Selected folder is unreadable")
                                     val included = if (folder.uri == root.uri) inheritedIncluded
                                         else sourceRules[folder.uri.toString()] ?: inheritedIncluded
                                     folder.listFiles().forEach { file ->
@@ -1705,18 +1796,22 @@ class MainActivity : ComponentActivity() {
                                             val size = file.length()
                                             val previous = oldVideos[uriKey]
                                             val unchanged = previous != null && previous.modified == modified && previous.size == size
-                                            val metadata = if (unchanged) metadataFrom(previous) else readVideoMetadata(this@MainActivity, file.uri)
-                                            found.putIfAbsent(key, VideoEntry(
+                                            val metadata = if (unchanged) metadataFrom(previous) else null
+                                            val entry = VideoEntry(
                                                 name = file.name ?: "Unnamed video", uri = file.uri,
                                                 sourceUri = source.uri, sourceName = source.name, modified = modified, size = size,
-                                                durationMs = metadata.durationMs, width = metadata.width, height = metadata.height,
-                                                hasAudio = metadata.hasAudio, aspectRatio = metadata.aspectRatio,
-                                                automaticTags = metadata.automaticTags, parentUri = folder.uri,
+                                                durationMs = metadata?.durationMs, width = metadata?.width, height = metadata?.height,
+                                                hasAudio = metadata?.hasAudio, aspectRatio = metadata?.aspectRatio,
+                                                automaticTags = metadata?.automaticTags.orEmpty(), parentUri = folder.uri,
                                                 contentHash = if (unchanged) previous?.contentHash else null,
-                                                mimeType = metadata.mimeType, bitrate = metadata.bitrate, frameRate = metadata.frameRate,
+                                                mimeType = metadata?.mimeType, bitrate = metadata?.bitrate, frameRate = metadata?.frameRate,
                                                 hidden = previous?.hidden ?: false,
-                                                videoCodec = metadata.videoCodec, audioCodec = metadata.audioCodec, audioBitrate = metadata.audioBitrate
-                                            ))
+                                                videoCodec = metadata?.videoCodec, audioCodec = metadata?.audioCodec,
+                                                audioBitrate = metadata?.audioBitrate
+                                            )
+                                            if (found.putIfAbsent(key, entry) == null && metadata == null) {
+                                                pendingMetadata += key to false
+                                            }
                                             if (found.size % 25 == 0) withContext(Dispatchers.Main) { scannedCount = found.size }
                                         }
                                     }
@@ -1727,12 +1822,24 @@ class MainActivity : ComponentActivity() {
                                     throw error
                                 } catch (error: SecurityException) {
                                     throw error
-                                } catch (_: Exception) {
-                                    // Keep videos found in other folders if one provider directory is unreadable.
+                                } catch (error: Exception) {
+                                    throw IllegalStateException("Selected folder could not be fully scanned", error)
                                 }
                             }
                         }
                     }
+                    suspend fun readPendingMetadata(pendingKeys: List<String>, concurrency: Int) {
+                        pendingKeys.chunked(concurrency).forEach { batch ->
+                            coroutineScope {
+                                batch.map { key -> async {
+                                    val entry = found[key] ?: return@async null
+                                    key to entry.withMetadata(readVideoMetadata(this@MainActivity, entry.uri))
+                                } }.awaitAll().filterNotNull().forEach { (key, entry) -> found[key] = entry }
+                            }
+                        }
+                    }
+                    readPendingMetadata(pendingMetadata.filter { it.second }.map { it.first }, concurrency = SCAN_METADATA_PARALLELISM)
+                    readPendingMetadata(pendingMetadata.filterNot { it.second }.map { it.first }, concurrency = 1)
                     found.values.toList()
                 }
                 val scannedEntities = result.map { video -> VideoEntity(
@@ -1773,7 +1880,7 @@ class MainActivity : ComponentActivity() {
             } catch (error: Exception) {
                 scanError = "Couldn't finish scanning the selected folders. Try rescanning."
             } finally {
-                isScanning = false
+                if (generation == scanGeneration) isScanning = false
             }
         }
     }
@@ -3960,6 +4067,8 @@ private fun InAppVideoPlayer(
         }
         currentIndex = index
         playerFrameReady = false
+        playerTransitionPreviewIndex = index
+        pinnedPlayerPreview = true
         val video = queueState.value[index]
         try {
             player.setMediaItem(MediaItem.fromUri(video.uri))
@@ -3969,6 +4078,9 @@ private fun InAppVideoPlayer(
                 contextDetails = "playback_state=${player.playbackState}; position_ms=${player.currentPosition.coerceAtLeast(0L)}")
             playbackErrorMessage = "This video could not be opened. See Settings → Diagnostics & Crash Reports for details."
             controlsVisible = true
+            playerFrameReady = true
+            pinnedPlayerPreview = false
+            playerTransitionPreviewIndex = -1
             return
         }
         player.repeatMode = if (repeatCurrentState.value)
@@ -4010,11 +4122,6 @@ private fun InAppVideoPlayer(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) {
-                    playerFrameReady = true
-                    pinnedPlayerPreview = false
-                    playerTransitionPreviewIndex = -1
-                }
                 if (playbackState == Player.STATE_ENDED) {
                     val video = queueState.value.getOrNull(currentIndex) ?: return
                     val mode = if (repeatCurrentState.value) "REPEAT" else "NEXT"
@@ -4031,6 +4138,15 @@ private fun InAppVideoPlayer(
                     }
                 }
             }
+            override fun onRenderedFirstFrame() {
+                val renderedUri = player.currentMediaItem?.localConfiguration?.uri?.toString()
+                val expectedUri = queueState.value.getOrNull(currentIndex)?.uri?.toString()
+                if (renderedUri != null && renderedUri == expectedUri) {
+                    playerFrameReady = true
+                    pinnedPlayerPreview = false
+                    playerTransitionPreviewIndex = -1
+                }
+            }
             override fun onPlayerError(error: PlaybackException) {
                 val failedVideo = queueState.value.getOrNull(currentIndex)
                 AppDiagnostics.recordError(context, "Video Player", "Decoding or playing media", "Video playback failed", error,
@@ -4041,6 +4157,9 @@ private fun InAppVideoPlayer(
                 } else {
                     player.pause()
                     controlsVisible = true
+                    playerFrameReady = true
+                    pinnedPlayerPreview = false
+                    playerTransitionPreviewIndex = -1
                     playbackErrorMessage = failedVideo?.let { "Couldn't play ${it.name}. It may have been moved, deleted, or become unavailable." }
                         ?: "This video is unavailable."
                 }
@@ -4874,7 +4993,7 @@ private fun LibrarySettingsPreview(videos: List<VideoEntry>, preferences: Galler
                             Modifier.padding(top = 5.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.labelSmall)
                         if (preferences.showGridInformation && preferences.showGridResolution) Text(
-                            video.width?.let { w -> video.height?.let { h -> "${w}�${h}" } }.orEmpty(),
+                            video.width?.let { w -> video.height?.let { h -> "${w}×${h}" } }.orEmpty(),
                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -5809,6 +5928,7 @@ private class GalleryBrowserTab(val id: Int, url: String) {
     var webView: WebView? = null
     var preview by mutableStateOf<Bitmap?>(null)
 }
+private const val MAX_BROWSER_TABS = 12
 private data class YtDlpTarget(
     val id: String, val url: String, val pageUrl: String, val title: String,
     val userAgent: String, val cookieFile: String?, val thumbnailUrl: String? = null
@@ -6102,6 +6222,21 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     var activeTabId by remember { mutableIntStateOf(0) }
     var nextTabId by remember { mutableIntStateOf(1) }
     val activeTab = tabs.first { it.id == activeTabId }
+    fun addBrowserTab() {
+        if (tabs.size >= MAX_BROWSER_TABS) {
+            Toast.makeText(context, "Close a tab before opening another. Limit: $MAX_BROWSER_TABS.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val id = nextTabId++
+        val tab = GalleryBrowserTab(id, "https://www.google.com")
+        tabs.add(tab)
+        activeTabId = id
+        address = tab.url
+        addressDraft = tab.url
+        webView = null
+        canGoBack = false
+        canGoForward = false
+    }
     val mobileUserAgent = remember(context) { android.webkit.WebSettings.getDefaultUserAgent(context) }
     val desktopUserAgent = remember(mobileUserAgent) {
         val chromeVersion = Regex("Chrome/[^ )]+").find(mobileUserAgent)?.value ?: "Chrome/131.0.0.0"
@@ -6412,7 +6547,24 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
             }
         }
     }
-    DisposableEffect(Unit) { onDispose { activity?.window?.let { WindowCompat.setDecorFitsSystemWindows(it, true); WindowInsetsControllerCompat(it, it.decorView).show(WindowInsetsCompat.Type.systemBars()) } } }
+    DisposableEffect(Unit) {
+        onDispose {
+            leaveVideoFullscreen()
+            tabs.forEach { tab ->
+                tab.webView?.let { view ->
+                    runCatching {
+                        view.stopLoading()
+                        (view.parent as? android.view.ViewGroup)?.removeView(view)
+                        view.destroy()
+                    }
+                }
+                tab.webView = null
+                tab.preview?.recycle()
+                tab.preview = null
+            }
+            activity?.window?.let { WindowCompat.setDecorFitsSystemWindows(it, true); WindowInsetsControllerCompat(it, it.decorView).show(WindowInsetsCompat.Type.systemBars()) }
+        }
+    }
     Column(modifier.background(MaterialTheme.colorScheme.background)) {
         if (fullscreenVideoView == null) Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(0.dp)) {
@@ -6433,8 +6585,15 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
             if (!addressFocused) IconButton(onClick = { if (webView?.url == null) navigate(addressDraft) else webView?.reload() }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Refresh, "Reload") }
             if (!addressFocused) Surface(onClick = {
                 tabs.forEach { tab -> runCatching { tab.webView?.let { view ->
-                    val picture = view.capturePicture(); val bmp = Bitmap.createBitmap(picture.width.coerceAtLeast(1), picture.height.coerceAtLeast(1), Bitmap.Config.RGB_565)
-                    picture.draw(android.graphics.Canvas(bmp)); tab.preview = bmp
+                    if (view.width <= 0 || view.height <= 0) return@let
+                    val width = 320
+                    val height = 180
+                    val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
+                    val canvas = android.graphics.Canvas(bmp)
+                    canvas.scale(width.toFloat() / view.width, height.toFloat() / view.height)
+                    view.draw(canvas)
+                    tab.preview?.recycle()
+                    tab.preview = bmp
                 } } }
                 showTabSwitcher = true
             }, modifier = Modifier.padding(horizontal = 2.dp).size(width = 34.dp, height = 28.dp),
@@ -6448,10 +6607,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                     DropdownMenuItem(text = { Text("Home") }, onClick = { menu = false; navigate("https://www.google.com") })
                     DropdownMenuItem(text = { Text("New tab") }, onClick = {
                         menu = false
-                        val n = nextTabId++
-                        val tab = GalleryBrowserTab(n, "https://www.google.com")
-                        tabs.add(tab); activeTabId = n; address = tab.url; addressDraft = tab.url
-                        webView = null; canGoBack = false; canGoForward = false
+                        addBrowserTab()
                     })
                     DropdownMenuItem(text = { Text("Downloads") }, onClick = { menu = false; showDownloads = true })
                     DropdownMenuItem(text = { Text("Download videos from X Likes") }, onClick = {
@@ -6525,26 +6681,6 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                     enqueueResolvedDownload(view, media, post, source, data.optString("title"),
                         data.optString("postId"), data.optString("mediaId"), automatic)
                 }
-                WebViewCompat.addWebMessageListener(this, "GalleryYtDlpBridge", setOf("*")) { view, message, sourceOrigin, isMainFrame, _ ->
-                    val originHost = sourceOrigin.host?.lowercase().orEmpty()
-                    val current = runCatching { Uri.parse(view.url ?: "") }.getOrNull() ?: return@addWebMessageListener
-                    if (!isMainFrame || sourceOrigin.scheme !in setOf("https", "http") || originHost.isBlank() ||
-                        current.scheme != sourceOrigin.scheme || current.host?.lowercase() != originHost) return@addWebMessageListener
-                    val data = try { JSONObject(message.data ?: "") } catch (error: Exception) {
-                        AppDiagnostics.recordWarning(context, "Browser", "Reading media extraction request", "Page sent an invalid yt-dlp request",
-                            error.message.orEmpty(), contextDetails = "host=$originHost; message body omitted.")
-                        return@addWebMessageListener
-                    }
-                    if (data.optString("action") != "extract") return@addWebMessageListener
-                    if (ytDlpTarget != null) return@addWebMessageListener // dialog already open
-                    val requested = runCatching { Uri.parse(data.optString("url")) }.getOrNull()
-                    val url = requested?.takeIf { it.scheme == sourceOrigin.scheme && it.host?.lowercase() == originHost }?.toString()
-                        ?: view.url ?: return@addWebMessageListener
-                    val pageUrl = view.url ?: url
-                    val title = data.optString("title").ifBlank { view.title ?: "Video" }.take(160)
-                    ytDlpTarget = YtDlpTarget(java.util.UUID.randomUUID().toString(), url, pageUrl, title,
-                        view.settings.userAgentString.orEmpty(), exportCookies(pageUrl), detectedThumbnailUrl.ifBlank { null })
-                }
                 webViewClient = object : WebViewClient() {
                     override fun onReceivedError(view: WebView, request: android.webkit.WebResourceRequest,
                                                  failure: android.webkit.WebResourceError) {
@@ -6572,7 +6708,22 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                     override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
                         val action = request.url
                         if (action.scheme != "galleryapp") return false
-                        if (!request.hasGesture() || action.host != "download") return true
+                        if (!request.isForMainFrame || !request.hasGesture()) return true
+                        if (action.host == "extract") {
+                            if (ytDlpTarget != null) return true
+                            val pageUrl = view.url ?: return true
+                            val page = runCatching { Uri.parse(pageUrl) }.getOrNull() ?: return true
+                            if (page.scheme !in setOf("http", "https") || page.host.isNullOrBlank()) return true
+                            val detected = runCatching { Uri.parse(detectedMediaUrl) }.getOrNull()
+                            val extractionUrl = detected?.takeIf {
+                                it.scheme == page.scheme && it.host?.equals(page.host, ignoreCase = true) == true
+                            }?.toString() ?: pageUrl
+                            ytDlpTarget = YtDlpTarget(java.util.UUID.randomUUID().toString(), extractionUrl, pageUrl,
+                                detectedMediaTitle.ifBlank { view.title?.take(160)?.ifBlank { "Video" } ?: "Video" },
+                                view.settings.userAgentString.orEmpty(), exportCookies(pageUrl), detectedThumbnailUrl.ifBlank { null })
+                            return true
+                        }
+                        if (action.host != "download") return true
                         val media = Uri.parse(action.getQueryParameter("url") ?: return true)
                         val postUrl = action.getQueryParameter("post")?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
                         if (media.scheme !in setOf("http", "https") || media.path?.substringAfterLast('.')?.lowercase() !in setOf("mp4", "webm")) {
@@ -6782,7 +6933,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                         detectedThumbnailUrl = state.optString("thumbnail").takeIf { it.startsWith("https://") || it.startsWith("http://") }.orEmpty()
                     }
                 }
-                kotlinx.coroutines.delay(1200)
+                kotlinx.coroutines.delay(5000)
             }
         }
     }
@@ -6792,7 +6943,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
             Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Tabs · ${tabs.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    IconButton(onClick = { val n = nextTabId++; val tab = GalleryBrowserTab(n, "https://www.google.com"); tabs.add(tab); activeTabId=n; address=tab.url; addressDraft=tab.url; webView=null; showTabSwitcher=false }) {
+                    IconButton(onClick = { addBrowserTab(); showTabSwitcher=false }) {
                         Icon(Icons.Default.Add, "New tab")
                     }
                     IconButton(onClick = { showTabSwitcher = false }) { Icon(Icons.Default.Close, "Close overview") }
@@ -6815,7 +6966,17 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                         tab.preview?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                                             ?: Icon(Icons.Default.Public, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                         IconButton(onClick = {
-                                            tab.webView?.apply { stopLoading(); loadUrl("about:blank"); destroy() }; tabs.remove(tab)
+                                            tab.webView?.let { view ->
+                                                runCatching {
+                                                    view.stopLoading()
+                                                    (view.parent as? android.view.ViewGroup)?.removeView(view)
+                                                    view.destroy()
+                                                }
+                                            }
+                                            tab.webView = null
+                                            tab.preview?.recycle()
+                                            tab.preview = null
+                                            tabs.remove(tab)
                                             if (tabs.isEmpty()) { val n=nextTabId++; tabs.add(GalleryBrowserTab(n,"https://www.google.com")) }
                                             if (activeTabId==tab.id) { activeTabId=tabs.first().id; address=tabs.first().url; addressDraft=tabs.first().url; webView=tabs.first().webView }
                                         }, modifier = Modifier.align(Alignment.TopEnd)) { Icon(Icons.Default.Close, "Close tab") }
@@ -7398,18 +7559,6 @@ private val VIDEO_DETECTION_SCRIPT = """(function(){
   var xHosts=['x.com','www.x.com','twitter.com','www.twitter.com'];
   var redditHost=/^(?:[a-z0-9-]+\.)*reddit\.com$/i.test(location.hostname);
   var xHost=xHosts.indexOf(location.hostname)>=0;
-  function removeRedditSkipLink(){
-    if(!redditHost)return;
-    var roots=[document],label='vai al contenuto principale';
-    while(roots.length){var root=roots.pop(),nodes=[];
-      try{nodes=root.querySelectorAll('a,button,[role="button"],[data-testid]');}catch(e){continue;}
-      for(var i=0;i<nodes.length;i++){var el=nodes[i],text=(el.innerText||el.textContent||'').replace(/\s+/g,' ').trim().toLocaleLowerCase();
-        var aria=(el.getAttribute('aria-label')||'').replace(/\s+/g,' ').trim().toLocaleLowerCase();
-        if(text===label||aria===label){el.remove();continue;}
-        if(el.shadowRoot)roots.push(el.shadowRoot);
-      }
-    }
-  }
   if(!window.__galleryCandidates)window.__galleryCandidates={};
   if(!window.__galleryPendingLikes)window.__galleryPendingLikes={};
   if(!window.__gallerySentLikes)window.__gallerySentLikes={};
@@ -7463,7 +7612,6 @@ private val VIDEO_DETECTION_SCRIPT = """(function(){
     }).catch(function(){button.textContent='Could not extract';button.disabled=false;});
   }
   function scan(){
-    removeRedditSkipLink();
     document.querySelectorAll('video').forEach(function(v){
       var post=xHost?v.closest('article'):v.closest('shreddit-post, .thing, article')||v.parentElement;
       var host=v.parentElement;if(!host)return;
@@ -7473,8 +7621,8 @@ private val VIDEO_DETECTION_SCRIPT = """(function(){
         var shadow=root.attachShadow({mode:'closed'}),b=document.createElement('button');
         b.style.cssText='background:#c5caff;color:#171923;border:0;border-radius:22px;padding:9px 13px;font:600 14px sans-serif;box-shadow:0 2px 8px #0008;';
         b.onclick=function(e){e.preventDefault();e.stopPropagation();
-          if(window.GalleryYtDlpBridge){var targetUrl=postLink(post||host);var title=(post&&post.innerText||document.title||'Video').trim().slice(0,160);
-            window.GalleryYtDlpBridge.postMessage(JSON.stringify({action:'extract',url:targetUrl,title:title}));
+          if(!xHost&&!redditHost){
+            location.href='galleryapp://extract';
             b.textContent='Checking available formats…';b.disabled=true;setTimeout(function(){b.disabled=false;b.textContent='↓ Try format selection';},12000);return;}
           if(redditHost){extractReddit(v,post||host,b);return;}
           if(!xHost){var direct=v.currentSrc||v.src||(v.querySelector('source[src]')||{}).src||'';
@@ -7486,7 +7634,7 @@ private val VIDEO_DETECTION_SCRIPT = """(function(){
         shadow.appendChild(b);root.__galleryButton=b;host.appendChild(root);v.__galleryDownloadControl=root;
       }else if(root.parentElement!==host)host.appendChild(root);
       var button=root.__galleryButton,src=v.currentSrc||v.src||(v.querySelector('source[src]')||{}).src||'';
-      if(button&&!button.disabled){button.textContent=window.GalleryYtDlpBridge?'↓ Download with yt-dlp':(redditHost?'↓ Extract & download':(xHost?(resolveX(post||host)?'↓ Download':'Extracting…'):'↓ Download'));}
+      if(button&&!button.disabled){button.textContent=!xHost&&!redditHost?'↓ Download with yt-dlp':(redditHost?'↓ Extract & download':(resolveX(post||host)?'↓ Download':'Extracting…'));}
       if(xHost&&post){var like=post.querySelector('[data-testid="like"],[data-testid="unlike"],[aria-label="Like"],[aria-label="Unlike"]');
         if(like){var id=xPostId(post);var liked=like.getAttribute('aria-label')==='Unlike'||like.getAttribute('data-testid')==='unlike'||like.getAttribute('aria-pressed')==='true';
           var previous=window.__galleryLikeStatesByPost[id];
@@ -7499,7 +7647,7 @@ private val VIDEO_DETECTION_SCRIPT = """(function(){
     if(xHost)document.querySelectorAll('article').forEach(function(post){var id=xPostId(post);if(id&&window.__galleryPendingLikes[id]){var candidate=resolveX(post);if(candidate&&emit(candidate,post,postLink(post),'liked','x'))delete window.__galleryPendingLikes[id];}});
     if(xHost&&sessionStorage.getItem('galleryCollectXLikes')==='1'&&location.pathname.indexOf('/likes')<0)sessionStorage.removeItem('galleryCollectXLikes');
   }
-  scan();if(!window.__galleryVideoObserver){window.__galleryVideoObserver=new MutationObserver(scan);window.__galleryVideoObserver.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src','aria-label','aria-pressed','data-testid']});}
+  scan();if(!window.__galleryVideoObserver){var galleryScanTimer=0;window.__galleryVideoObserver=new MutationObserver(function(){clearTimeout(galleryScanTimer);galleryScanTimer=setTimeout(scan,300);});window.__galleryVideoObserver.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src','aria-label','aria-pressed','data-testid']});}
   var media=performance.getEntriesByType('resource').map(function(e){return e.name;}).filter(function(u){return /\.(mp4|webm|m3u8|mpd|m4a|mp3|aac|ogg|mov|mkv)(\?|$)/i.test(u);});
   var firstVideo=document.querySelector('video');var firstPost=firstVideo&&(xHost?firstVideo.closest('article'):firstVideo.closest('shreddit-post, .thing, article')||firstVideo.parentElement);
   var thumb=(firstVideo&&firstVideo.poster)||(document.querySelector('meta[property="og:image"]')||{}).content||(document.querySelector('meta[name="twitter:image"]')||{}).content||'';
@@ -7670,18 +7818,23 @@ private fun ShortsFeed(
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
                 if (playing) latestQueue.value.getOrNull(latestIndex.value)?.let(onMarkWatched)
+                else latestQueue.value.getOrNull(latestIndex.value)?.let { video ->
+                    onSavePosition(video.uri.toString(), player.currentPosition.coerceAtLeast(0L))
+                }
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
-                val readyUri = player.currentMediaItem?.localConfiguration?.uri?.toString()
-                val currentUri = latestQueue.value.getOrNull(latestIndex.value)?.uri?.toString()
-                if (playbackState == Player.STATE_READY && readyUri != null && readyUri == currentUri) {
-                    shortsReadyToken = "${latestIndex.value}|$readyUri"
-                    pinnedTransitionPreview = false
-                    transitionPreviewIndex = -1
-                }
                 if (playbackState == Player.STATE_ENDED) {
                     player.pause()
                     controlsVisible = true
+                }
+            }
+            override fun onRenderedFirstFrame() {
+                val readyUri = player.currentMediaItem?.localConfiguration?.uri?.toString()
+                val currentUri = latestQueue.value.getOrNull(latestIndex.value)?.uri?.toString()
+                if (readyUri != null && readyUri == currentUri) {
+                    shortsReadyToken = "${latestIndex.value}|$readyUri"
+                    pinnedTransitionPreview = false
+                    transitionPreviewIndex = -1
                 }
             }
             override fun onPlayerError(error: PlaybackException) {
@@ -7745,6 +7898,8 @@ private fun ShortsFeed(
         if (shortsQueue.isEmpty() && eligibleVideos.isNotEmpty() && preferences.excludeWatched) showExhausted = true
     }
     LaunchedEffect(player, activeIndex) {
+        var lastSavedUri: String? = null
+        var lastSavedPosition = 0L
         while (true) {
             shortsQueue.getOrNull(activeIndex)?.let { video ->
                 val pos = player.currentPosition.coerceAtLeast(0L)
@@ -7753,7 +7908,12 @@ private fun ShortsFeed(
                     val total = player.duration.takeIf { it > 0 } ?: video.durationMs ?: 0L
                     shortsProgress = if (total > 0) (pos.toFloat() / total).coerceIn(0f, 1f) else 0f
                 }
-                if (pos > 0) onSavePosition(video.uri.toString(), pos)
+                val uri = video.uri.toString()
+                if (pos > 0 && (uri != lastSavedUri || kotlin.math.abs(pos - lastSavedPosition) >= 5_000L)) {
+                    onSavePosition(uri, pos)
+                    lastSavedUri = uri
+                    lastSavedPosition = pos
+                }
             }
             delay(250)
         }
