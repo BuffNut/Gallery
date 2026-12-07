@@ -86,16 +86,23 @@ class PuryFiBodyDetector(context: Context, modelFile: File, forceCpu: Boolean) :
 
     private fun summarize(scores: FloatArray, channels: Set<Int>, threshold: Float, all: Int, enabled: Int, kept: Int,
                           best: PuryFiDecoder.Detection?): String {
-        var rawMax = 0f
-        var rawChannel = -1
+        // Best raw score per group, so a face score cannot hide the body channels.
+        var bodyMax = 0f
+        var bodyChannel = -1
+        var faceMax = 0f
+        var faceChannel = -1
         for (anchor in 0 until PuryFiDecoder.ANCHOR_COUNT) for (channel in channels) {
             val score = scores[anchor * PuryFiDecoder.CHANNEL_COUNT + channel]
-            if (score > rawMax) { rawMax = score; rawChannel = channel }
+            if (channel in PuryFiDecoder.FACE_CHANNELS) {
+                if (score > faceMax) { faceMax = score; faceChannel = channel }
+            } else if (score > bodyMax) { bodyMax = score; bodyChannel = channel }
         }
         fun f(value: Float) = String.format(java.util.Locale.ROOT, "%.3f", value)
+        fun name(channel: Int) = if (channel >= 0) PuryFiDecoder.CHANNELS[channel] else "none"
+        val bestText = best?.let { "${it.label}:${f(it.score)}" } ?: "none"
         return "puryfi_threshold=${f(threshold)}; enabled_channels=${channels.size}; nms_all=$all; nms_enabled=$enabled; " +
-            "kept=$kept; raw_max_enabled=${f(rawMax)}:${if (rawChannel >= 0) PuryFiDecoder.CHANNELS[rawChannel] else "none"}; " +
-            "best=${best?.let { "${it.label}:${f(it.score)}" } ?: "none"}"
+            "kept=$kept; raw_max_body=${f(bodyMax)}:${name(bodyChannel)}; raw_max_face=${f(faceMax)}:${name(faceChannel)}; " +
+            "best=$bestText"
     }
 
     private fun floatsOf(value: OnnxValue): FloatArray {

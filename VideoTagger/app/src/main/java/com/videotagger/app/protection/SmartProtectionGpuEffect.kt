@@ -352,9 +352,27 @@ private class SmartProtectionGpuProgram(
                 "missing_uniforms=${missingUniforms.joinToString(",").ifEmpty { "none" }}")
     }
 
+    private var lastEntryLogMs = 0L
+
+    /**
+     * Diagnostics for detections on screen. Logs, at most every 2 s, the frames drawn with a detection entry:
+     * the frame time, the entry's time, its box count and how many mask cells it paints.
+     */
+    private fun reportEntry(entry: SmartProtectionMaskEntry, presentationTimeUs: Long) {
+        val now = System.currentTimeMillis()
+        if (now - lastEntryLogMs < 2_000L) return
+        lastEntryLogMs = now
+        val painted = (0 until entry.grid.size / 4).count { entry.grid[it * 4] != 0.toByte() }
+        AppDiagnostics.recordInformation(appContext, "Smart Protection", "GPU censor entry",
+            "A detection is applied to a drawn frame",
+            "frame_pts_ms=${presentationTimeUs / 1000L}; entry_pos_ms=${entry.positionMs}; boxes=${entry.count}; " +
+                "mask_cells=$painted; entry_id=${entry.id}")
+    }
+
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
         val snapshot = state.snapshot()
         val entry = state.maskFor(presentationTimeUs)
+        if (entry.id >= 0) reportEntry(entry, presentationTimeUs)
         if (entry.id != uploadedEntryId) {
             uploadTexture(textureIds[0], SmartProtectionGpuState.MASK_SIZE, SmartProtectionGpuState.MASK_SIZE, entry.grid)
             uploadedEntryId = entry.id
