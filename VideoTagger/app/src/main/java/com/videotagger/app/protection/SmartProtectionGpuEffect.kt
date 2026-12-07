@@ -370,6 +370,8 @@ private class SmartProtectionGpuProgram(
 
     private var lastEntryLogMs = 0L
     private var firstFrameLogged = false
+    private var timingLogs = 0
+    private var lastTimingLogMs = 0L
 
     /**
      * Diagnostics for detections on screen. Logs, at most every 2 s, the frames drawn with a detection entry:
@@ -392,6 +394,14 @@ private class SmartProtectionGpuProgram(
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
         val snapshot = state.snapshot()
         val entry = state.maskFor(presentationTimeUs)
+        val nowMs = System.currentTimeMillis()
+        if (timingLogs < 15 && nowMs - lastTimingLogMs >= 2_000L) {
+            timingLogs++
+            lastTimingLogMs = nowMs
+            AppDiagnostics.recordInformation(appContext, "Smart Protection", "GPU frame timing",
+                "Frame timestamp while the censor effect runs", "frame_pts_ms=${presentationTimeUs / 1000L}; " +
+                    "entry_found=${entry.id >= 0}; " + state.timelineSummary())
+        }
         if (!firstFrameLogged) {
             firstFrameLogged = true
             AppDiagnostics.recordInformation(appContext, "Smart Protection", "GPU first frame",
