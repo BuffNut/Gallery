@@ -257,11 +257,6 @@ private class SmartProtectionGpuProgram(
         if (location >= 0) GLES20.glUniform4fv(location, 1, value, 0) else missingUniforms += name.substringBefore('[')
     }
 
-    private fun setMatrixDirect(programId: Int, name: String, value: FloatArray) {
-        val location = GLES20.glGetUniformLocation(programId, name)
-        if (location >= 0) GLES20.glUniformMatrix4fv(location, 1, false, value, 0) else missingUniforms += name
-    }
-
     /**
      * Diagnostics for black output. Records the first frames and then every 300th: GL errors,
      * the centre pixel of the framebuffer that was drawn into, and uniforms the shader lacks.
@@ -338,8 +333,10 @@ private class SmartProtectionGpuProgram(
         program.setFloatUniform("uBlockPixels", (2f + snapshot.intensity * 0.22f).coerceIn(2f, 46f))
         program.setFloatUniform("uBlurRadius", (1f + snapshot.intensity * 0.075f).coerceIn(1f, 16f))
         program.setFloatUniform("uImageAspect", snapshot.imageAspect)
-        setMatrixDirect(glProgramId, "uTransformationMatrix", IDENTITY_MATRIX)
-        setMatrixDirect(glProgramId, "uTexTransformationMatrix", IDENTITY_MATRIX)
+        // Matrices stay on Media3's setter: the direct call left uTransformationMatrix at zero,
+        // which collapsed every vertex and drew nothing (black output).
+        program.setFloatsUniform("uTransformationMatrix", IDENTITY_MATRIX)
+        program.setFloatsUniform("uTexTransformationMatrix", IDENTITY_MATRIX)
         program.setFloatUniform("uVideoAspect", textureWidth.toFloat() / textureHeight)
         program.setFloatUniform("uImageScale", (snapshot.customScale / 100f) * (1f + snapshot.customPadding / 50f))
         program.setIntUniform("uEffect", when (snapshot.style) {
