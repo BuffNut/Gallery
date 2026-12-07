@@ -142,12 +142,59 @@ class SmartProtectionGpuState {
     @Synchronized internal fun maskFor(presentationTimeUs: Long): SmartProtectionMaskEntry {
         val ptsMs = presentationTimeUs / 1000L
         for (i in timeline.indices.reversed()) {
-            if (timeline[i].positionMs <= ptsMs) return timeline[i]
+            if (timeline[i].positionMs <= ptsMs) {
+                val previous = timeline[i]
+                // Between two samples, face boxes move linearly toward the next sample. Until the next sample
+                // exists, the last one is held, as before.
+                val next = timeline.getOrNull(i + 1) ?: return previous
+                return interpolateBetween(previous, next, ptsMs)
+            }
         }
         for (entry in timeline) {
             if (entry.positionMs <= ptsMs + LOOKAHEAD_MS) return entry
         }
         return emptyMask
+    }
+
+    /**
+     * Moves each face box of [a] toward its best IoU match in [b] by the frame's position between the two samples.
+     * Faces with no match in [b] are held at their [a] position. Body-part grids cannot be blended cheaply, so
+     * they stay on [a]'s grid for the whole interval.
+     */
+    private fun interpolateBetween(a: SmartProtectionMaskEntry, b: SmartProtectionMaskEntry,
+        ptsMs: Long): SmartProtectionMaskEntry {
+        val span = b.positionMs - a.positionMs
+        if (span <= 0L || a.count == 0 || b.count == 0) return a
+        val t = ((ptsMs - a.positionMs).toFloat() / span).coerceIn(0f, 1f)
+        val boxes = a.boxes.copyOf()
+        val info = a.info.copyOf()
+        val used = BooleanArray(b.count)
+        for (i in 0 until a.count) {
+            var best = -1
+            var bestIou = 0.1f
+            for (j in 0 until b.count) {
+                if (used[j]) continue
+                val iou = boxIou(a.boxes, i, b.boxes, j)
+                if (iou >= bestIou) { bestIou = iou; best = j }
+            }
+            if (best < 0) continue
+            used[best] = true
+            for (k in 0 until 4) {
+                boxes[i * 4 + k] = a.boxes[i * 4 + k] + (b.boxes[best * 4 + k] - a.boxes[i * 4 + k]) * t
+                info[i * 4 + k] = a.info[i * 4 + k] + (b.info[best * 4 + k] - a.info[i * 4 + k]) * t
+            }
+        }
+        return SmartProtectionMaskEntry(a.positionMs, a.id, a.count, boxes, info, a.grid)
+    }
+
+    private fun boxIou(a: FloatArray, ai: Int, b: FloatArray, bi: Int): Float {
+        val interW = (minOf(a[ai * 4 + 2], b[bi * 4 + 2]) - maxOf(a[ai * 4], b[bi * 4])).coerceAtLeast(0f)
+        val interH = (minOf(a[ai * 4 + 3], b[bi * 4 + 3]) - maxOf(a[ai * 4 + 1], b[bi * 4 + 1])).coerceAtLeast(0f)
+        val inter = interW * interH
+        val areaA = (a[ai * 4 + 2] - a[ai * 4]) * (a[ai * 4 + 3] - a[ai * 4 + 1])
+        val areaB = (b[bi * 4 + 2] - b[bi * 4]) * (b[bi * 4 + 3] - b[bi * 4 + 1])
+        val union = areaA + areaB - inter
+        return if (union <= 0f) 0f else inter / union
     }
 
     @Synchronized fun setCustomImage(bitmap: Bitmap?) {
