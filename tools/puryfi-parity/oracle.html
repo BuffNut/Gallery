@@ -1,0 +1,27 @@
+<!doctype html><html><head><meta charset="utf-8"><script src="tf.min.js"></script></head><body>
+<script>
+// Mirrors the extension's background pipeline: createImageBitmap -> 320x320 canvas stretch (drawImage) ->
+// getImageData -> fromPixels (RGB) -> /255 -> expandDims -> executeAsync -> outputs [boxes, scores, classes, valid].
+async function run(url, size) {
+  const model = await tf.loadGraphModel('web_model/model.json');
+  const blob = await (await fetch(url)).blob();
+  const bitmap = await createImageBitmap(blob);
+  const canvas = new OffscreenCanvas(size, size);
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(bitmap, 0, 0, size, size);
+  const img = ctx.getImageData(0, 0, size, size);
+  const pixels = new Uint8Array(img.data.buffer);
+  const rgb = new Uint8Array(size * size * 3);
+  for (let i = 0; i < size * size; i++) { rgb[i*3] = pixels[i*4]; rgb[i*3+1] = pixels[i*4+1]; rgb[i*3+2] = pixels[i*4+2]; }
+  const t = tf.browser.fromPixels({ data: pixels, width: size, height: size }).div(255).expandDims(0);
+  const out = await model.executeAsync(t);
+  const shapes = out.map(o => o.shape);
+  const [boxes, scores, classes, valid] = await Promise.all(out.map(o => o.data()));
+  return {
+    imageWidth: bitmap.width, imageHeight: bitmap.height, shapes,
+    boxes: Array.from(boxes), scores: Array.from(scores), classes: Array.from(classes), valid: Array.from(valid),
+    rgbB64: (() => { let bin = ''; for (let i = 0; i < rgb.length; i += 8192) bin += String.fromCharCode.apply(null, rgb.subarray(i, i + 8192)); return btoa(bin); })()
+  };
+}
+window.run = run;
+</script></body></html>

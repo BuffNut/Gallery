@@ -1,0 +1,8 @@
+{
+ "source": "Extension pipeline (PuryFi 0.8.6.3 background bundle) run in Chromium with tfjs 4.22.0; raw candidates from the shipped ONNX model on the identical 320x320 RGB bytes",
+ "image": "gradient",
+ "imageWidth": 640,
+ "imageHeight": 360,
+ "candidates": [],
+ "expected": []
+}

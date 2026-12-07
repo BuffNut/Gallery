@@ -3,24 +3,23 @@ package com.videotagger.app.protection
 /**
  * Decoder for the PuryFi detection head converted to ONNX (cut before PuryFi's NMS loop).
  *
- * Confirmed from the extension and the converted model:
- * - Input: 1 x 320 x 320 x 3, RGB, float32 in [0, 1], NHWC. Image is resized directly (no letterbox).
- * - Boxes tensor: [1, 6300, 4], normalised x1, y1, x2, y2 relative to the image.
- * - Class-probability tensor: [1, 6300, 20]; channel k is class k (see [CHANNELS]).
+ * Confirmed against the extension (background bundle, `$0` and `R0`/`M0` helpers) and the converted model:
+ * - Input: 1 x 320 x 320 x 3, RGB, float32 in [0, 1], NHWC. The frame is stretched to 320 x 320 (no letterbox).
+ * - Boxes tensor [1, 6300, 4]: normalised x1, y1, x2, y2 relative to the source image.
+ * - "Mul" score tensor [1, 6300, 20]: objectness x class. This is the score PuryFi's own NMS uses.
+ * - Channel k is class k (see [CHANNELS]); the extension's class table agrees with this order.
  *
- * Not used: the second score tensor ("Mul"); its role is unverified.
+ * Order of operations, matching the extension: NMS runs over all 20 channels, then the result is filtered to the
+ * channels the user enabled. Filtering first would let a suppressed-by-disabled-class box survive, which the
+ * extension never shows.
  *
- * Thresholds and NMS are parameters so they can be tuned without changing this file.
+ * Thresholds are parameters so they can be tuned without changing this file.
  */
 class PuryFiDecoder(
-    private val scoreThreshold: Float = DEFAULT_SCORE_THRESHOLD,
-    private val iouThreshold: Float = DEFAULT_IOU_THRESHOLD,
-    private val maxDetectionsPerChannel: Int = DEFAULT_MAX_PER_CHANNEL
+    private val iouThreshold: Float = DEFAULT_IOU_THRESHOLD
 ) {
     init {
-        require(scoreThreshold in 0f..1f) { "scoreThreshold must be in [0, 1]" }
         require(iouThreshold in 0f..1f) { "iouThreshold must be in [0, 1]" }
-        require(maxDetectionsPerChannel > 0) { "maxDetectionsPerChannel must be positive" }
     }
 
     data class Detection(
@@ -34,46 +33,20 @@ class PuryFiDecoder(
     )
 
     /**
-     * @param boxes flat [anchors * 4] values, row-major per anchor (x1, y1, x2, y2).
-     * @param scores flat [anchors * CHANNEL_COUNT] class probabilities, row-major per anchor.
-     * @param channels which channels to report; defaults to body-part channels only.
+     * PuryFi's post-processing from its model graph, in the extension's order:
+     * 1. each anchor takes its best score over all channels and the argmax channel as its class;
+     * 2. anchors whose best score is below [GRAPH_SCORE_FLOOR] are dropped;
+     * 3. class-agnostic greedy NMS: a box is suppressed when its IoU with a kept box exceeds [iouThreshold];
+     * 4. at most [maxOutput] boxes survive (the graph's max_output_size);
+     * 5. only then, keep the boxes whose channel is in [keepChannels].
+     *
+     * Boxes are returned as the graph gives them: normalised xyxy, not clamped, not dropped for zero area.
+     * The extension does not clamp either, and clipping happens when the box is drawn.
+     *
+     * @param boxes flat [anchors * 4] normalised x1, y1, x2, y2.
+     * @param scores flat [anchors * CHANNEL_COUNT] "Mul" scores, row-major per anchor.
      */
-    fun decode(
-        boxes: FloatArray,
-        scores: FloatArray,
-        anchors: Int = ANCHOR_COUNT,
-        channels: Set<Int> = BODY_CHANNELS,
-        threshold: Float = scoreThreshold
-    ): List<Detection> {
-        require(boxes.size == anchors * 4) { "boxes must be $anchors x 4, got ${boxes.size}" }
-        require(scores.size == anchors * CHANNEL_COUNT) { "scores must be $anchors x $CHANNEL_COUNT, got ${scores.size}" }
-        require(channels.all { it in 0 until CHANNEL_COUNT }) { "channel out of range" }
-        val result = ArrayList<Detection>()
-        for (channel in channels.sorted()) {
-            if (channel in UNSUPPORTED_CHANNELS) continue
-            val candidates = ArrayList<Detection>()
-            for (anchor in 0 until anchors) {
-                val score = scores[anchor * CHANNEL_COUNT + channel]
-                if (!score.isFinite() || score < threshold) continue
-                val left = boxes[anchor * 4].coerceIn(0f, 1f)
-                val top = boxes[anchor * 4 + 1].coerceIn(0f, 1f)
-                val right = boxes[anchor * 4 + 2].coerceIn(0f, 1f)
-                val bottom = boxes[anchor * 4 + 3].coerceIn(0f, 1f)
-                if (right <= left || bottom <= top) continue
-                candidates += Detection(channel, CHANNELS[channel], score, left, top, right, bottom)
-            }
-            result += nonMaximumSuppression(candidates)
-        }
-        return result
-    }
-
-    /**
-     * PuryFi's own post-processing from its model graph: each anchor takes its best score over the enabled
-     * channels; scores below the graph floor are dropped; then class-agnostic greedy NMS (a box is suppressed
-     * when IoU exceeds [iouThreshold]); the class of a kept box is its best channel. The scores are the
-     * model's "Mul" output (objectness x class).
-     */
-    fun decodeAgnostic(boxes: FloatArray, scores: FloatArray, channels: Set<Int>,
+    fun decodeAgnostic(boxes: FloatArray, scores: FloatArray, keepChannels: Set<Int> = ALL_CHANNELS,
                        maxOutput: Int = DEFAULT_MAX_OUTPUT): List<Detection> {
         require(boxes.size == ANCHOR_COUNT * 4) { "boxes must be $ANCHOR_COUNT x 4, got ${boxes.size}" }
         require(scores.size == ANCHOR_COUNT * CHANNEL_COUNT) { "scores must be $ANCHOR_COUNT x $CHANNEL_COUNT, got ${scores.size}" }
@@ -81,34 +54,20 @@ class PuryFiDecoder(
         for (anchor in 0 until ANCHOR_COUNT) {
             var best = -1
             var bestScore = Float.NEGATIVE_INFINITY
-            for (channel in channels) {
+            for (channel in 0 until CHANNEL_COUNT) {
                 val score = scores[anchor * CHANNEL_COUNT + channel]
                 if (score.isFinite() && score > bestScore) { bestScore = score; best = channel }
             }
             if (best < 0 || bestScore < GRAPH_SCORE_FLOOR) continue
-            val left = boxes[anchor * 4].coerceIn(0f, 1f)
-            val top = boxes[anchor * 4 + 1].coerceIn(0f, 1f)
-            val right = boxes[anchor * 4 + 2].coerceIn(0f, 1f)
-            val bottom = boxes[anchor * 4 + 3].coerceIn(0f, 1f)
-            if (right <= left || bottom <= top) continue
-            candidates += Detection(best, CHANNELS[best], bestScore, left, top, right, bottom)
+            candidates += Detection(best, CHANNELS[best], bestScore,
+                boxes[anchor * 4], boxes[anchor * 4 + 1], boxes[anchor * 4 + 2], boxes[anchor * 4 + 3])
         }
         val kept = ArrayList<Detection>()
         for (candidate in candidates.sortedByDescending { it.score }) {
             if (kept.size >= maxOutput) break
             if (kept.none { iou(it, candidate) > iouThreshold }) kept += candidate
         }
-        return kept
-    }
-
-    private fun nonMaximumSuppression(candidates: List<Detection>): List<Detection> {
-        val sorted = candidates.sortedByDescending { it.score }
-        val kept = ArrayList<Detection>()
-        for (candidate in sorted) {
-            if (kept.size >= maxDetectionsPerChannel) break
-            if (kept.none { iou(it, candidate) > iouThreshold }) kept += candidate
-        }
-        return kept
+        return kept.filter { it.channel in keepChannels }
     }
 
     private fun iou(a: Detection, b: Detection): Float {
@@ -124,12 +83,10 @@ class PuryFiDecoder(
         const val ANCHOR_COUNT = 6300
         const val CHANNEL_COUNT = 20
 
-        /** Default for tuning only; the real value is set per deployment and tuned on test footage. */
-        const val DEFAULT_SCORE_THRESHOLD = 0.6f
+        /** Default for NMS suppression, from the graph's iou_threshold constant. */
         const val DEFAULT_IOU_THRESHOLD = 0.5f
-        const val DEFAULT_MAX_PER_CHANNEL = 40
 
-        /** PuryFi graph constants: NMS input score floor and maximum boxes per frame (class-agnostic). */
+        /** Graph constants: NMS input score floor and maximum boxes per frame (class-agnostic). */
         const val GRAPH_SCORE_FLOOR = 0.4f
         const val DEFAULT_MAX_OUTPUT = 100
 
@@ -147,11 +104,13 @@ class PuryFiDecoder(
             "anus_covered", "anus_exposed"
         )
 
+        val ALL_CHANNELS: Set<Int> = (0 until CHANNEL_COUNT).toSet()
+
         /** Face channels: handled by the face selector, never by body detection. */
         val FACE_CHANNELS: Set<Int> = setOf(12, 13)
 
         /** Body-part channels: every channel except the face channels. */
-        val BODY_CHANNELS: Set<Int> = (0 until CHANNEL_COUNT).toSet() - FACE_CHANNELS
+        val BODY_CHANNELS: Set<Int> = ALL_CHANNELS - FACE_CHANNELS
 
         /**
          * Labels from the extension's experimental set (indices 20-25). They are not in this
@@ -160,7 +119,5 @@ class PuryFiDecoder(
         val UNSUPPORTED_LABELS: List<String> = listOf(
             "eye", "mouth", "nipple_covered", "nipple_exposed", "hand_covered", "hand_exposed"
         )
-
-        private val UNSUPPORTED_CHANNELS: Set<Int> = emptySet()
     }
 }

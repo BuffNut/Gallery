@@ -44,6 +44,12 @@ jobs:
           set -o pipefail
           gradle assembleDebug 2>&1 | tee build-output.log
 
+      - name: Run unit tests
+        working-directory: VideoTagger
+        run: |
+          set -o pipefail
+          gradle testDebugUnitTest 2>&1 | tee test-output.log
+
       - name: Surface compiler diagnostics
         if: failure()
         run: |

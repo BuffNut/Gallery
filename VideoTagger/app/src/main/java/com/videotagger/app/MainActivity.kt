@@ -191,6 +191,7 @@ import com.videotagger.app.protection.SmartProtectionGpuEffect
 import com.videotagger.app.protection.SmartProtectionGpuState
 import com.videotagger.app.protection.SmartProtectionModelManager
 import com.videotagger.app.protection.SmartProtectionSamplePreview
+import com.videotagger.app.protection.PuryFiGeometry
 import com.videotagger.app.diagnostics.AppDiagnostics
 import com.videotagger.app.diagnostics.DiagnosticEvent
 import kotlinx.coroutines.Dispatchers
@@ -3458,9 +3459,19 @@ private fun SmartProtectionOverlay(
             for (captured in frames) {
                 try {
                     val frame = captured.bitmap
-                    val result = detector.detect(frame, settings.confidence, settings.enabledCategories, settings.categoryThresholds)
+                    // Like the extension, the model sees only the video: bars around a Fit video are cropped away first.
+                    val region = PuryFiGeometry.cropRegion(frame.width, frame.height, captured.videoAspect, captured.resizeMode)
+                    val modelInput = if (region == null) frame
+                        else Bitmap.createBitmap(frame, region[0], region[1], region[2], region[3])
+                    val result = try {
+                        detector.detect(modelInput, settings.confidence, settings.enabledCategories, settings.categoryThresholds)
+                    } finally {
+                        if (modelInput !== frame) modelInput.recycle()
+                    }
+                    val inView = if (region == null) result.detections
+                        else PuryFiGeometry.regionToView(result.detections, region, frame.width, frame.height)
                     val refineStarted = System.nanoTime()
-                    val refinedDetections = tightenCensorBounds(frame, result.detections)
+                    val refinedDetections = tightenCensorBounds(frame, inView)
                     val refineMs = (System.nanoTime() - refineStarted) / 1_000_000L
                     samples++
                     if (refinedDetections.isEmpty()) misses++
@@ -3468,7 +3479,7 @@ private fun SmartProtectionOverlay(
                     val smoothed = smoothCensorDetections(previous, refinedDetections)
                     val currentDetections = updateSmartTracks(tracks, smoothed)
                     // Tagged with the frame's playback position so the GPU effect shows it on the matching frame.
-                    val videoSpace = mapToVideoFrame(currentDetections, captured.videoAspect,
+                    val videoSpace = PuryFiGeometry.mapToVideoFrame(currentDetections, captured.videoAspect,
                         frame.width.toFloat() / frame.height, captured.resizeMode)
                     gpuState.setDetections(videoSpace, settings.areaMode == "ACCURATE", frame.width, frame.height, captured.positionMs)
                     withContext(Dispatchers.Main) {
@@ -3714,28 +3725,6 @@ private fun videoAspectOf(videoSize: androidx.media3.common.VideoSize): Float {
 }
 
 private class SmartCapturedFrame(val bitmap: Bitmap, val positionMs: Long, val videoAspect: Float, val resizeMode: Int)
-
-/**
- * Maps boxes from TextureView space onto the decoded video frame. Fit letterboxes the video inside the view and
- * Fill crops it, so a box found in the view must be re-expressed in video coordinates before the GPU effect uses it.
- */
-private fun mapToVideoFrame(detections: List<SmartProtectionDetector.Detection>, videoAspect: Float, viewAspect: Float,
-    resizeMode: Int): List<SmartProtectionDetector.Detection> {
-    if (videoAspect <= 0f || viewAspect <= 0f || resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FILL) return detections
-    val ratio = videoAspect / viewAspect
-    val fit = resizeMode != AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-    val (fractionX, fractionY) = if ((ratio > 1f) == fit) Pair(1f, 1f / ratio) else Pair(ratio, 1f)
-    val originX = (1f - fractionX) / 2f
-    val originY = (1f - fractionY) / 2f
-    return detections.mapNotNull { d ->
-        val left = ((d.left - originX) / fractionX).coerceIn(0f, 1f)
-        val right = ((d.right - originX) / fractionX).coerceIn(0f, 1f)
-        val top = ((d.top - originY) / fractionY).coerceIn(0f, 1f)
-        val bottom = ((d.bottom - originY) / fractionY).coerceIn(0f, 1f)
-        if (right <= left || bottom <= top) null else d.copy(left = left, top = top, right = right, bottom = bottom)
-    }
-}
-
 
 /** Reuses capture bitmaps so each sample doesn't allocate a new full-frame bitmap. */
 private class SmartFramePool(private val maxFree: Int = 3) {
