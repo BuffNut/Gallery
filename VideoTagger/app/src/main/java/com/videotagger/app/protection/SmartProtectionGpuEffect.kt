@@ -74,32 +74,25 @@ class SmartProtectionGpuState {
             timeline.clear()
             return
         }
-        val faces = detections.filter { it.label == "face" }.take(MAX_REGIONS)
-        val others = detections.filter { it.label != "face" }
-        val count = faces.size
-        val boxes = FloatArray(count * 4)
-        val info = FloatArray(count * 4)
-        faces.forEachIndexed { i, detection ->
-            // Each box is applied a few hundred ms after the frame it came from, and faces are small and move.
-            // A margin around the detected face keeps it covered in that gap.
-            val marginX = (detection.right - detection.left) * FACE_MARGIN
-            val marginY = (detection.bottom - detection.top) * FACE_MARGIN
-            val left = (detection.left - marginX).coerceIn(0f, 1f)
-            val right = (detection.right + marginX).coerceIn(left + 0.001f, 1f)
-            val top = (detection.top - marginY).coerceIn(0f, 1f)
-            val bottom = (detection.bottom + marginY).coerceIn(top + 0.001f, 1f)
-            // Texture rows run bottom-up, so flip the vertical range.
-            boxes[i * 4] = left
-            boxes[i * 4 + 1] = 1f - bottom
-            boxes[i * 4 + 2] = right
-            boxes[i * 4 + 3] = 1f - top
-            val aspect = (((right - left) * frameWidth) / ((bottom - top) * frameHeight)).coerceIn(0.1f, 10f)
-            info[i * 4] = if (accurate) 1f else 0f
-            info[i * 4 + 1] = aspect
+        // Faces are drawn through the same mask grid as body parts. Face boxes used a separate uniform-array
+        // path that drew nothing on device while the body grid did, so that path is no longer used.
+        // Each detection is applied a few hundred ms after its frame, and faces are small and move, so a margin
+        // keeps a face covered in the gap.
+        val painted = detections.take(MAX_REGIONS).map { detection ->
+            if (detection.label != "face") detection else {
+                val marginX = (detection.right - detection.left) * FACE_MARGIN
+                val marginY = (detection.bottom - detection.top) * FACE_MARGIN
+                detection.copy(
+                    left = (detection.left - marginX).coerceIn(0f, 1f),
+                    top = (detection.top - marginY).coerceIn(0f, 1f),
+                    right = (detection.right + marginX).coerceIn(0f, 1f),
+                    bottom = (detection.bottom + marginY).coerceIn(0f, 1f)
+                )
+            }
         }
         entryCounter++
-        timeline.addLast(SmartProtectionMaskEntry(positionMs, entryCounter, count, boxes, info,
-            paintGrid(others, accurate, frameWidth, frameHeight)))
+        timeline.addLast(SmartProtectionMaskEntry(positionMs, entryCounter, 0, FloatArray(0), FloatArray(0),
+            paintGrid(painted, accurate, frameWidth, frameHeight)))
         while (timeline.size > MAX_TIMELINE) timeline.removeFirst()
     }
 
