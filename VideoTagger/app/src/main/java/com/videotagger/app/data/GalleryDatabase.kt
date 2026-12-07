@@ -54,7 +54,7 @@ data class PlayerPreferencesEntity(
     @ColumnInfo(defaultValue = "0") val disableWarningWhenHeadphones: Boolean = false,
     @ColumnInfo(defaultValue = "''") val playerControlVisibility: String = "",
     @ColumnInfo(defaultValue = "0") val smartProtectionEnabled: Boolean = false,
-    @ColumnInfo(defaultValue = "0.45") val smartProtectionConfidence: Float = 0.9f,
+    @ColumnInfo(defaultValue = "0.45") val smartProtectionConfidence: Float = 0.6f,
     @ColumnInfo(defaultValue = "400") val smartProtectionSamplingIntervalMs: Int = 400,
     @ColumnInfo(defaultValue = "NULL") val smartProtectionAnusConfidence: Float? = null,
     @ColumnInfo(defaultValue = "NULL") val smartProtectionNudeBreastsConfidence: Float? = null,
@@ -384,7 +384,7 @@ interface TagDao {
     entities = [FolderSourceEntity::class, FolderRuleEntity::class, VideoEntity::class, TagEntity::class, VideoTagCrossRef::class,
         PlaybackPositionEntity::class, ShortsWatchedEntity::class, FolderPlaybackSettingsEntity::class,
         PlayerPreferencesEntity::class, ShortsPreferencesEntity::class, ShortsFilterRuleEntity::class, GalleryPreferencesEntity::class],
-    version = 30,
+    version = 31,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -632,6 +632,13 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_30_31 = object : Migration(30, 31) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Test default is 0.60; installs still on the previous 0.90 default move to it.
+                db.execSQL("UPDATE player_preferences SET smartProtectionConfidence = 0.6 WHERE smartProtectionConfidence = 0.9")
+            }
+        }
+
         @Volatile private var instance: GalleryDatabase? = null
 
         fun get(context: Context): GalleryDatabase = instance ?: synchronized(this) {
@@ -639,7 +646,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                 context.applicationContext,
                 GalleryDatabase::class.java,
                 "gallery-library.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31).build().also { instance = it }
         }
     }
 }

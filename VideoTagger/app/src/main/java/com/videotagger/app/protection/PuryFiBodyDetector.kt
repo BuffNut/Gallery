@@ -48,7 +48,7 @@ class PuryFiBodyDetector(context: Context, modelFile: File, forceCpu: Boolean) :
             session.run(mapOf(INPUT_NAME to tensor)).use { result ->
                 val boxes = floatsOf(result.get(BOXES_OUTPUT).orElseThrow { IllegalStateException("Missing $BOXES_OUTPUT") })
                 val scores = floatsOf(result.get(SCORES_OUTPUT).orElseThrow { IllegalStateException("Missing $SCORES_OUTPUT") })
-                decoder.decode(boxes, scores, channels = channels, threshold = threshold).map { detection ->
+                decoder.decodeAgnostic(boxes, scores, channels).filter { it.score >= threshold }.map { detection ->
                     SmartProtectionDetector.Detection(
                         label = if (detection.channel in PuryFiDecoder.FACE_CHANNELS) "face" else detection.label,
                         confidence = detection.score,
@@ -92,6 +92,6 @@ class PuryFiBodyDetector(context: Context, modelFile: File, forceCpu: Boolean) :
         /** Names from the converted ONNX file (checked with onnxruntime). */
         const val INPUT_NAME = "x:0"
         const val BOXES_OUTPUT = "model/tf.concat/concat:0"
-        const val SCORES_OUTPUT = "model/tf.__operators__.getitem_2/strided_slice:0"
+        const val SCORES_OUTPUT = "model/tf.math.multiply/Mul:0"
     }
 }

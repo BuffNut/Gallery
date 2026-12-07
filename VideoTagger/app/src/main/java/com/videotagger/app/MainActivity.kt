@@ -1214,7 +1214,7 @@ class MainActivity : ComponentActivity() {
             volumeWarningThreshold = json.int("volumeWarningThreshold", oldPlayer.volumeWarningThreshold).coerceIn(1, 99),
             disableWarningWhenHeadphones = json.bool("disableWarningWhenHeadphones", oldPlayer.disableWarningWhenHeadphones),
             smartProtectionEnabled = json.bool("smartProtectionEnabled", oldPlayer.smartProtectionEnabled),
-            smartProtectionConfidence = json.float("smartProtectionConfidence", oldPlayer.smartProtectionConfidence).coerceIn(0.5f, 0.99f),
+            smartProtectionConfidence = json.float("smartProtectionConfidence", oldPlayer.smartProtectionConfidence).coerceIn(0.4f, 0.99f),
             smartProtectionSamplingIntervalMs = json.int("smartProtectionSamplingIntervalMs", oldPlayer.smartProtectionSamplingIntervalMs)
                 .takeIf { it == -1 || it == 0 || it in 50..1000 } ?: oldPlayer.smartProtectionSamplingIntervalMs,
             smartProtectionAreaMode = json.string("smartProtectionAreaMode", oldPlayer.smartProtectionAreaMode)
@@ -5625,11 +5625,10 @@ private fun GallerySettingsDialog(
                         }
                         SettingsSectionTitle("Detection sensitivity · ${"%.2f".format(playerPreferences.smartProtectionConfidence)}")
                         Slider(value = playerPreferences.smartProtectionConfidence, onValueChange = { value ->
-                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionConfidence = ((value * 100).roundToInt() / 100f).coerceIn(0.5f, 0.99f)))
-                        }, valueRange = 0.5f..0.99f)
-                        Text("This is the minimum score a detection needs before it is censored. 0.90 is the default because it is the level PuryFi is designed for: "
-                            + "most real body-part detections score above it. Lower values catch more, but in testing some empty scenes already scored around 0.89, "
-                            + "so values below 0.90 will likely censor harmless areas. Raise it if harmless areas get covered; lower it only if real detections are missed.",
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionConfidence = ((value * 100).roundToInt() / 100f).coerceIn(0.4f, 0.99f)))
+                        }, valueRange = 0.4f..0.99f)
+                        Text("Minimum score for a detection to be censored. The default 0.60 is a test value, not a tuned result. "
+                            + "PuryFi's own model drops anything below 0.40, so lower settings have no effect. Raise it if harmless areas get covered; lower it if real detections are missed.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         HorizontalDivider(Modifier.padding(top = 10.dp))
                         TextButton(onClick = { showAdvancedAiSettings = !showAdvancedAiSettings },
