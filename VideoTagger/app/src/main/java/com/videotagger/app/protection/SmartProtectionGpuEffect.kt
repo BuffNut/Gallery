@@ -50,6 +50,14 @@ internal class SmartProtectionMaskEntry(val positionMs: Long, val id: Int, val c
     val bodyGrid: ByteArray = grid, val frameWidth: Int = 1, val frameHeight: Int = 1, val accurate: Boolean = false)
 
 class SmartProtectionGpuState {
+    /** Presentation time (ms) of the frame most recently drawn by the GPU effect; -1 until the first frame. */
+    @Volatile var latestPresentationMs: Long = -1L
+        private set
+
+    fun notePresentation(ptsMs: Long) {
+        latestPresentationMs = ptsMs
+    }
+
     @Volatile private var frame = SmartProtectionGpuFrame()
     private var maskGeneration = 0
     private var imageGeneration = 0
@@ -394,6 +402,7 @@ private class SmartProtectionGpuProgram(
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
         val snapshot = state.snapshot()
         val entry = state.maskFor(presentationTimeUs)
+        state.notePresentation(presentationTimeUs / 1000L)
         val nowMs = System.currentTimeMillis()
         if (timingLogs < 15 && nowMs - lastTimingLogMs >= 2_000L) {
             timingLogs++

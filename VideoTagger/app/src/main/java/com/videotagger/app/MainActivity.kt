@@ -3586,7 +3586,7 @@ private fun SmartProtectionOverlay(
                             } else {
                                 lastAnalyzedPositionMs = positionMs
                                 val videoAspect: Float = sampleAspect
-                                if (!frames.trySend(SmartCapturedFrame(target, positionMs, videoAspect, settings.resizeMode)).isSuccess) pool.release(target)
+                                if (!frames.trySend(SmartCapturedFrame(target, gpuState.latestPresentationMs.takeIf { it >= 0L } ?: positionMs, videoAspect, settings.resizeMode)).isSuccess) pool.release(target)
                             }
                         } catch (failure: Exception) {
                             if (failure is kotlinx.coroutines.CancellationException) throw failure
