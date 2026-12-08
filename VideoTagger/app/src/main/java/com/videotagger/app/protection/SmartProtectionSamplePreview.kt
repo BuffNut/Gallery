@@ -100,6 +100,9 @@ fun SmartProtectionSamplePreview(preferences: PlayerPreferencesEntity, modifier:
             intensity = preferences.smartProtectionCensorIntensity,
             color = preferences.smartProtectionCensorColor,
             reverse = preferences.smartProtectionReverseMode,
+            borderEnabled = preferences.smartProtectionBorderEnabled,
+            borderColor = preferences.smartProtectionBorderColor,
+            borderPixels = preferences.smartProtectionBorderWidth,
             opacity = preferences.smartProtectionCustomImageOpacity,
             customScale = preferences.smartProtectionCustomImageScale,
             customPadding = preferences.smartProtectionCustomImagePadding

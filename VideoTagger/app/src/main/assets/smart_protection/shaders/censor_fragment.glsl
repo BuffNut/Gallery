@@ -11,6 +11,9 @@ uniform float uVideoAspect;
 uniform float uImageScale;
 uniform vec4 uSolidColor;
 uniform float uOpacity;
+uniform int uBorderOn;
+uniform float uBorderPixels;
+uniform vec4 uBorderColor;
 uniform int uEffect;
 uniform int uEnabled;
 uniform int uReverse;
@@ -42,6 +45,8 @@ void main() {
   float mask = 0.0;
   vec2 local = vec2(0.0);
   float boxAspect = 1.0;
+  // Distance from the pixel to the nearest box edge, in video pixels; only set when the pixel is inside a box.
+  float borderDistance = 1e6;
   for (int i = 0; i < 40; i++) {
     if (i >= uBoxCount) break;
     vec4 b = uBoxes[i];
@@ -50,12 +55,23 @@ void main() {
       vec2 center = vec2(b.x + b.z, b.y + b.w) * 0.5;
       vec2 radius = vec2(b.z - b.x, b.w - b.y) * 0.5;
       vec2 q = (uv - center) / radius;
-      if (dot(q, q) > 1.0) continue;
+      float len = sqrt(dot(q, q));
+      if (len > 1.0) continue;
+      vec2 radiusPx = radius / uTexelSize;
+      borderDistance = (1.0 - len) * min(radiusPx.x, radiusPx.y);
+    } else {
+      vec2 fromLowerLeft = (uv - b.xy) / uTexelSize;
+      vec2 fromUpperRight = (b.zw - uv) / uTexelSize;
+      borderDistance = min(min(fromLowerLeft.x, fromLowerLeft.y), min(fromUpperRight.x, fromUpperRight.y));
     }
     mask = 1.0;
     local = vec2((uv.x - b.x) / (b.z - b.x), (b.w - uv.y) / (b.w - b.y));
     boxAspect = uBoxInfo[i].y;
     break;
+  }
+  if (uBorderOn == 1 && mask > 0.0 && borderDistance <= uBorderPixels) {
+    gl_FragColor = mix(original, vec4(uBorderColor.rgb, 1.0), uBorderColor.a);
+    return;
   }
   if (mask <= 0.0) {
     // Non-face categories: per-pixel masks from the grid. Red = alpha, green/blue = local x/y, alpha = aspect / 10.

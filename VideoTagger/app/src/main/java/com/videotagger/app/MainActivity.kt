@@ -1190,6 +1190,9 @@ class MainActivity : ComponentActivity() {
             .put("smartProtectionSamplingIntervalMs", player.smartProtectionSamplingIntervalMs)
             .put("smartProtectionAreaMode", player.smartProtectionAreaMode)
             .put("smartProtectionCustomImageOpacity", player.smartProtectionCustomImageOpacity)
+            .put("smartProtectionBorderEnabled", player.smartProtectionBorderEnabled)
+            .put("smartProtectionBorderColor", player.smartProtectionBorderColor)
+            .put("smartProtectionBorderWidth", player.smartProtectionBorderWidth)
                 .put("smartProtectionCustomImageMode", player.smartProtectionCustomImageMode)
                 .put("smartProtectionCustomImageRotation", player.smartProtectionCustomImageRotation)
                 .put("smartProtectionCustomImageIntervalSeconds", player.smartProtectionCustomImageIntervalSeconds)
@@ -1296,6 +1299,9 @@ class MainActivity : ComponentActivity() {
             smartProtectionAreaMode = json.string("smartProtectionAreaMode", oldPlayer.smartProtectionAreaMode)
                 .takeIf { it in setOf("BOX", "ACCURATE") } ?: oldPlayer.smartProtectionAreaMode,
             smartProtectionCustomImageOpacity = json.int("smartProtectionCustomImageOpacity", oldPlayer.smartProtectionCustomImageOpacity).coerceIn(0, 100),
+            smartProtectionBorderEnabled = json.bool("smartProtectionBorderEnabled", oldPlayer.smartProtectionBorderEnabled),
+            smartProtectionBorderColor = json.int("smartProtectionBorderColor", oldPlayer.smartProtectionBorderColor),
+            smartProtectionBorderWidth = json.int("smartProtectionBorderWidth", oldPlayer.smartProtectionBorderWidth).coerceIn(1, 24),
             // SAF grants are device-local and deliberately excluded from backups. Never restore
             // folder mode without a usable persisted folder URI on this installation.
             smartProtectionCustomImageMode = json.string("smartProtectionCustomImageMode", oldPlayer.smartProtectionCustomImageMode)
@@ -3438,6 +3444,9 @@ private fun SmartProtectionOverlay(
     censorIntensity: Int,
     censorColor: Int,
     reverseMode: Boolean,
+    borderEnabled: Boolean = false,
+    borderColor: Int = -1,
+    borderWidth: Int = 4,
     resizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT,
     customImagePath: String,
     customImageScale: Int,
@@ -3455,7 +3464,8 @@ private fun SmartProtectionOverlay(
     val detector = remember(context) { SmartProtectionDetector.shared(context) }
     SideEffect {
         gpuState.setRenderSettings(enabled, censorStyle, censorIntensity, censorColor, reverseMode, customImageOpacity,
-            customImageScale, customImagePadding)
+            customImageScale, customImagePadding, borderEnabled = borderEnabled, borderColor = borderColor,
+            borderPixels = borderWidth)
     }
     val modelProgress by SmartProtectionModelManager.progress.collectAsState()
     var customCensorBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -4310,6 +4320,9 @@ private fun InAppVideoPlayer(
             censorIntensity = preferences.smartProtectionCensorIntensity,
             censorColor = preferences.smartProtectionCensorColor,
             reverseMode = preferences.smartProtectionReverseMode,
+            borderEnabled = preferences.smartProtectionBorderEnabled,
+            borderColor = preferences.smartProtectionBorderColor,
+            borderWidth = preferences.smartProtectionBorderWidth,
             customImagePath = preferences.smartProtectionCustomImagePath,
             customImageScale = preferences.smartProtectionCustomImageScale,
             customImagePadding = preferences.smartProtectionCustomImagePadding,
@@ -5193,6 +5206,9 @@ private fun SettingsPlayerLivePreview(videos: List<VideoEntry>, preferences: Pla
                 censorIntensity = preferences.smartProtectionCensorIntensity,
                 censorColor = preferences.smartProtectionCensorColor,
                 reverseMode = preferences.smartProtectionReverseMode,
+                borderEnabled = preferences.smartProtectionBorderEnabled,
+                borderColor = preferences.smartProtectionBorderColor,
+                borderWidth = preferences.smartProtectionBorderWidth,
                 customImagePath = preferences.smartProtectionCustomImagePath,
                 customImageScale = preferences.smartProtectionCustomImageScale,
                 customImagePadding = preferences.smartProtectionCustomImagePadding,
@@ -5622,6 +5638,27 @@ private fun GallerySettingsDialog(
                             "Censor the full video frame, then reveal detected regions. Blur and pixelation use the current frame; solid uses the selected mask color.",
                             Icons.Default.Shield, playerPreferences.smartProtectionReverseMode) {
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionReverseMode = it))
+                        }
+                        SettingsSwitchCard("Box border",
+                            "Draws a line around each face box. Body-part masks have no box edge, so they are not outlined.",
+                            Icons.Default.Shield, playerPreferences.smartProtectionBorderEnabled) {
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionBorderEnabled = it))
+                        }
+                        if (playerPreferences.smartProtectionBorderEnabled) {
+                        Text("Border thickness · ${playerPreferences.smartProtectionBorderWidth} px", style = MaterialTheme.typography.bodyMedium)
+                        Slider(value = playerPreferences.smartProtectionBorderWidth.toFloat(), onValueChange = { value ->
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionBorderWidth = value.roundToInt().coerceIn(1, 24)))
+                        }, valueRange = 1f..24f)
+                        Text("Border color", style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            listOf(0xFFFFFFFF.toInt(), 0xFF000000.toInt(), 0xFFFF3B30.toInt(), 0xFFFFD60A.toInt(), 0xFF34C759.toInt(), 0xFF0A84FF.toInt()).forEach { colorValue ->
+                                Surface(onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionBorderColor = colorValue)) },
+                                    modifier = Modifier.size(32.dp), shape = RoundedCornerShape(50), color = Color(colorValue),
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        if (playerPreferences.smartProtectionBorderColor == colorValue) 3.dp else 1.dp,
+                                        if (colorValue == 0xFFFFFFFF.toInt()) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))) {}
+                            }
+                        }
                         }
                         SettingsSectionTitle("Face detector", "Body parts always use PuryFi. Choose which model finds faces.")
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -8024,6 +8061,9 @@ private fun ShortsFeed(
                 censorIntensity = playerPreferences.smartProtectionCensorIntensity,
                 censorColor = playerPreferences.smartProtectionCensorColor,
                 reverseMode = playerPreferences.smartProtectionReverseMode,
+                borderEnabled = playerPreferences.smartProtectionBorderEnabled,
+                borderColor = playerPreferences.smartProtectionBorderColor,
+                borderWidth = playerPreferences.smartProtectionBorderWidth,
                 customImagePath = playerPreferences.smartProtectionCustomImagePath,
                 customImageScale = playerPreferences.smartProtectionCustomImageScale,
                 customImagePadding = playerPreferences.smartProtectionCustomImagePadding,

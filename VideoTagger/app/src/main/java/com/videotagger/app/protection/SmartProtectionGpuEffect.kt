@@ -26,6 +26,9 @@ internal data class SmartProtectionGpuFrame(
     val opacity: Int = 100,
     val customScale: Int = 100,
     val customPadding: Int = 0,
+    val borderEnabled: Boolean = false,
+    val borderColor: Int = -1,
+    val borderPixels: Int = 4,
     val maskGeneration: Int = 0,
     val maskRgba: ByteArray = ByteArray(SmartProtectionGpuState.MASK_SIZE * SmartProtectionGpuState.MASK_SIZE * 4),
     val imageGeneration: Int = 0,
@@ -104,10 +107,12 @@ class SmartProtectionGpuState {
         ByteArray(MASK_SIZE * MASK_SIZE * 4))
 
     @Synchronized fun setRenderSettings(enabled: Boolean, style: String, intensity: Int, color: Int,
-        reverse: Boolean, opacity: Int, customScale: Int, customPadding: Int) {
+        reverse: Boolean, opacity: Int, customScale: Int, customPadding: Int,
+        borderEnabled: Boolean = false, borderColor: Int = -1, borderPixels: Int = 4) {
         frame = frame.copy(enabled = enabled, style = style, intensity = intensity.coerceIn(1, 200),
             color = color, reverse = reverse, opacity = opacity.coerceIn(0, 100),
-            customScale = customScale.coerceIn(50, 200), customPadding = customPadding.coerceIn(0, 40))
+            customScale = customScale.coerceIn(50, 200), customPadding = customPadding.coerceIn(0, 40),
+            borderEnabled = borderEnabled, borderColor = borderColor, borderPixels = borderPixels.coerceIn(1, 24))
     }
 
     /**
@@ -532,6 +537,12 @@ private class SmartProtectionGpuProgram(
         program.setFloatUniform("uOpacity", snapshot.opacity / 100f)
         program.setIntUniform("uEnabled", if (snapshot.enabled) 1 else 0)
         program.setIntUniform("uReverse", if (snapshot.reverse) 1 else 0)
+        // The border is drawn around face boxes only, and not in reverse mode, where the boxes are the uncensored area.
+        program.setIntUniform("uBorderOn", if (snapshot.borderEnabled && !snapshot.reverse) 1 else 0)
+        program.setFloatUniform("uBorderPixels", snapshot.borderPixels.toFloat())
+        val border = snapshot.borderColor
+        program.setFloatsUniform("uBorderColor", floatArrayOf(((border ushr 16) and 0xff) / 255f,
+            ((border ushr 8) and 0xff) / 255f, (border and 0xff) / 255f, ((border ushr 24) and 0xff) / 255f))
         program.bindAttributesAndUniforms()
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         reportFrame(inputTexId, snapshot.enabled, snapshot.style, entry.count)

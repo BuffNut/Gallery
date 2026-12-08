@@ -86,6 +86,9 @@ data class PlayerPreferencesEntity(
     @ColumnInfo(defaultValue = "100") val smartProtectionCustomImageScale: Int = 100,
     @ColumnInfo(defaultValue = "0") val smartProtectionCustomImagePadding: Int = 0,
     @ColumnInfo(defaultValue = "100") val smartProtectionCustomImageOpacity: Int = 100,
+    @ColumnInfo(defaultValue = "0") val smartProtectionBorderEnabled: Boolean = false,
+    @ColumnInfo(defaultValue = "-1") val smartProtectionBorderColor: Int = -1,
+    @ColumnInfo(defaultValue = "4") val smartProtectionBorderWidth: Int = 4,
     @ColumnInfo(defaultValue = "0") val smartProtectionReverseMode: Boolean = false,
     @ColumnInfo(defaultValue = "1") val showPlayerFileName: Boolean = true,
     @ColumnInfo(defaultValue = "0") val showPlayerSourceFolder: Boolean = false,
@@ -388,7 +391,7 @@ interface TagDao {
     entities = [FolderSourceEntity::class, FolderRuleEntity::class, VideoEntity::class, TagEntity::class, VideoTagCrossRef::class,
         PlaybackPositionEntity::class, ShortsWatchedEntity::class, FolderPlaybackSettingsEntity::class,
         PlayerPreferencesEntity::class, ShortsPreferencesEntity::class, ShortsFilterRuleEntity::class, GalleryPreferencesEntity::class],
-    version = 34,
+    version = 35,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -664,6 +667,14 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_34_35 = object : Migration(34, 35) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionBorderEnabled INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionBorderColor INTEGER NOT NULL DEFAULT -1")
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionBorderWidth INTEGER NOT NULL DEFAULT 4")
+            }
+        }
+
         @Volatile private var instance: GalleryDatabase? = null
 
         fun get(context: Context): GalleryDatabase = instance ?: synchronized(this) {
@@ -671,7 +682,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                 context.applicationContext,
                 GalleryDatabase::class.java,
                 "gallery-library.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31, MIGRATION_31_32, MIGRATION_32_33, MIGRATION_33_34).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31, MIGRATION_31_32, MIGRATION_32_33, MIGRATION_33_34, MIGRATION_34_35).build().also { instance = it }
         }
     }
 }
