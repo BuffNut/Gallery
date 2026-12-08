@@ -170,6 +170,7 @@ import com.videotagger.app.data.FolderSourceEntity
 import com.videotagger.app.data.GalleryDatabase
 import com.videotagger.app.data.PlaybackPositionEntity
 import com.videotagger.app.data.PlayerPreferencesEntity
+import com.videotagger.app.data.SmartProtectionLockEntity
 import com.videotagger.app.data.ShortsFilterRuleEntity
 import com.videotagger.app.data.ShortsPreferencesEntity
 import com.videotagger.app.data.ShortsWatchedEntity
@@ -243,6 +244,109 @@ private data class VideoMetadata(
 )
 private data class TrackMetadata(val videoCodec: String?, val audioCodec: String?, val frameRate: Float?, val audioBitrate: Int?)
 private data class DuplicateGroup(val size: Long, val videos: List<VideoEntry>)
+
+private fun protectionConfigurationJson(preferences: PlayerPreferencesEntity): String = JSONObject()
+    .put("smartProtectionEnabled", true)
+    .put("smartProtectionConfidence", preferences.smartProtectionConfidence)
+    .put("smartProtectionSamplingIntervalMs", preferences.smartProtectionSamplingIntervalMs)
+    .put("smartProtectionAnusConfidence", preferences.smartProtectionAnusConfidence ?: JSONObject.NULL)
+    .put("smartProtectionNudeBreastsConfidence", preferences.smartProtectionNudeBreastsConfidence ?: JSONObject.NULL)
+    .put("smartProtectionNippleConfidence", preferences.smartProtectionNippleConfidence ?: JSONObject.NULL)
+    .put("smartProtectionPenisConfidence", preferences.smartProtectionPenisConfidence ?: JSONObject.NULL)
+    .put("smartProtectionVaginaConfidence", preferences.smartProtectionVaginaConfidence ?: JSONObject.NULL)
+    .put("protectAnus", preferences.protectAnus)
+    .put("protectNudeBreasts", preferences.protectNudeBreasts)
+    .put("protectNipple", preferences.protectNipple)
+    .put("protectPenis", preferences.protectPenis)
+    .put("protectVagina", preferences.protectVagina)
+    .put("protectFace", preferences.protectFace)
+    .put("smartProtectionCensorStyle", preferences.smartProtectionCensorStyle)
+    .put("smartProtectionAreaMode", preferences.smartProtectionAreaMode)
+    .put("smartProtectionCensorIntensity", preferences.smartProtectionCensorIntensity)
+    .put("smartProtectionCensorColor", preferences.smartProtectionCensorColor)
+    .put("smartProtectionCustomImagePath", preferences.smartProtectionCustomImagePath)
+    .put("smartProtectionCustomImageMode", preferences.smartProtectionCustomImageMode)
+    .put("smartProtectionCustomImageFolderUri", preferences.smartProtectionCustomImageFolderUri)
+    .put("smartProtectionCustomImageRotation", preferences.smartProtectionCustomImageRotation)
+    .put("smartProtectionCustomImageIntervalSeconds", preferences.smartProtectionCustomImageIntervalSeconds)
+    .put("smartProtectionCustomImageScale", preferences.smartProtectionCustomImageScale)
+    .put("smartProtectionCustomImagePadding", preferences.smartProtectionCustomImagePadding)
+    .put("smartProtectionCustomImageOpacity", preferences.smartProtectionCustomImageOpacity)
+    .put("smartProtectionReverseMode", preferences.smartProtectionReverseMode)
+    .toString()
+
+private fun PlayerPreferencesEntity.withLockedProtection(lock: SmartProtectionLockEntity?): PlayerPreferencesEntity {
+    if (lock?.active != true) return this
+    val config = runCatching { JSONObject(lock.configurationJson) }.getOrNull()
+    if (config == null) return copy(smartProtectionEnabled = true, protectAnus = true, protectNudeBreasts = true,
+        protectNipple = true, protectPenis = true, protectVagina = true, protectFace = true,
+        smartProtectionCensorStyle = "SOLID", smartProtectionReverseMode = false,
+        smartProtectionCensorColor = android.graphics.Color.BLACK)
+    fun nullableFloat(key: String, current: Float?): Float? = if (!config.has(key) || config.isNull(key)) current
+        else config.optDouble(key, current?.toDouble() ?: 0.45).toFloat().coerceIn(0.01f, 0.99f)
+    return copy(
+        smartProtectionEnabled = true,
+        smartProtectionConfidence = config.optDouble("smartProtectionConfidence", smartProtectionConfidence.toDouble()).toFloat().coerceIn(0.01f, 0.99f),
+        smartProtectionSamplingIntervalMs = config.optInt("smartProtectionSamplingIntervalMs", smartProtectionSamplingIntervalMs).coerceIn(-1, 2000),
+        smartProtectionAnusConfidence = nullableFloat("smartProtectionAnusConfidence", smartProtectionAnusConfidence),
+        smartProtectionNudeBreastsConfidence = nullableFloat("smartProtectionNudeBreastsConfidence", smartProtectionNudeBreastsConfidence),
+        smartProtectionNippleConfidence = nullableFloat("smartProtectionNippleConfidence", smartProtectionNippleConfidence),
+        smartProtectionPenisConfidence = nullableFloat("smartProtectionPenisConfidence", smartProtectionPenisConfidence),
+        smartProtectionVaginaConfidence = nullableFloat("smartProtectionVaginaConfidence", smartProtectionVaginaConfidence),
+        protectAnus = config.optBoolean("protectAnus", protectAnus),
+        protectNudeBreasts = config.optBoolean("protectNudeBreasts", protectNudeBreasts),
+        protectNipple = config.optBoolean("protectNipple", protectNipple),
+        protectPenis = config.optBoolean("protectPenis", protectPenis),
+        protectVagina = config.optBoolean("protectVagina", protectVagina),
+        protectFace = config.optBoolean("protectFace", protectFace),
+        smartProtectionCensorStyle = config.optString("smartProtectionCensorStyle", smartProtectionCensorStyle)
+            .takeIf { it in setOf("SOLID", "BLUR", "PIXELATE", "CUSTOM_IMAGE") } ?: "SOLID",
+        smartProtectionAreaMode = config.optString("smartProtectionAreaMode", smartProtectionAreaMode)
+            .takeIf { it in setOf("BOX", "ACCURATE") } ?: "ACCURATE",
+        smartProtectionCensorIntensity = config.optInt("smartProtectionCensorIntensity", smartProtectionCensorIntensity).coerceIn(1, 200),
+        smartProtectionCensorColor = config.optInt("smartProtectionCensorColor", smartProtectionCensorColor),
+        smartProtectionCustomImagePath = config.optString("smartProtectionCustomImagePath", smartProtectionCustomImagePath),
+        smartProtectionCustomImageMode = "SINGLE",
+        smartProtectionCustomImageFolderUri = "",
+        smartProtectionCustomImageRotation = config.optString("smartProtectionCustomImageRotation", smartProtectionCustomImageRotation),
+        smartProtectionCustomImageIntervalSeconds = config.optInt("smartProtectionCustomImageIntervalSeconds", smartProtectionCustomImageIntervalSeconds).coerceIn(5, 3600),
+        smartProtectionCustomImageScale = config.optInt("smartProtectionCustomImageScale", smartProtectionCustomImageScale).coerceIn(25, 300),
+        smartProtectionCustomImagePadding = config.optInt("smartProtectionCustomImagePadding", smartProtectionCustomImagePadding).coerceIn(0, 100),
+        smartProtectionCustomImageOpacity = config.optInt("smartProtectionCustomImageOpacity", smartProtectionCustomImageOpacity).coerceIn(1, 100),
+        smartProtectionReverseMode = config.optBoolean("smartProtectionReverseMode", smartProtectionReverseMode)
+    )
+}
+
+private fun PlayerPreferencesEntity.preserveProtectionFrom(source: PlayerPreferencesEntity): PlayerPreferencesEntity = copy(
+    brightnessSwipe = source.brightnessSwipe, volumeSwipe = source.volumeSwipe, horizontalSeek = source.horizontalSeek,
+    doubleTapSeek = source.doubleTapSeek, doubleTapSeconds = source.doubleTapSeconds,
+    volumeWarning = source.volumeWarning, volumeWarningThreshold = source.volumeWarningThreshold,
+    disableWarningWhenHeadphones = source.disableWarningWhenHeadphones,
+    playerControlVisibility = source.playerControlVisibility,
+    showPlayerFileName = source.showPlayerFileName, showPlayerSourceFolder = source.showPlayerSourceFolder,
+    showPlayerTags = source.showPlayerTags, showPlayerMetadata = source.showPlayerMetadata,
+    showPlayerProgress = source.showPlayerProgress
+)
+
+private fun createLockPasswordHash(password: String): Pair<String, String> {
+    val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+    val spec = javax.crypto.spec.PBEKeySpec(password.toCharArray(), salt, 180_000, 256)
+    return try {
+        val hash = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        android.util.Base64.encodeToString(salt, android.util.Base64.NO_WRAP) to
+            android.util.Base64.encodeToString(hash, android.util.Base64.NO_WRAP)
+    } finally { spec.clearPassword() }
+}
+
+private fun verifyLockPassword(password: String, lock: SmartProtectionLockEntity): Boolean = runCatching {
+    val salt = android.util.Base64.decode(lock.passwordSalt, android.util.Base64.NO_WRAP)
+    val expected = android.util.Base64.decode(lock.passwordHash, android.util.Base64.NO_WRAP)
+    val spec = javax.crypto.spec.PBEKeySpec(password.toCharArray(), salt, 180_000, 256)
+    try {
+        val actual = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        java.security.MessageDigest.isEqual(expected, actual)
+    } finally { spec.clearPassword() }
+}.getOrDefault(false)
 private enum class LibraryTab { FOLDERS, SHORTS, TAGS, QUEUE, BROWSER }
 private enum class OrientationFilter { ANY, PORTRAIT, LANDSCAPE, SQUARE }
 private enum class AudioFilter { ANY, WITH_AUDIO, WITHOUT_AUDIO }
@@ -547,6 +651,10 @@ class MainActivity : ComponentActivity() {
     private var shortsFilterRules by mutableStateOf<List<ShortsFilterRuleEntity>>(emptyList())
     private var watchedShorts by mutableStateOf<Set<String>>(emptySet())
     private var playerPreferences by mutableStateOf(PlayerPreferencesEntity())
+    private var smartProtectionLock by mutableStateOf<SmartProtectionLockEntity?>(null)
+    private var smartProtectionLockLoaded by mutableStateOf(false)
+    private var smartProtectionLockMessage by mutableStateOf<String?>(null)
+    private var smartProtectionLockTicker: Job? = null
     private var galleryPreferences by mutableStateOf(GalleryPreferencesEntity())
     private var isScanning by mutableStateOf(false)
     private var scannedCount by mutableIntStateOf(0)
@@ -615,6 +723,7 @@ class MainActivity : ComponentActivity() {
         } else registerReceiver(browserDownloadReceiver, downloadFilter)
         browserDownloadReceiverRegistered = true
         setContent {
+            val enforcedPlayerPreferences = playerPreferences.withLockedProtection(smartProtectionLock)
             val accent = when (galleryPreferences.accentName) {
                 "Blue" -> Color(0xFF8DAAFF)
                 "Green" -> Color(0xFF7AC7A2)
@@ -652,6 +761,9 @@ class MainActivity : ComponentActivity() {
                 CompositionLocalProvider(LocalDensity provides Density(baseDensity.density * densityScale, baseDensity.fontScale)) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Box(Modifier.fillMaxSize()) {
+                        if (!smartProtectionLockLoaded) {
+                            CircularProgressIndicator(Modifier.align(Alignment.Center))
+                        } else {
                         LibraryScreen(
                             sources = sources,
                             videos = videoItems,
@@ -695,7 +807,11 @@ class MainActivity : ComponentActivity() {
                             onRequestTagBackupImport = { tagBackupOpener.launch(arrayOf("application/json", "text/*")) },
                             backupProgressText = backupProgressText,
                             onCancelTagBackup = ::cancelTagBackup,
-                            playerPreferences = playerPreferences,
+                            playerPreferences = enforcedPlayerPreferences,
+                            smartProtectionLock = smartProtectionLock,
+                            smartProtectionLockMessage = smartProtectionLockMessage,
+                            onStartProtectionLock = ::startProtectionLock,
+                            onUnlockProtectionLock = ::requestProtectionUnlock,
                             onSavePlayerPreferences = ::savePlayerPreferences,
                             galleryPreferences = galleryPreferences,
                             onSaveGalleryPreferences = ::saveGalleryPreferences,
@@ -722,9 +838,9 @@ class MainActivity : ComponentActivity() {
                                 tags = tags,
                                 startIndex = playingIndex,
                                 playbackPositions = playbackPositions,
-                                preferences = playerPreferences,
-                                volumeWarningEnabled = playerPreferences.volumeWarning,
-                                volumeWarningThreshold = playerPreferences.volumeWarningThreshold,
+                                preferences = enforcedPlayerPreferences,
+                                volumeWarningEnabled = enforcedPlayerPreferences.volumeWarning,
+                                volumeWarningThreshold = enforcedPlayerPreferences.volumeWarningThreshold,
                                 isCustomQueue = isPlayingCustomQueue,
                                 manualQueue = queuedVideos,
                                 onSetManualQueue = { queuedVideos = it.distinctBy { video -> video.uri.toString() } },
@@ -775,6 +891,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (::database.isInitialized) startProtectionLockTicker()
         val granted = allFilesAccessGranted()
         if (hasAllFilesAccess != granted) {
             hasAllFilesAccess = granted
@@ -782,7 +899,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        smartProtectionLockTicker?.cancel()
+        smartProtectionLockTicker = null
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        smartProtectionLockTicker?.cancel()
         if (browserDownloadReceiverRegistered) {
             runCatching { unregisterReceiver(browserDownloadReceiver) }
             browserDownloadReceiverRegistered = false
@@ -850,6 +974,21 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun observeDatabase() {
+        lifecycleScope.launch {
+            var cleanedLockImages = false
+            database.smartProtectionLockDao().observe().collect { lock ->
+                smartProtectionLock = lock?.takeIf { it.active }
+                smartProtectionLockLoaded = true
+                smartProtectionLockMessage = null
+                if (!cleanedLockImages) {
+                    cleanedLockImages = true
+                    val activeImagePath = lock?.takeIf { it.active }?.customImagePath.orEmpty()
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        File(filesDir, "locked-censor").listFiles()?.filter { it.absolutePath != activeImagePath }?.forEach { stale -> stale.delete() }
+                    }
+                }
+            }
+        }
         lifecycleScope.launch {
             database.folderSourceDao().observeAll().collect { rows ->
                 sources = rows.map { FolderSource(Uri.parse(it.uri), it.name) }
@@ -997,10 +1136,160 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun savePlayerPreferences(preferences: PlayerPreferencesEntity) {
-        val previousFolder = playerPreferences.smartProtectionCustomImageFolderUri
+    private fun startProtectionLockTicker() {
+        if (smartProtectionLockTicker?.isActive == true) return
+        smartProtectionLockTicker = lifecycleScope.launch {
+            var previousElapsed = SystemClock.elapsedRealtime()
+            while (isActive) {
+                delay(1_000L)
+                val lock = runCatching { database.smartProtectionLockDao().get() }.getOrNull()
+                    ?.takeIf { it.active } ?: continue
+                if (lock.timerMode == "GLOBAL") {
+                    val expiresAt = lock.expiresAtEpochMs
+                    if (expiresAt == null) {
+                        smartProtectionLockMessage = "The saved timer is damaged. Protection remains locked until the password is verified."
+                        continue
+                    }
+                    val remaining = expiresAt - System.currentTimeMillis()
+                    if (remaining <= 0L) {
+                        clearProtectionLock(lock)
+                        return@launch
+                    }
+                } else if (lock.timerMode == "IN_APP") {
+                    val nowElapsed = SystemClock.elapsedRealtime()
+                    val elapsed = (nowElapsed - previousElapsed).coerceIn(0L, 2_000L)
+                    previousElapsed = nowElapsed
+                    val remaining = lock.remainingMs - elapsed
+                    if (remaining <= 0L) {
+                        clearProtectionLock(lock)
+                        return@launch
+                    }
+                    database.smartProtectionLockDao().save(lock.copy(remainingMs = remaining))
+                } else {
+                    smartProtectionLockMessage = "The saved lock timer mode is invalid. Protection remains locked until the password is verified."
+                }
+            }
+        }
+    }
+
+    private suspend fun clearProtectionLock(lock: SmartProtectionLockEntity) {
+        database.smartProtectionLockDao().clear()
+        smartProtectionLock = null
+        smartProtectionLockMessage = null
+        val path = lock.customImagePath
+        if (path.isNotBlank()) withContext(Dispatchers.IO) {
+            val file = runCatching { File(path).canonicalFile }.getOrNull() ?: return@withContext
+            val lockedDirectory = File(filesDir, "locked-censor").canonicalFile
+            if (file.parentFile == lockedDirectory) file.delete()
+        }
+    }
+
+    private fun requestProtectionUnlock(password: String, onResult: (Boolean) -> Unit) {
+        val lock = smartProtectionLock?.takeIf { it.active } ?: run { onResult(false); return }
+        lifecycleScope.launch {
+            val matches = withContext(Dispatchers.IO) { verifyLockPassword(password, lock) }
+            if (matches) clearProtectionLock(lock)
+            smartProtectionLockMessage = if (matches) null else "That password is incorrect. The lock is still active."
+            onResult(matches)
+        }
+    }
+
+    private fun copyLockedCensorImage(preferences: PlayerPreferencesEntity): String? {
+        if (preferences.smartProtectionCensorStyle != "CUSTOM_IMAGE") return ""
+        val sourceFile = preferences.smartProtectionCustomImagePath.takeIf { it.isNotBlank() }
+            ?.let(::File)?.takeIf { it.isFile && it.canRead() }
+        val sourceUri = if (sourceFile == null && preferences.smartProtectionCustomImageMode == "FOLDER") {
+            scanCustomCensorFolderImages(this, preferences.smartProtectionCustomImageFolderUri).firstOrNull()
+        } else null
+        if (sourceFile == null && sourceUri == null) return null
+        val mime = sourceFile?.extension?.lowercase()?.let { ext ->
+            when (ext) { "png" -> "image/png"; "webp" -> "image/webp"; "jpg", "jpeg" -> "image/jpeg"; else -> null }
+        } ?: sourceUri?.let { contentResolver.getType(it) }
+        val extension = when (mime?.lowercase()) {
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            else -> "jpg"
+        }
+        val folder = File(filesDir, "locked-censor").apply { if (!exists()) mkdirs() }
+        val copy = File(folder, "${java.util.UUID.randomUUID()}.$extension")
+        val copied = runCatching {
+            val input = sourceFile?.inputStream() ?: contentResolver.openInputStream(sourceUri!!)
+                ?: error("The selected censor image could not be opened")
+            input.use { source ->
+                java.io.FileOutputStream(copy).use { output ->
+                    source.copyTo(output)
+                    output.fd.sync()
+                }
+            }
+            check(copy.length() > 0L) { "The selected censor image was empty" }
+            copy.absolutePath
+        }.getOrNull()
+        if (copied == null) copy.delete()
+        return copied
+    }
+
+    private fun startProtectionLock(durationMs: Long, timerMode: String, password: String,
+        configuration: PlayerPreferencesEntity) {
+        if (smartProtectionLock?.active == true) return
+        smartProtectionLockMessage = null
+        if (!configuration.smartProtectionEnabled) {
+            smartProtectionLockMessage = "Turn on Protect video frames before starting a lock."
+            return
+        }
+        if (durationMs !in 60_000L..86_400_000L || timerMode !in setOf("IN_APP", "GLOBAL")) {
+            smartProtectionLockMessage = "Choose a valid lock duration and timer mode."
+            return
+        }
+        if (password.length < 8) {
+            smartProtectionLockMessage = "Use an unlock password with at least 8 characters."
+            return
+        }
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val passwordHash = createLockPasswordHash(password)
+                val imagePath = copyLockedCensorImage(configuration) ?: return@withContext null
+                var frozen = configuration.copy(smartProtectionEnabled = true)
+                if (frozen.smartProtectionCensorStyle == "CUSTOM_IMAGE") {
+                    frozen = frozen.copy(smartProtectionCustomImagePath = imagePath,
+                        smartProtectionCustomImageMode = "SINGLE", smartProtectionCustomImageFolderUri = "",
+                        smartProtectionCustomImageRotation = "MANUAL")
+                }
+                val now = System.currentTimeMillis()
+                SmartProtectionLockEntity(
+                    active = true,
+                    timerMode = timerMode,
+                    durationMs = durationMs,
+                    remainingMs = durationMs,
+                    expiresAtEpochMs = if (timerMode == "GLOBAL") now + durationMs else null,
+                    passwordSalt = passwordHash.first,
+                    passwordHash = passwordHash.second,
+                    configurationJson = protectionConfigurationJson(frozen),
+                    customImagePath = imagePath
+                )
+            }
+            if (result == null) {
+                smartProtectionLockMessage = "The selected custom censor image is unavailable. Choose a readable image before locking."
+                return@launch
+            }
+            runCatching { database.smartProtectionLockDao().save(result) }
+                .onSuccess {
+                    smartProtectionLock = result
+                    smartProtectionLockMessage = null
+                    startProtectionLockTicker()
+                }
+                .onFailure { error ->
+                    result.customImagePath.takeIf { it.isNotBlank() }?.let { path -> withContext(Dispatchers.IO) { File(path).delete() } }
+                    smartProtectionLockMessage = "Could not save the lock: ${error.message ?: "storage error"}"
+                }
+        }
+    }
+
+    private fun savePlayerPreferences(requestedPreferences: PlayerPreferencesEntity) {
+        val locked = smartProtectionLock?.active == true
+        val preferences = if (locked) playerPreferences.preserveProtectionFrom(requestedPreferences) else requestedPreferences
+        val previousFolder = if (locked) "" else playerPreferences.smartProtectionCustomImageFolderUri
         val nextFolder = preferences.smartProtectionCustomImageFolderUri
-        val previousCensorImage = playerPreferences.smartProtectionCustomImagePath
+        val previousCensorImage = if (locked) "" else playerPreferences.smartProtectionCustomImagePath
         if (previousFolder.isNotBlank() && previousFolder != nextFolder) {
             runCatching {
                 val oldUri = Uri.parse(previousFolder)
@@ -1250,7 +1539,7 @@ class MainActivity : ComponentActivity() {
 
         database.withTransaction {
             database.galleryPreferencesDao().save(nextGallery)
-            database.playerPreferencesDao().save(nextPlayer)
+            database.playerPreferencesDao().save(if (smartProtectionLock?.active == true) playerPreferences.preserveProtectionFrom(nextPlayer) else nextPlayer)
             database.shortsDao().savePreferences(nextShorts)
             val savedTagRules = settings.optJSONArray("shortsTagRules")
             if (savedTagRules != null) {
@@ -1276,7 +1565,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         galleryPreferences = nextGallery
-        playerPreferences = nextPlayer
+        playerPreferences = if (smartProtectionLock?.active == true) playerPreferences.preserveProtectionFrom(nextPlayer) else nextPlayer
         shortsPreferences = nextShorts
         shortsFilterRules = database.shortsDao().getAllRules()
     }
@@ -1921,6 +2210,10 @@ private fun LibraryScreen(
     backupProgressText: String?,
     onCancelTagBackup: () -> Unit,
     playerPreferences: PlayerPreferencesEntity,
+    smartProtectionLock: SmartProtectionLockEntity?,
+    smartProtectionLockMessage: String?,
+    onStartProtectionLock: (Long, String, String, PlayerPreferencesEntity) -> Unit,
+    onUnlockProtectionLock: (String, (Boolean) -> Unit) -> Unit,
     onSavePlayerPreferences: (PlayerPreferencesEntity) -> Unit,
     galleryPreferences: GalleryPreferencesEntity,
     onSaveGalleryPreferences: (GalleryPreferencesEntity) -> Unit,
@@ -2870,6 +3163,8 @@ private fun LibraryScreen(
         sampleVideos = videos.filterNot { it.hidden }.take(30),
         galleryPreferences = galleryPreferences, onSaveGalleryPreferences = onSaveGalleryPreferences,
         playerPreferences = playerPreferences, onSavePlayerPreferences = onSavePlayerPreferences,
+        smartProtectionLock = smartProtectionLock, smartProtectionLockMessage = smartProtectionLockMessage,
+        onStartProtectionLock = onStartProtectionLock, onUnlockProtectionLock = onUnlockProtectionLock,
         onChooseProtectionFolder = onChooseProtectionFolder,
         shortsPreferences = shortsPreferences, onSaveShortsPreferences = onSaveShortsPreferences,
         onFindDuplicates = { showAppSettings = false; showDuplicateResults = true; onFindDuplicates() },
@@ -5180,6 +5475,10 @@ private fun GallerySettingsDialog(
     onSaveGalleryPreferences: (GalleryPreferencesEntity) -> Unit,
     playerPreferences: PlayerPreferencesEntity,
     onSavePlayerPreferences: (PlayerPreferencesEntity) -> Unit,
+    smartProtectionLock: SmartProtectionLockEntity?,
+    smartProtectionLockMessage: String?,
+    onStartProtectionLock: (Long, String, String, PlayerPreferencesEntity) -> Unit,
+    onUnlockProtectionLock: (String, (Boolean) -> Unit) -> Unit,
     onChooseProtectionFolder: () -> Unit,
     shortsPreferences: ShortsPreferencesEntity,
     onSaveShortsPreferences: (ShortsPreferencesEntity) -> Unit,
@@ -5206,6 +5505,20 @@ private fun GallerySettingsDialog(
     var diagnosticLoggingEnabled by remember { mutableStateOf(AppDiagnostics.isEnabled(context)) }
     var showAdvancedAiSettings by remember { mutableStateOf(false) }
     var settingsSearchQuery by remember { mutableStateOf("") }
+    var lockDurationMs by remember { mutableLongStateOf(60 * 60 * 1000L) }
+    var lockTimerMode by remember { mutableStateOf("IN_APP") }
+    var lockPassword by remember { mutableStateOf("") }
+    var lockPasswordConfirmation by remember { mutableStateOf("") }
+    var protectionLockStarting by remember { mutableStateOf(false) }
+    var showUnlockConfirmation by remember { mutableStateOf(false) }
+    var unlockPassword by remember { mutableStateOf("") }
+    var unlockInProgress by remember { mutableStateOf(false) }
+    var lockClockNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(smartProtectionLock?.active, smartProtectionLockMessage) {
+        if (smartProtectionLock?.active == true) { lockPassword = ""; lockPasswordConfirmation = ""; protectionLockStarting = false }
+        if (smartProtectionLockMessage != null) protectionLockStarting = false
+        while (smartProtectionLock?.active == true) { lockClockNow = System.currentTimeMillis(); delay(1000L) }
+    }
     var appearancePreviewTab by remember { mutableIntStateOf(0) }
     var previewPlayerPreferences by remember { mutableStateOf(playerPreferences) }
     LaunchedEffect(playerPreferences) {
@@ -5484,6 +5797,10 @@ private fun GallerySettingsDialog(
                     }
                     "protection" -> {
                         SettingsPlayerLivePreview(sampleVideos, previewPlayerPreferences, showCensorPreview = true)
+                        if (smartProtectionLock?.active == true) {
+                            LockedProtectionPanel(smartProtectionLock, smartProtectionLockMessage, lockClockNow,
+                                onUnlock = { showUnlockConfirmation = true })
+                        } else {
                         SettingsSectionTitle("On-device detector", "Video frames stay on this device. Detection runs while regular video playback or Shorts is active.")
                         SettingsSwitchCard("Protect video frames", "Cover sensitive regions detected in the playing video.", Icons.Default.Shield,
                             playerPreferences.smartProtectionEnabled) {
@@ -5722,6 +6039,24 @@ private fun GallerySettingsDialog(
                                 Modifier.padding(top = 5.dp), style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        SettingsSectionTitle("Locked mode", "Keep this exact protection configuration active for a chosen duration.")
+                        ProtectionLockSetup(
+                            durationMs = lockDurationMs, onDurationChange = { lockDurationMs = it },
+                            timerMode = lockTimerMode, onTimerModeChange = { lockTimerMode = it },
+                            password = lockPassword, onPasswordChange = { lockPassword = it },
+                            confirmation = lockPasswordConfirmation, onConfirmationChange = { lockPasswordConfirmation = it },
+                            enabled = playerPreferences.smartProtectionEnabled && (playerPreferences.protectAnus || playerPreferences.protectNudeBreasts || playerPreferences.protectNipple || playerPreferences.protectPenis || playerPreferences.protectVagina || playerPreferences.protectFace),
+                            starting = protectionLockStarting,
+                            onStart = {
+                                if (!protectionLockStarting) {
+                                    protectionLockStarting = true
+                                    onStartProtectionLock(lockDurationMs, lockTimerMode, lockPassword, playerPreferences)
+                                }
+                            }
+                        )
+                        smartProtectionLockMessage?.let { Text(it, color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp)) }
+                        }
                     }
                     "shorts" -> {
                         SettingsSectionTitle("Feed")
@@ -5899,6 +6234,90 @@ private fun GallerySettingsDialog(
             diagnosticEvents = emptyList()
         }) { Text("Clear") } },
         dismissButton = { TextButton(onClick = { confirmClearDiagnostics = false }) { Text("Cancel") } })
+    if (showUnlockConfirmation) {
+        AlertDialog(onDismissRequest = { if (!unlockInProgress) { showUnlockConfirmation = false; unlockPassword = "" } },
+            title = { Text("Unlock Smart Protection?") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Early unlock will end this protection lock immediately. Enter the password you set when activating it.")
+                OutlinedTextField(value = unlockPassword, onValueChange = { unlockPassword = it },
+                    label = { Text("Unlock password") }, singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                smartProtectionLockMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            } },
+            confirmButton = { TextButton(enabled = unlockPassword.isNotEmpty() && !unlockInProgress, onClick = {
+                unlockInProgress = true
+                onUnlockProtectionLock(unlockPassword) { unlocked ->
+                    unlockInProgress = false
+                    if (unlocked) { showUnlockConfirmation = false; unlockPassword = "" }
+                }
+            }) { Text(if (unlockInProgress) "Checking..." else "Unlock") } },
+            dismissButton = { TextButton(enabled = !unlockInProgress, onClick = { showUnlockConfirmation = false; unlockPassword = "" }) { Text("Keep locked") } })
+    }
+
+}
+
+
+@Composable
+private fun ProtectionLockSetup(
+    durationMs: Long, onDurationChange: (Long) -> Unit,
+    timerMode: String, onTimerModeChange: (String) -> Unit,
+    password: String, onPasswordChange: (String) -> Unit,
+    confirmation: String, onConfirmationChange: (String) -> Unit,
+    enabled: Boolean, starting: Boolean, onStart: () -> Unit
+) {
+    val durations = listOf(15L to "15 min", 30L to "30 min", 60L to "1 hour", 120L to "2 hours", 240L to "4 hours", 480L to "8 hours", 1440L to "24 hours")
+    Text("Lock duration", style = MaterialTheme.typography.labelLarge)
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        durations.forEach { (minutes, label) ->
+            val value = minutes * 60_000L
+            FilterChip(selected = durationMs == value, onClick = { onDurationChange(value) }, label = { Text(label) })
+        }
+    }
+    Text("Timer", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FilterChip(selected = timerMode == "IN_APP", onClick = { onTimerModeChange("IN_APP") }, label = { Text("While app is open") })
+        FilterChip(selected = timerMode == "GLOBAL", onClick = { onTimerModeChange("GLOBAL") }, label = { Text("Real time") })
+    }
+    Text("While app is open counts only time Gallery is in use. Real time continues while the app is closed.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    OutlinedTextField(value = password, onValueChange = onPasswordChange, modifier = Modifier.fillMaxWidth(),
+        label = { Text("Unlock password") }, supportingText = { Text("At least 8 characters. Only a salted password hash is saved.") },
+        singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+    OutlinedTextField(value = confirmation, onValueChange = onConfirmationChange, modifier = Modifier.fillMaxWidth(),
+        label = { Text("Confirm password") }, singleLine = true,
+        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+        isError = confirmation.isNotEmpty() && confirmation != password)
+    val canStart = enabled && password.length >= 8 && password == confirmation
+    Button(onClick = onStart, enabled = canStart && !starting, modifier = Modifier.fillMaxWidth().padding(top = 5.dp)) {
+        Text(if (starting) "Saving lock..." else "Start Lock")
+    }
+}
+
+@Composable
+private fun LockedProtectionPanel(lock: SmartProtectionLockEntity, message: String?, now: Long, onUnlock: () -> Unit) {
+    val remaining = if (lock.timerMode == "GLOBAL") ((lock.expiresAtEpochMs ?: now) - now).coerceAtLeast(0L) else lock.remainingMs
+    val timerText = if (lock.timerMode == "GLOBAL" && lock.expiresAtEpochMs == null) "Timer unavailable · password required" else
+        "${if (lock.timerMode == "GLOBAL") "Real-time timer" else "In-app timer"} · ${"%02d:%02d:%02d".format((remaining + 999L) / 3_600_000L, ((remaining + 999L) / 60_000L) % 60, ((remaining + 999L) / 1000L) % 60)} remaining"
+    val configuration = remember(lock.configurationJson) { runCatching { JSONObject(lock.configurationJson) }.getOrNull() }
+    val categories = listOf(
+        "Anus" to "protectAnus", "Nude breasts" to "protectNudeBreasts", "Nipple" to "protectNipple",
+        "Penis" to "protectPenis", "Vagina" to "protectVagina", "Face" to "protectFace"
+    ).filter { (_, key) -> configuration?.optBoolean(key, false) == true }.joinToString(", ").ifBlank { "Safe fallback" }
+    val style = when (configuration?.optString("smartProtectionCensorStyle")) {
+        "BLUR" -> "Blur"; "PIXELATE" -> "Pixelation"; "CUSTOM_IMAGE" -> "Custom image"; else -> "Solid"
+    }
+    Surface(Modifier.fillMaxWidth().padding(top = 10.dp), shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Text("Smart Protection is locked", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(timerText, style = MaterialTheme.typography.bodyMedium)
+            Text("$categories · $style", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            Text("The saved categories, threshold, censor style and image are enforced in the regular player and Shorts. Settings changes cannot replace this protection until it expires or is unlocked.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            OutlinedButton(onClick = onUnlock, modifier = Modifier.fillMaxWidth()) { Text("Unlock early with password") }
+        }
+    }
 }
 
 @Composable
