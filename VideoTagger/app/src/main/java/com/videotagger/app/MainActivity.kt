@@ -1330,11 +1330,7 @@ class MainActivity : ComponentActivity() {
         configuration: PlayerPreferencesEntity) {
         if (smartProtectionLock?.active == true) return
         smartProtectionLockMessage = null
-        if (!configuration.smartProtectionEnabled) {
-            smartProtectionLockMessage = "Turn on Protect video frames before starting a lock."
-            return
-        }
-        if (configuration.smartProtectionPuryFiCategories.isBlank() && !configuration.protectFace) {
+        if (configuration.smartProtectionCategories().isEmpty()) {
             smartProtectionLockMessage = "Enable at least one PuryFi or face category before starting a lock."
             return
         }
@@ -6188,11 +6184,7 @@ private fun GallerySettingsDialog(
                             timerMode = lockTimerMode, onTimerModeChange = { lockTimerMode = it },
                             password = lockPassword, onPasswordChange = { lockPassword = it },
                             confirmation = lockPasswordConfirmation, onConfirmationChange = { lockPasswordConfirmation = it },
-                            enabled = playerPreferences.smartProtectionEnabled && (
-                                playerPreferences.protectAnus || playerPreferences.protectNudeBreasts || playerPreferences.protectNipple ||
-                                    playerPreferences.protectPenis || playerPreferences.protectVagina || playerPreferences.protectFace ||
-                                    playerPreferences.smartProtectionPuryFiCategories.isNotBlank()
-                                ),
+                            enabled = playerPreferences.smartProtectionCategories().isNotEmpty(),
                             starting = protectionLockStarting,
                             onStart = {
                                 if (!protectionLockStarting) {
@@ -6414,6 +6406,15 @@ private fun ProtectionLockSetup(
         label = { Text("Confirm password") }, singleLine = true,
         visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
         isError = confirmation.isNotEmpty() && confirmation != password)
+    val disabledReason = when {
+        !enabled -> "Enable at least one PuryFi or face category before starting a lock."
+        password.length < 8 -> "Enter a password with at least 8 characters."
+        password != confirmation -> "Confirm the same password to enable the lock."
+        else -> null
+    }
+    disabledReason?.let {
+        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
     val canStart = enabled && password.length >= 8 && password == confirmation
     Button(onClick = onStart, enabled = canStart && !starting, modifier = Modifier.fillMaxWidth().padding(top = 5.dp)) {
         Text(if (starting) "Saving lock..." else "Start Lock")
