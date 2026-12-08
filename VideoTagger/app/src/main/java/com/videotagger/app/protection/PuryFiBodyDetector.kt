@@ -30,7 +30,7 @@ class PuryFiBodyDetector(context: Context, modelFile: File, forceCpu: Boolean) :
     /**
      * @param threshold score threshold applied to every PuryFi class; tuned in settings, not fixed here.
      * @param bodyLabels PuryFi body labels the user enabled; only these channels are decoded.
-     * @param includeFace also return face channels (12, 13) as a single "face" category.
+     * @param includeFace also return face channels, labelled "face_female" or "face_male".
      */
     fun detect(frame: Bitmap, threshold: Float, bodyLabels: Set<String>, includeFace: Boolean): List<SmartProtectionDetector.Detection> = synchronized(lock) {
         check(!closed) { "PuryFi detector is closed" }
@@ -65,7 +65,7 @@ class PuryFiBodyDetector(context: Context, modelFile: File, forceCpu: Boolean) :
                     enabled.maxByOrNull { it.score })
                 kept.map { detection ->
                     SmartProtectionDetector.Detection(
-                        label = if (detection.channel in PuryFiDecoder.FACE_CHANNELS) "face" else detection.label,
+                        label = if (detection.channel in PuryFiDecoder.FACE_CHANNELS) PuryFiDecoder.CHANNELS[detection.channel] else detection.label,
                         confidence = detection.score,
                         left = detection.left, top = detection.top, right = detection.right, bottom = detection.bottom
                     )

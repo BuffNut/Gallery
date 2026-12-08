@@ -108,8 +108,8 @@ class SmartProtectionGpuState {
             return
         }
         // Faces share the mask grid with body parts. The body grid is kept apart so interpolated frames can repaint faces.
-        val faces = detections.filter { it.label == "face" }.take(MAX_REGIONS).map { expandFace(it) }
-        val others = detections.filter { it.label != "face" }
+        val faces = detections.filter { it.label.startsWith("face") }.take(MAX_REGIONS).map { expandFace(it) }
+        val others = detections.filter { !it.label.startsWith("face") }
         val bodyGrid = paintGrid(ByteArray(MASK_SIZE * MASK_SIZE * 4), others, accurate, frameWidth, frameHeight)
         val grid = paintGrid(bodyGrid.copyOf(), faces, accurate, frameWidth, frameHeight)
         entryCounter++
