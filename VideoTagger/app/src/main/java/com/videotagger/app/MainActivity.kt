@@ -1204,6 +1204,7 @@ class MainActivity : ComponentActivity() {
             .put("protectFace", player.protectFace)
             .put("protectFemaleFace", player.protectFemaleFace)
             .put("protectMaleFace", player.protectMaleFace)
+            .put("smartProtectionBoxPadding", player.smartProtectionBoxPadding)
             .put("playerControlVisibility", player.playerControlVisibility)
             .put("showPlayerFileName", player.showPlayerFileName)
             .put("showPlayerSourceFolder", player.showPlayerSourceFolder)
@@ -1317,6 +1318,7 @@ class MainActivity : ComponentActivity() {
             protectFace = json.bool("protectFace", oldPlayer.protectFace),
             protectFemaleFace = json.bool("protectFemaleFace", oldPlayer.protectFemaleFace),
             protectMaleFace = json.bool("protectMaleFace", oldPlayer.protectMaleFace),
+            smartProtectionBoxPadding = json.int("smartProtectionBoxPadding", oldPlayer.smartProtectionBoxPadding).coerceIn(0, 50),
             playerControlVisibility = json.string("playerControlVisibility", oldPlayer.playerControlVisibility).take(10000),
             showPlayerFileName = json.bool("showPlayerFileName", oldPlayer.showPlayerFileName),
             showPlayerSourceFolder = json.bool("showPlayerSourceFolder", oldPlayer.showPlayerSourceFolder),
@@ -3396,6 +3398,7 @@ internal fun PlayerPreferencesEntity.smartProtectionCategories(): Set<String> = 
 /** Applies detector routing and returns the existing "Detection sensitivity" value used for PuryFi. */
 internal fun PlayerPreferencesEntity.applySmartProtectionTuning(): Float {
     SmartProtectionTuning.bodyDetector = BodyDetectorKind.PURYFI
+    SmartProtectionTuning.boxPaddingFraction = smartProtectionBoxPadding / 100f
     SmartProtectionTuning.faceDetector = if (smartProtectionFaceDetector == "PURYFI") FaceDetectorKind.PURYFI else FaceDetectorKind.ML_KIT
     return smartProtectionConfidence
 }
@@ -5759,8 +5762,12 @@ private fun GallerySettingsDialog(
                         }
                         if (showAdvancedAiSettings) {
                             SettingsSectionTitle("Frame sampling", "Sampling is aligned to the video timeline. Slow inference skips stale frames instead of building a queue; the same saved cadence is used by regular playback and Shorts.")
+                            Text("Box padding · ${playerPreferences.smartProtectionBoxPadding}%", style = MaterialTheme.typography.bodySmall)
+                            Slider(value = playerPreferences.smartProtectionBoxPadding.toFloat(), onValueChange = {
+                                onSavePlayerPreferences(playerPreferences.copy(smartProtectionBoxPadding = it.roundToInt().coerceIn(0, 50)))
+                            }, valueRange = 0f..50f)
                             val samplingOptions = listOf(
-                                -1 to "Adaptive", 50 to "50 ms", 100 to "100 ms", 150 to "150 ms", 200 to "200 ms",
+                                -1 to "Adaptive", 50 to "50 ms", 100 to "100 ms", 150 to "150 ms", 200 to "200 ms", 250 to "250 ms",
                                 300 to "300 ms", 400 to "400 ms", 500 to "500 ms", 750 to "750 ms", 1000 to "1 s", 0 to "Every frame"
                             )
                             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),

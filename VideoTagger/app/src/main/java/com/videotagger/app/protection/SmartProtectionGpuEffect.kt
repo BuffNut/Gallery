@@ -109,7 +109,7 @@ class SmartProtectionGpuState {
         }
         // Faces share the mask grid with body parts. The body grid is kept apart so interpolated frames can repaint faces.
         val faces = detections.filter { it.label.startsWith("face") }.take(MAX_REGIONS).map { expandFace(it) }
-        val others = detections.filter { !it.label.startsWith("face") }
+        val others = detections.filter { !it.label.startsWith("face") }.take(MAX_REGIONS).map { expandFace(it) }
         val bodyGrid = paintGrid(ByteArray(MASK_SIZE * MASK_SIZE * 4), others, accurate, frameWidth, frameHeight)
         val grid = paintGrid(bodyGrid.copyOf(), faces, accurate, frameWidth, frameHeight)
         entryCounter++
@@ -230,10 +230,11 @@ class SmartProtectionGpuState {
         return entry
     }
 
-    /** Widens a face box by [FACE_MARGIN] on each side, clamped to the frame. */
+    /** Widens a box by the padding setting on each side, clamped to the frame. */
     private fun expandFace(detection: SmartProtectionDetector.Detection): SmartProtectionDetector.Detection {
-        val marginX = (detection.right - detection.left) * FACE_MARGIN
-        val marginY = (detection.bottom - detection.top) * FACE_MARGIN
+        val padding = SmartProtectionTuning.boxPaddingFraction
+        val marginX = (detection.right - detection.left) * padding
+        val marginY = (detection.bottom - detection.top) * padding
         return detection.copy(
             left = (detection.left - marginX).coerceIn(0f, 1f),
             top = (detection.top - marginY).coerceIn(0f, 1f),
@@ -296,7 +297,6 @@ class SmartProtectionGpuState {
         private const val MAX_REGIONS = 40
 
         /** Extra room on each side of a face box, as a fraction of the face's width and height. */
-        private const val FACE_MARGIN = 0.15f
         private const val MAX_TIMELINE = 8
         private const val LOOKAHEAD_MS = 100L
         private const val MAX_IMAGE_DIMENSION = 1024
