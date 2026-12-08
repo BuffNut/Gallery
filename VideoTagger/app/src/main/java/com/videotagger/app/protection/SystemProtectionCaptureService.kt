@@ -23,6 +23,7 @@ import android.view.View
 import androidx.core.app.NotificationCompat
 import com.videotagger.app.data.GalleryDatabase
 import com.videotagger.app.smartProtectionCategories
+import com.videotagger.app.withLockedProtection
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.atomic.AtomicBoolean
@@ -101,7 +102,10 @@ class SystemProtectionCaptureService : android.app.Service() {
                 val padded = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
                 padded.copyPixelsFromBuffer(buffer)
                 bitmap = Bitmap.createBitmap(padded, 0, 0, image.width, image.height).also { if (it !== padded) padded.recycle() }
-                val prefs = GalleryDatabase.get(applicationContext).playerPreferencesDao().observe().first()
+                val db = GalleryDatabase.get(applicationContext)
+                val savedPrefs = db.playerPreferencesDao().observe().first()
+                val activeLock = db.smartProtectionLockDao().observe().first()?.takeIf { it.active }
+                val prefs = savedPrefs?.withLockedProtection(activeLock)
                 if (prefs?.smartProtectionEnabled == true) {
                     val detectorBitmap = bitmap!!.copy(Bitmap.Config.ARGB_8888, true)
                     Canvas(detectorBitmap).apply {

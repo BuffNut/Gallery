@@ -309,7 +309,7 @@ private fun protectionConfigurationJson(preferences: PlayerPreferencesEntity): S
     .put("smartProtectionReverseMode", preferences.smartProtectionReverseMode)
     .toString()
 
-private fun PlayerPreferencesEntity.withLockedProtection(lock: SmartProtectionLockEntity?): PlayerPreferencesEntity {
+internal fun PlayerPreferencesEntity.withLockedProtection(lock: SmartProtectionLockEntity?): PlayerPreferencesEntity {
     if (lock?.active != true) return this
     val config = runCatching { JSONObject(lock.configurationJson) }.getOrNull()
     if (config == null) return copy(smartProtectionEnabled = true, protectAnus = true, protectNudeBreasts = true,
