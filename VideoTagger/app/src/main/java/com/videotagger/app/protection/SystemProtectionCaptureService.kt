@@ -139,7 +139,7 @@ class SystemProtectionCaptureService : android.app.Service() {
             val masked = captured.copy(Bitmap.Config.ARGB_8888, true)
             detectorFrame = masked
             Canvas(masked).apply {
-                val paint = Paint().apply { color = Color.GRAY; style = Paint.Style.FILL }
+                val paint = Paint().apply { color = Color.GRAY; this.style = Paint.Style.FILL }
                 val w = masked.width.toFloat(); val h = masked.height.toFloat()
                 (recentOverlayRects.flatten() + drawnNow).forEach { r ->
                     drawRect((r.left - MASK_MARGIN).coerceAtLeast(0f) * w, (r.top - MASK_MARGIN).coerceAtLeast(0f) * h,

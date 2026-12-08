@@ -4240,6 +4240,9 @@ private class SmartFramePool(private val maxFree: Int = 3) {
 /** After an inference failure, the last censor mask is held this long, then cleared until a new result arrives. */
 private const val SMART_ERROR_HOLD_MS = 500L
 
+/** How far below the setting a detection may score and still continue a track that is already censored. */
+private const val TRACK_KEEP_MARGIN = 0.2f
+
 @Composable
 @OptIn(UnstableApi::class)
 private fun InAppVideoPlayer(
