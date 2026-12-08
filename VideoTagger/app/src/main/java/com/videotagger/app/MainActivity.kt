@@ -1202,6 +1202,8 @@ class MainActivity : ComponentActivity() {
             .put("smartProtectionPuryFiCategories", player.smartProtectionPuryFiCategories)
             .put("smartProtectionPuryFiThreshold", player.smartProtectionPuryFiThreshold.toDouble())
             .put("protectFace", player.protectFace)
+            .put("protectFemaleFace", player.protectFemaleFace)
+            .put("protectMaleFace", player.protectMaleFace)
             .put("playerControlVisibility", player.playerControlVisibility)
             .put("showPlayerFileName", player.showPlayerFileName)
             .put("showPlayerSourceFolder", player.showPlayerSourceFolder)
@@ -1313,6 +1315,8 @@ class MainActivity : ComponentActivity() {
                 json.string("smartProtectionPuryFiCategories", oldPlayer.smartProtectionPuryFiCategories))),
             smartProtectionPuryFiThreshold = json.float("smartProtectionPuryFiThreshold", oldPlayer.smartProtectionPuryFiThreshold).coerceIn(0.5f, 0.99f),
             protectFace = json.bool("protectFace", oldPlayer.protectFace),
+            protectFemaleFace = json.bool("protectFemaleFace", oldPlayer.protectFemaleFace),
+            protectMaleFace = json.bool("protectMaleFace", oldPlayer.protectMaleFace),
             playerControlVisibility = json.string("playerControlVisibility", oldPlayer.playerControlVisibility).take(10000),
             showPlayerFileName = json.bool("showPlayerFileName", oldPlayer.showPlayerFileName),
             showPlayerSourceFolder = json.bool("showPlayerSourceFolder", oldPlayer.showPlayerSourceFolder),
@@ -3385,6 +3389,8 @@ private fun PlayerPreferencesEntity.withPuryFiLabel(label: String, enabled: Bool
 internal fun PlayerPreferencesEntity.smartProtectionCategories(): Set<String> = buildSet {
     addAll(puryFiLabels())
     if (protectFace) add("face")
+    if (protectFace && protectFemaleFace) add("face_female")
+    if (protectFace && protectMaleFace) add("face_male")
 }
 
 /** Applies detector routing and returns the existing "Detection sensitivity" value used for PuryFi. */
@@ -5607,10 +5613,17 @@ private fun GallerySettingsDialog(
                                     label = { Text(title) })
                             }
                         }
-                        SettingsSwitchCard("Censor faces",
-                            "${if (playerPreferences.protectFace) "On · Censor" else "Off · Leave visible"} faces from the selected face detector.",
-                            Icons.Default.Shield, playerPreferences.protectFace) {
-                            onSavePlayerPreferences(playerPreferences.copy(protectFace = it))
+                        SettingsSwitchCard("Censor female faces",
+                            "${if (playerPreferences.protectFace && playerPreferences.protectFemaleFace) "On · Censor" else "Off · Leave visible"} female faces from the face detector.",
+                            Icons.Default.Shield, playerPreferences.protectFace && playerPreferences.protectFemaleFace) {
+                            onSavePlayerPreferences(playerPreferences.copy(protectFemaleFace = it,
+                                protectFace = it || (playerPreferences.protectFace && playerPreferences.protectMaleFace)))
+                        }
+                        SettingsSwitchCard("Censor male faces",
+                            "${if (playerPreferences.protectFace && playerPreferences.protectMaleFace) "On · Censor" else "Off · Leave visible"} male faces from the face detector.",
+                            Icons.Default.Shield, playerPreferences.protectFace && playerPreferences.protectMaleFace) {
+                            onSavePlayerPreferences(playerPreferences.copy(protectMaleFace = it,
+                                protectFace = it || (playerPreferences.protectFace && playerPreferences.protectFemaleFace)))
                         }
                         SettingsSectionTitle("Censor appearance", "Choose how detected regions are obscured in the regular player and Shorts.")
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

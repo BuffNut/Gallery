@@ -30,12 +30,12 @@ class PuryFiBodyDetector(context: Context, modelFile: File, forceCpu: Boolean) :
     /**
      * @param threshold score threshold applied to every PuryFi class; tuned in settings, not fixed here.
      * @param bodyLabels PuryFi body labels the user enabled; only these channels are decoded.
-     * @param includeFace also return face channels, labelled "face_female" or "face_male".
+     * @param faceLabels face labels to return ("face_female", "face_male"); empty returns no faces.
      */
-    fun detect(frame: Bitmap, threshold: Float, bodyLabels: Set<String>, includeFace: Boolean): List<SmartProtectionDetector.Detection> = synchronized(lock) {
+    fun detect(frame: Bitmap, threshold: Float, bodyLabels: Set<String>, faceLabels: Set<String>): List<SmartProtectionDetector.Detection> = synchronized(lock) {
         check(!closed) { "PuryFi detector is closed" }
         val bodyChannels = PuryFiDecoder.BODY_CHANNELS.filter { PuryFiDecoder.CHANNELS[it] in bodyLabels }.toSet()
-        val channels = if (includeFace) bodyChannels + PuryFiDecoder.FACE_CHANNELS else bodyChannels
+        val channels = bodyChannels + PuryFiDecoder.FACE_CHANNELS.filter { PuryFiDecoder.CHANNELS[it] in faceLabels }
         // Nothing selected: skip the inference entirely.
         if (channels.isEmpty()) emptyList() else runInference(frame, threshold, channels)
     }

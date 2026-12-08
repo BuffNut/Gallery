@@ -171,17 +171,17 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
 
         currentCoroutineContext().ensureActive()
         // Face is detected by ML Kit below; running YOLO for it only wastes inference time.
-        val boxCategories = enabledCategories - protectedByMask - "face"
+        val boxCategories = enabledCategories - protectedByMask - "face" - "face_female" - "face_male"
         val yoloStarted = System.nanoTime()
         if (usePuryFi) {
-            val includeFace = SmartProtectionTuning.faceDetector == FaceDetectorKind.PURYFI && "face" in enabledCategories
+            val faceLabels = enabledCategories.filterTo(HashSet()) { it == "face_female" || it == "face_male" }
             val puryFiStarted = System.nanoTime()
             val puryFiResults = synchronized(lock) {
                 checkOpen()
                 val detector = puryFiBodyDetector ?: loadPuryFiBodyDetector().also { puryFiBodyDetector = it }
                 providers += detector.executionProvider
                 val puryFiBodyLabels = enabledCategories.filterTo(HashSet()) { it in PuryFiCategories.ALL_LABELS }
-                detector.detect(frame, threshold, puryFiBodyLabels, includeFace)
+                detector.detect(frame, threshold, puryFiBodyLabels, faceLabels)
             }
             detections += puryFiResults
             puryFiStats = listOf(puryFiBodyDetector?.lastStats.orEmpty(), puryFiBodyDetector?.lastTimings.orEmpty())
