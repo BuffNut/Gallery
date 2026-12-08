@@ -36,7 +36,7 @@ object SmartProtectionTuning {
     /** Smallest face as a fraction of frame width. Baseline is 0.06. */
     @Volatile var faceMinSizeFraction: Float = 0.06f
     /** "AUTO" uses the best available provider; "CPU" forces the CPU provider, for benchmarking. */
-    @Volatile var puryFiProvider: String = "AUTO"
+    @Volatile var puryFiProvider: String = "CPU"
     /** Intra-op threads for the CPU provider. */
     @Volatile var cpuThreads: Int = 4
     /** Body-part detector. PuryFi replaces EraX in this branch; EraX stays selectable for comparison. */
