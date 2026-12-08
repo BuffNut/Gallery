@@ -38,6 +38,19 @@ vec4 blurVideo(vec2 uv) {
   return c;
 }
 
+// The detection grid is MASK_SIZE (256) texels across. Used to find the outer edge of grid-based regions.
+const float GRID_TEXEL = 1.0 / 256.0;
+
+// 1 when a neighbouring grid texel is outside the region, i.e. the pixel sits on the region's edge.
+float gridEdge(vec2 uv) {
+  float edge = 0.0;
+  if (texture2D(uDetectionMap, uv + vec2(GRID_TEXEL, 0.0)).r <= 0.003) edge = 1.0;
+  if (texture2D(uDetectionMap, uv - vec2(GRID_TEXEL, 0.0)).r <= 0.003) edge = 1.0;
+  if (texture2D(uDetectionMap, uv + vec2(0.0, GRID_TEXEL)).r <= 0.003) edge = 1.0;
+  if (texture2D(uDetectionMap, uv - vec2(0.0, GRID_TEXEL)).r <= 0.003) edge = 1.0;
+  return edge;
+}
+
 void main() {
   vec2 uv = clamp(vTexSamplingCoord, vec2(0.0), vec2(1.0));
   vec4 original = texture2D(uVideo, uv);
@@ -81,6 +94,11 @@ void main() {
       mask = region.r;
       local = vec2(region.g, region.b);
       boxAspect = max(region.a * 10.0, 0.1);
+      // Grid regions have no pixel size, so their border follows the outer edge of the region.
+      if (uBorderOn == 1 && uEffect != 3 && gridEdge(uv) > 0.0) {
+        gl_FragColor = mix(original, vec4(uBorderColor.rgb, 1.0), uBorderColor.a);
+        return;
+      }
     }
   }
   if (uReverse == 1) {
