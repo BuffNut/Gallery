@@ -24,6 +24,7 @@ import android.view.View
 import androidx.core.app.NotificationCompat
 import com.videotagger.app.data.GalleryDatabase
 import com.videotagger.app.smartProtectionCategories
+import com.videotagger.app.smartProtectionCategoryThresholds
 import com.videotagger.app.withLockedProtection
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
