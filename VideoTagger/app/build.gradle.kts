@@ -30,8 +30,8 @@ kotlin { jvmToolchain(17) }
 
 chaquopy {
     defaultConfig {
-        version = "3.11"
-        pip { install("yt-dlp==2026.11.23") }
+        version = "3.10"
+        pip { install("yt-dlp==2026.10.21") }
     }
 }
 
