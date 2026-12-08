@@ -409,8 +409,8 @@ interface TagDao {
 @Database(
     entities = [FolderSourceEntity::class, FolderRuleEntity::class, VideoEntity::class, TagEntity::class, VideoTagCrossRef::class,
         PlaybackPositionEntity::class, ShortsWatchedEntity::class, FolderPlaybackSettingsEntity::class,
-        PlayerPreferencesEntity::class, ShortsPreferencesEntity::class, ShortsFilterRuleEntity::class, GalleryPreferencesEntity::class],
-    version = 28,
+        PlayerPreferencesEntity::class, SmartProtectionLockEntity::class, ShortsPreferencesEntity::class, ShortsFilterRuleEntity::class, GalleryPreferencesEntity::class],
+    version = 29,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -419,6 +419,7 @@ abstract class GalleryDatabase : RoomDatabase() {
     abstract fun playbackPositionDao(): PlaybackPositionDao
     abstract fun shortsDao(): ShortsDao
     abstract fun playerPreferencesDao(): PlayerPreferencesDao
+    abstract fun smartProtectionLockDao(): SmartProtectionLockDao
     abstract fun galleryPreferencesDao(): GalleryPreferencesDao
     abstract fun folderPlaybackSettingsDao(): FolderPlaybackSettingsDao
     abstract fun videoDao(): VideoDao
