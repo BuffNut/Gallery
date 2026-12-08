@@ -19,6 +19,7 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.View
@@ -48,7 +49,7 @@ class SystemProtectionCaptureService : android.app.Service() {
     private var customImageBitmap: Bitmap? = null
     @Volatile private var paused = false
     private var censorView: CensorOverlayView? = null
-    private val tracker = SmartProtectionTracker(maxMissed = TRACK_MAX_MISSED)
+    private val tracker = SmartProtectionTracker(maxAgeMs = TRACK_MAX_AGE_MS)
     @Volatile private var lastDetections = emptyList<SmartProtectionDetector.Detection>()
     // Overlay rectangles drawn during earlier updates. A frame can be captured before a redraw lands, so these are
     // masked as well as the current ones. Only touched inside analyze(), which is serialized by `analyzing`.
@@ -147,7 +148,7 @@ class SystemProtectionCaptureService : android.app.Service() {
 
             val result = (detector ?: SmartProtectionDetector.shared(applicationContext).also { detector = it })
                 .detect(masked, prefs.smartProtectionConfidence, prefs.smartProtectionCategories(), prefs.smartProtectionCategoryThresholds())
-            val next = tracker.update(lastDetections, result.detections.take(MAX_OVERLAY_REGIONS)) { d ->
+            val next = tracker.update(lastDetections, result.detections.take(MAX_OVERLAY_REGIONS), SystemClock.elapsedRealtime()) { d ->
                 d.confidence >= (prefs.smartProtectionCategoryThresholds()[d.label] ?: prefs.smartProtectionConfidence)
             }
             recentOverlayRects.addLast(drawnNow)
@@ -284,14 +285,14 @@ class SystemProtectionCaptureService : android.app.Service() {
         const val EXTRA_DATA = "projection_data"
         private const val CHANNEL_ID = "system_protection"
         private const val NOTIFICATION_ID = 7401
-        private const val CAPTURE_MAX_DIMENSION = 540f
+        private const val CAPTURE_MAX_DIMENSION = 360f
         private const val MAX_OVERLAY_REGIONS = 32
         // Three earlier updates plus the current one cover the capture-to-draw latency at the detection rate.
         private const val MASK_HISTORY_UPDATES = 3
         private const val MASK_MARGIN = 0.01f
-        // Tracks keep coasting for about two seconds while masked, so a censored face is not re-detected and
-        // re-censored in a loop.
-        private const val TRACK_MAX_MISSED = 8
+        // Tracks keep coasting for two seconds after their last match while masked, so a censored face is not
+        // re-detected and re-censored in a loop. Time-based, so it does not shrink when checks run faster.
+        private const val TRACK_MAX_AGE_MS = 2_000L
     }
 
     private class CensorOverlayView(context: Context) : View(context) {
