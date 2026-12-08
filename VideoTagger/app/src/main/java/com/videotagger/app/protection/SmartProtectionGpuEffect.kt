@@ -132,7 +132,20 @@ class SmartProtectionGpuState {
         val bodyGrid = paintGrid(ByteArray(MASK_SIZE * MASK_SIZE * 4), others, accurate, frameWidth, frameHeight)
         val grid = paintGrid(bodyGrid.copyOf(), faces, accurate, frameWidth, frameHeight)
         entryCounter++
-        timeline.addLast(SmartProtectionMaskEntry(positionMs, entryCounter, 0, FloatArray(0), FloatArray(0), grid,
+        val faceBoxes = FloatArray(faces.size * 4)
+        val faceInfo = FloatArray(faces.size * 4)
+        faces.forEachIndexed { index, face ->
+            // The shader consumes texture-space coordinates with origin at bottom-left.
+            val boxOffset = index * 4
+            faceBoxes[boxOffset] = face.left
+            faceBoxes[boxOffset + 1] = 1f - face.bottom
+            faceBoxes[boxOffset + 2] = face.right
+            faceBoxes[boxOffset + 3] = 1f - face.top
+            faceInfo[boxOffset] = 1f // Face regions use an ellipse, matching the face censor mask.
+            faceInfo[boxOffset + 1] = (((face.right - face.left).coerceAtLeast(0.001f) * frameWidth) /
+                ((face.bottom - face.top).coerceAtLeast(0.001f) * frameHeight)).coerceIn(0.1f, 10f)
+        }
+        timeline.addLast(SmartProtectionMaskEntry(positionMs, entryCounter, faces.size, faceBoxes, faceInfo, grid,
             faces = faces, bodyGrid = bodyGrid, frameWidth = frameWidth, frameHeight = frameHeight, accurate = accurate))
         while (timeline.size > MAX_TIMELINE) timeline.removeFirst()
     }
@@ -242,7 +255,19 @@ class SmartProtectionGpuState {
         paintGrid(grid, moved, a.accurate, a.frameWidth, a.frameHeight)
         rebuildNanos += System.nanoTime() - started
         rebuilds++
-        val entry = SmartProtectionMaskEntry(a.positionMs, a.id, 0, FloatArray(0), FloatArray(0), grid, faces = moved,
+        val faceBoxes = FloatArray(moved.size * 4)
+        val faceInfo = FloatArray(moved.size * 4)
+        moved.forEachIndexed { index, face ->
+            val offset = index * 4
+            faceBoxes[offset] = face.left
+            faceBoxes[offset + 1] = 1f - face.bottom
+            faceBoxes[offset + 2] = face.right
+            faceBoxes[offset + 3] = 1f - face.top
+            faceInfo[offset] = 1f
+            faceInfo[offset + 1] = (((face.right - face.left).coerceAtLeast(0.001f) * a.frameWidth) /
+                ((face.bottom - face.top).coerceAtLeast(0.001f) * a.frameHeight)).coerceIn(0.1f, 10f)
+        }
+        val entry = SmartProtectionMaskEntry(a.positionMs, a.id, moved.size, faceBoxes, faceInfo, grid, faces = moved,
             bodyGrid = a.bodyGrid, frameWidth = a.frameWidth, frameHeight = a.frameHeight, accurate = a.accurate)
         interpolated = entry
         interpolationKey = key

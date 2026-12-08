@@ -1338,8 +1338,8 @@ class MainActivity : ComponentActivity() {
             smartProtectionLockMessage = "Choose a valid lock duration and timer mode."
             return
         }
-        if (password.length < 8) {
-            smartProtectionLockMessage = "Use an unlock password with at least 8 characters."
+        if (password.isEmpty()) {
+            smartProtectionLockMessage = "Enter a password to unlock Smart Protection."
             return
         }
         lifecycleScope.launch {
@@ -6400,7 +6400,7 @@ private fun ProtectionLockSetup(
     Text("While app is open counts only time Gallery is in use. Real time continues while the app is closed.",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     OutlinedTextField(value = password, onValueChange = onPasswordChange, modifier = Modifier.fillMaxWidth(),
-        label = { Text("Unlock password") }, supportingText = { Text("At least 8 characters. Only a salted password hash is saved.") },
+        label = { Text("Unlock password") }, supportingText = { Text("Choose a password you can remember. Only a salted password hash is saved.") },
         singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
     OutlinedTextField(value = confirmation, onValueChange = onConfirmationChange, modifier = Modifier.fillMaxWidth(),
         label = { Text("Confirm password") }, singleLine = true,
@@ -6408,14 +6408,14 @@ private fun ProtectionLockSetup(
         isError = confirmation.isNotEmpty() && confirmation != password)
     val disabledReason = when {
         !enabled -> "Enable at least one PuryFi or face category before starting a lock."
-        password.length < 8 -> "Enter a password with at least 8 characters."
+        password.isEmpty() -> "Enter a password to unlock Smart Protection."
         password != confirmation -> "Confirm the same password to enable the lock."
         else -> null
     }
     disabledReason?.let {
         Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    val canStart = enabled && password.length >= 8 && password == confirmation
+    val canStart = enabled && password.isNotEmpty() && password == confirmation
     Button(onClick = onStart, enabled = canStart && !starting, modifier = Modifier.fillMaxWidth().padding(top = 5.dp)) {
         Text(if (starting) "Saving lock..." else "Start Lock")
     }
