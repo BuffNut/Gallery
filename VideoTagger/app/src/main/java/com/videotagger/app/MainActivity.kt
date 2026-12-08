@@ -873,6 +873,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        }
         observeDatabase()
         hasAllFilesAccess = allFilesAccessGranted()
         ensureBrowserDownloadsSource()
