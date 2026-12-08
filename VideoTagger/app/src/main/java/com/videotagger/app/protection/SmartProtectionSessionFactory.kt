@@ -15,7 +15,8 @@ internal object SmartProtectionSessionFactory {
     fun create(context: Context, modelFile: File, feature: String, forceCpu: Boolean = false): SmartProtectionOrtSession {
         val environment = OrtEnvironment.getEnvironment()
         val available: Set<OrtProvider> = runCatching { OrtEnvironment.getAvailableProviders().toSet() }.getOrDefault(emptySet())
-        val candidates = if (forceCpu) emptyList() else buildList {
+        val cpuOnly = forceCpu || SmartProtectionTuning.puryFiProvider == "CPU"
+        val candidates = if (cpuOnly) emptyList() else buildList {
             if (OrtProvider.QNN in available) add(OrtProvider.QNN)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && OrtProvider.NNAPI in available) add(OrtProvider.NNAPI)
         }
@@ -49,10 +50,10 @@ internal object SmartProtectionSessionFactory {
 
         val options = OrtSession.SessionOptions()
         return try {
-            options.setIntraOpNumThreads(2)
+            options.setIntraOpNumThreads(SmartProtectionTuning.cpuThreads)
             val session = environment.createSession(modelFile.absolutePath, options)
             AppDiagnostics.recordInformation(context, feature, "Initializing inference provider",
-                "ONNX Runtime is using its CPU provider", "model_file=${modelFile.name}; available_providers=${available.joinToString { it.name }}")
+                "ONNX Runtime is using its CPU provider", "model_file=${modelFile.name}; threads=${SmartProtectionTuning.cpuThreads}; available_providers=${available.joinToString { it.name }}")
             SmartProtectionOrtSession(session, "CPU")
         } finally {
             options.close()

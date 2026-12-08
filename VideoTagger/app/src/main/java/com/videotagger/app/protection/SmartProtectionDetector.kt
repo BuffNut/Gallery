@@ -35,6 +35,10 @@ object SmartProtectionTuning {
     @Volatile var faceAccurate: Boolean = false
     /** Smallest face as a fraction of frame width. Baseline is 0.06. */
     @Volatile var faceMinSizeFraction: Float = 0.06f
+    /** "AUTO" uses the best available provider; "CPU" forces the CPU provider, for benchmarking. */
+    @Volatile var puryFiProvider: String = "AUTO"
+    /** Intra-op threads for the CPU provider. */
+    @Volatile var cpuThreads: Int = 4
     /** Body-part detector. PuryFi replaces EraX in this branch; EraX stays selectable for comparison. */
     @Volatile var bodyDetector: BodyDetectorKind = BodyDetectorKind.PURYFI
     /** Face detector. ML Kit keeps contour masks and is the default. */
@@ -180,7 +184,8 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
                 detector.detect(frame, threshold, puryFiBodyLabels, includeFace)
             }
             detections += puryFiResults
-            puryFiStats = puryFiBodyDetector?.lastStats.orEmpty()
+            puryFiStats = listOf(puryFiBodyDetector?.lastStats.orEmpty(), puryFiBodyDetector?.lastTimings.orEmpty())
+                .filter { it.isNotEmpty() }.joinToString("; ")
             yoloMs = (System.nanoTime() - puryFiStarted) / 1_000_000L
         }
         if (!usePuryFi && boxCategories.isNotEmpty()) {

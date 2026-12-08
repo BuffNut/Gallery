@@ -40,16 +40,25 @@ class PuryFiBodyDetector(context: Context, modelFile: File, forceCpu: Boolean) :
         if (channels.isEmpty()) emptyList() else runInference(frame, threshold, channels)
     }
 
+    /** Milliseconds per stage of the last frame: preprocess, ONNX run, decode. */
+    @Volatile var lastTimings: String = ""
+
     private fun runInference(frame: Bitmap, threshold: Float, channels: Set<Int>): List<SmartProtectionDetector.Detection> {
+        val preStarted = System.nanoTime()
         preprocess(frame)
+        val preMs = (System.nanoTime() - preStarted) / 1_000_000L
         val tensor = OnnxTensor.createTensor(OrtEnvironment.getEnvironment(), FloatBuffer.wrap(input),
             longArrayOf(1, size.toLong(), size.toLong(), 3))
         return try {
+            val runStarted = System.nanoTime()
             session.run(mapOf(INPUT_NAME to tensor)).use { result ->
                 val boxes = floatsOf(result.get(BOXES_OUTPUT).orElseThrow { IllegalStateException("Missing $BOXES_OUTPUT") })
                 val scores = floatsOf(result.get(SCORES_OUTPUT).orElseThrow { IllegalStateException("Missing $SCORES_OUTPUT") })
+                val runMs = (System.nanoTime() - runStarted) / 1_000_000L
+                val decodeStarted = System.nanoTime()
                 // Same result as decodeAgnostic(boxes, scores, channels): NMS over all classes, then the enabled ones.
                 val all = decoder.decodeAgnostic(boxes, scores)
+                lastTimings = "pre_ms=$preMs; run_ms=$runMs; decode_ms=${(System.nanoTime() - decodeStarted) / 1_000_000L}"
                 val enabled = all.filter { it.channel in channels }
                 val kept = enabled.filter { it.score >= threshold }
                 lastStats = summarize(scores, channels, threshold, all.size, enabled.size, kept.size,
