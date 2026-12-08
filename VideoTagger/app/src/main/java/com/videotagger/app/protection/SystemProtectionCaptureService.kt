@@ -122,15 +122,21 @@ class SystemProtectionCaptureService : android.app.Service() {
                         (detector ?: SmartProtectionDetector.shared(applicationContext).also { detector = it })
                             .detect(detectorBitmap, prefs.smartProtectionConfidence, prefs.smartProtectionCategories(), prefs.smartProtectionCategoryThresholds())
                     } finally { detectorBitmap.recycle() }
-                    lastDetections = tracker.update(lastDetections, result.detections) { d ->
+                    lastDetections = tracker.update(lastDetections, result.detections.take(MAX_OVERLAY_REGIONS)) { d ->
                         d.confidence >= (prefs.smartProtectionCategoryThresholds()[d.label] ?: prefs.smartProtectionConfidence)
                     }
-                    runOnMain { censorView?.setDetections(lastDetections) }
+                    val patches = createCensorPatches(bitmap!!, lastDetections, prefs.smartProtectionCensorStyle,
+                        prefs.smartProtectionCensorIntensity)
+                    runOnMain { censorView?.setCensors(patches, prefs.smartProtectionCensorStyle, prefs.smartProtectionCensorColor) }
                     sampleCount++
                     val message = "Active · $sampleCount samples · ${result.elapsedMs} ms · ${lastDetections.size} censored regions"
                     getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(message))
-                } else getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID,
-                    notification("Capture active · enable Smart Protection in Settings"))
+                } else {
+                    lastDetections = emptyList(); tracker.clear()
+                    runOnMain { censorView?.setCensors(emptyList(), "SOLID", android.graphics.Color.BLACK) }
+                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID,
+                        notification("Capture active · enable Smart Protection in Settings"))
+                }
             } catch (failure: Exception) {
                 updateNotification("Frame analysis failed: ${failure.javaClass.simpleName}")
             }
@@ -154,6 +160,25 @@ class SystemProtectionCaptureService : android.app.Service() {
     }
 
     private fun runOnMain(block: () -> Unit) { android.os.Handler(mainLooper).post(block) }
+
+    private fun createCensorPatches(frame: Bitmap, detections: List<SmartProtectionDetector.Detection>, style: String,
+        intensity: Int): List<CensorPatch> {
+        if (style !in setOf("BLUR", "PIXELATE")) return detections.map { CensorPatch(it, null) }
+        val factor = (intensity / 6).coerceIn(5, 28)
+        return detections.map { d ->
+            val left = (d.left * frame.width).toInt().coerceIn(0, frame.width - 1)
+            val top = (d.top * frame.height).toInt().coerceIn(0, frame.height - 1)
+            val right = (d.right * frame.width).toInt().coerceIn(left + 1, frame.width)
+            val bottom = (d.bottom * frame.height).toInt().coerceIn(top + 1, frame.height)
+            val crop = Bitmap.createBitmap(frame, left, top, right - left, bottom - top)
+            val small = Bitmap.createScaledBitmap(crop, (crop.width / factor).coerceAtLeast(1),
+                (crop.height / factor).coerceAtLeast(1), false)
+            if (crop !== frame) crop.recycle()
+            val expanded = Bitmap.createScaledBitmap(small, right - left, bottom - top, style == "BLUR")
+            small.recycle()
+            CensorPatch(d, expanded)
+        }
+    }
 
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= 26) getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -190,21 +215,35 @@ class SystemProtectionCaptureService : android.app.Service() {
         private const val CHANNEL_ID = "system_protection"
         private const val NOTIFICATION_ID = 7401
         private const val SAMPLE_INTERVAL_MS = 500L
+        private const val MAX_OVERLAY_REGIONS = 32
         private const val Q = 29
     }
 
     private class CensorOverlayView(context: Context) : View(context) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.BLACK; style = Paint.Style.FILL }
-        @Volatile private var detections = emptyList<SmartProtectionDetector.Detection>()
-        fun setDetections(value: List<SmartProtectionDetector.Detection>) { detections = value; postInvalidate() }
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        @Volatile private var censors = emptyList<CensorPatch>()
+        @Volatile private var style = "SOLID"
+        @Volatile private var color = android.graphics.Color.BLACK
+        fun setCensors(value: List<CensorPatch>, style: String, color: Int) {
+            val old = censors; censors = value; this.style = style; this.color = color
+            old.forEach { it.patch?.takeIf { b -> !b.isRecycled }?.recycle() }
+            postInvalidate()
+        }
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            detections.forEach { d ->
+            paint.color = color
+            censors.forEach { censor ->
+                val d = censor.detection
                 val padX = width * .01f; val padY = height * .01f
-                canvas.drawRoundRect(RectF((d.left*width-padX).coerceAtLeast(0f), (d.top*height-padY).coerceAtLeast(0f),
-                    (d.right*width+padX).coerceAtMost(width.toFloat()), (d.bottom*height+padY).coerceAtMost(height.toFloat())),
-                    8f, 8f, paint)
+                val bounds = RectF((d.left*width-padX).coerceAtLeast(0f), (d.top*height-padY).coerceAtLeast(0f),
+                    (d.right*width+padX).coerceAtMost(width.toFloat()), (d.bottom*height+padY).coerceAtMost(height.toFloat()))
+                val patch = censor.patch
+                if (style in setOf("BLUR", "PIXELATE") && patch != null && !patch.isRecycled)
+                    canvas.drawBitmap(patch, null, bounds, paint)
+                else canvas.drawRoundRect(bounds, 8f, 8f, paint)
             }
         }
     }
+
+    private data class CensorPatch(val detection: SmartProtectionDetector.Detection, val patch: Bitmap?)
 }

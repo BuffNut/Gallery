@@ -5711,7 +5711,7 @@ private fun GallerySettingsDialog(
     }
     if (showSystemCaptureDisclosure) AlertDialog(onDismissRequest = { showSystemCaptureDisclosure = false },
         title = { Text("System-wide Protection") },
-        text = { Text("While active, Gallery captures screen frames at reduced resolution and analyzes them on this device using your saved Smart Protection categories. Frames are processed in memory and not saved. Android shows a persistent notification and lets you stop the session. Secure or DRM-protected screens may not be capturable. Gallery also draws a solid censor overlay over detected regions. Android may prevent capture of secure or DRM screens. You can pause or stop capture from its notification.") },
+        text = { Text("While active, Gallery captures screen frames at reduced resolution and analyzes them on this device using your saved Smart Protection categories. Frames are processed in memory and not saved. Android shows a persistent notification and lets you stop the session. Secure or DRM-protected screens may not be capturable. Gallery draws detected regions using the saved solid, blur, or pixelation style. Custom image currently falls back to solid in this system prototype. Android may prevent capture of secure or DRM screens. Pause or stop from the notification.") },
         confirmButton = { TextButton(onClick = {
             showSystemCaptureDisclosure = false
             if (android.provider.Settings.canDrawOverlays(context)) {
