@@ -2718,7 +2718,7 @@ private fun LibraryScreen(
                 player = shortsPlayer, smartProtectionGpuState = shortsGpuState,
                 sources = sources, videos = videos, tags = tags,
                 preferences = shortsPreferences, filterRules = shortsFilterRules,
-                playerPreferences = enforcedPlayerPreferences,
+                playerPreferences = playerPreferences,
                 onSavePlayerPreferences = onSavePlayerPreferences,
                 onChooseProtectionFolder = onChooseProtectionFolder,
                 pendingQueue = pendingQueue,
