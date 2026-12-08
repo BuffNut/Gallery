@@ -19,7 +19,6 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
-import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.View
@@ -44,7 +43,6 @@ class SystemProtectionCaptureService : android.app.Service() {
     private var reader: ImageReader? = null
     private var display: VirtualDisplay? = null
     private var detector: SmartProtectionDetector? = null
-    private var lastSampleMs = 0L
     private var sampleCount = 0
     private var customImagePath = ""
     private var customImageBitmap: Bitmap? = null
@@ -105,12 +103,12 @@ class SystemProtectionCaptureService : android.app.Service() {
         // Every image is acquired, even the ones skipped below: an unclosed image keeps its buffer, and with two
         // buffers the reader would stall the capture.
         val image = try { source.acquireLatestImage() } catch (_: IllegalStateException) { null } ?: return
-        val now = SystemClock.elapsedRealtime()
-        if (paused || now - lastSampleMs < SAMPLE_INTERVAL_MS || !analyzing.compareAndSet(false, true)) {
+        // No fixed interval: the next frame is analysed as soon as the previous analysis finishes, so the censor
+        // trails the screen by one detection instead of by the interval plus the detection.
+        if (paused || !analyzing.compareAndSet(false, true)) {
             image.close()
             return
         }
-        lastSampleMs = now
         scope.launch { analyze(image) }
     }
 
@@ -286,10 +284,9 @@ class SystemProtectionCaptureService : android.app.Service() {
         const val EXTRA_DATA = "projection_data"
         private const val CHANNEL_ID = "system_protection"
         private const val NOTIFICATION_ID = 7401
-        private const val SAMPLE_INTERVAL_MS = 250L
         private const val CAPTURE_MAX_DIMENSION = 540f
         private const val MAX_OVERLAY_REGIONS = 32
-        // Three earlier updates plus the current one cover the capture-to-draw latency at 250 ms sampling.
+        // Three earlier updates plus the current one cover the capture-to-draw latency at the detection rate.
         private const val MASK_HISTORY_UPDATES = 3
         private const val MASK_MARGIN = 0.01f
         // Tracks keep coasting for about two seconds while masked, so a censored face is not re-detected and
