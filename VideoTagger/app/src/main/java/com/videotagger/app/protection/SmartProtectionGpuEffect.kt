@@ -345,6 +345,15 @@ private class SmartProtectionGpuProgram(
     private var uploadedEntry: SmartProtectionMaskEntry? = null
     private var configured = false
 
+    /** Created on the GL thread the first time a readback is requested; null until then. */
+    private var readbackProgramOrNull: GlProgram? = null
+
+    private fun readbackProgram(): GlProgram = readbackProgramOrNull ?: GlProgram(READBACK_VERTEX_GLSL, READBACK_FRAGMENT_GLSL)
+        .also {
+            it.setBufferAttribute("aReadbackPosition", vertices, 4)
+            readbackProgramOrNull = it
+        }
+
     init {
         GLES20.glGenTextures(2, textureIds, 0)
         textureIds.forEach { texture ->
@@ -537,16 +546,32 @@ private class SmartProtectionGpuProgram(
         GlUtil.checkGlError()
     }
 
-    /** Reads the whole input texture (the uncensored video frame) into an upright bitmap. */
+    /** Copies the input frame, scaled down to at most [READBACK_MAX_DIMENSION] px, into an upright bitmap. */
     private fun readInputFrame(inputTexId: Int): Bitmap {
-        val width = textureWidth
-        val height = textureHeight
+        val scale = minOf(1f, READBACK_MAX_DIMENSION / kotlin.math.max(textureWidth, textureHeight).toFloat())
+        val width = (textureWidth * scale).let { kotlin.math.round(it).toInt() }.coerceAtLeast(1)
+        val height = (textureHeight * scale).let { kotlin.math.round(it).toInt() }.coerceAtLeast(1)
         val previousFramebuffer = IntArray(1).also { GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, it, 0) }[0]
+        val previousViewport = IntArray(4).also { GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, it, 0) }
         val framebuffer = IntArray(1).also { GLES20.glGenFramebuffers(1, it, 0) }[0]
+        val target = IntArray(1).also { GLES20.glGenTextures(1, it, 0) }[0]
         try {
+            // Small target texture: the GPU does the downscale, so only width x height pixels leave the GPU.
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, target)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, framebuffer)
-            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, inputTexId, 0)
-            check(GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE) { "input framebuffer incomplete" }
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, target, 0)
+            check(GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE) { "readback framebuffer incomplete" }
+            GLES20.glViewport(0, 0, width, height)
+            readbackProgram().use()
+            readbackProgram().setSamplerTexIdUniform("uSource", inputTexId, 0)
+            readbackProgram().bindAttributesAndUniforms()
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             val raw = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder())
             GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, raw)
             // GL rows start at the bottom; flip them so the bitmap is upright.
@@ -561,13 +586,40 @@ private class SmartProtectionGpuProgram(
             return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { it.copyPixelsFromBuffer(ByteBuffer.wrap(bytes)) }
         } finally {
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, previousFramebuffer)
+            GLES20.glViewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3])
             GLES20.glDeleteFramebuffers(1, intArrayOf(framebuffer), 0)
+            GLES20.glDeleteTextures(1, intArrayOf(target), 0)
         }
     }
 
     override fun release() {
         runCatching { program.delete() }
+        runCatching { readbackProgramOrNull?.delete() }
         GLES20.glDeleteTextures(textureIds.size, textureIds, 0)
         super.release()
     }
 }
+
+/** Longest side, in pixels, of the input frame that is read back for detection. */
+private const val READBACK_MAX_DIMENSION = 960f
+
+/** Plain copy of a texture, used to downscale the input frame before readback. */
+private const val READBACK_VERTEX_GLSL = """
+#version 100
+attribute vec4 aReadbackPosition;
+varying vec2 vReadbackCoord;
+void main() {
+  gl_Position = aReadbackPosition;
+  vReadbackCoord = aReadbackPosition.xy * 0.5 + 0.5;
+}
+"""
+
+private const val READBACK_FRAGMENT_GLSL = """
+#version 100
+precision mediump float;
+uniform sampler2D uSource;
+varying vec2 vReadbackCoord;
+void main() {
+  gl_FragColor = texture2D(uSource, vReadbackCoord);
+}
+"""
