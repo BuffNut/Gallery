@@ -185,6 +185,7 @@ import com.videotagger.app.browser.YtDlpEngine
 import com.videotagger.app.browser.YtDlpExtraction
 import com.videotagger.app.browser.YtDlpFormat
 import com.videotagger.app.protection.SmartProtectionDetector
+import com.videotagger.app.protection.SmartProtectionTracker
 import com.videotagger.app.protection.SmartProtectionTuning
 import com.videotagger.app.protection.BodyDetectorKind
 import com.videotagger.app.protection.PuryFiCategories
@@ -3907,7 +3908,7 @@ private fun SmartProtectionOverlay(
             inferenceTimeMs = 0L
             if (!enabled) return@LaunchedEffect
         }
-        val tracks = mutableListOf<SmartTrack>()
+        val tracker = SmartProtectionTracker()
         var lastAnalyzedPositionMs = Long.MIN_VALUE
         var lastObservedPositionMs = Long.MIN_VALUE
         var adaptiveCaptureMaxDimension = 960
@@ -3946,8 +3947,7 @@ private fun SmartProtectionOverlay(
                     samples++
                     if (refinedDetections.isEmpty()) misses++
                     val previous = detections
-                    val smoothed = smoothCensorDetections(previous, refinedDetections)
-                    val currentDetections = updateSmartTracks(tracks, smoothed) { detection ->
+                    val currentDetections = tracker.update(previous, refinedDetections) { detection ->
                         detection.confidence >= (settings.categoryThresholds[detection.label] ?: settings.confidence)
                     }
                     // Tagged with the frame's playback position so the GPU effect shows it on the matching frame.
@@ -3978,7 +3978,7 @@ private fun SmartProtectionOverlay(
                 } catch (failure: Exception) {
                     if (failure is kotlinx.coroutines.CancellationException) throw failure
                     errorCount++
-                    tracks.clear()
+                    tracker.clear()
                     gpuState.holdThenClear(SMART_ERROR_HOLD_MS)
                     withContext(Dispatchers.Main) {
                         error = failure.message ?: "Detector could not analyze this frame"
@@ -4011,7 +4011,7 @@ private fun SmartProtectionOverlay(
                         detections = emptyList()
                         gpuState.bumpGeneration()
                         gpuState.setDetections(emptyList(), settings.areaMode == "ACCURATE")
-                        tracks.clear()
+                        tracker.clear()
                     }
                     lastObservedPositionMs = positionMs
                     val adaptive = settings.samplingIntervalMs == -1
@@ -5671,6 +5671,17 @@ private fun GallerySettingsDialog(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    var showSystemCaptureDisclosure by remember { mutableStateOf(false) }
+    val screenCaptureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK && result.data != null) {
+            val service = Intent(context, com.videotagger.app.protection.SystemProtectionCaptureService::class.java).apply {
+                action = com.videotagger.app.protection.SystemProtectionCaptureService.ACTION_START
+                putExtra(com.videotagger.app.protection.SystemProtectionCaptureService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(com.videotagger.app.protection.SystemProtectionCaptureService.EXTRA_DATA, result.data)
+            }
+            androidx.core.content.ContextCompat.startForegroundService(context, service)
+        }
+    }
     val modelProgress by SmartProtectionModelManager.progress.collectAsState()
     var diagnosticEvents by remember { mutableStateOf<List<DiagnosticEvent>>(emptyList()) }
     var diagnosticSeverity by remember { mutableStateOf("ALL") }
@@ -5692,6 +5703,15 @@ private fun GallerySettingsDialog(
         if (smartProtectionLock?.active == true) { lockPassword = ""; lockPasswordConfirmation = ""; protectionLockStarting = false }
         if (smartProtectionLockMessage != null) protectionLockStarting = false
     }
+    if (showSystemCaptureDisclosure) AlertDialog(onDismissRequest = { showSystemCaptureDisclosure = false },
+        title = { Text("System-wide Protection") },
+        text = { Text("While active, Gallery captures screen frames at reduced resolution and analyzes them on this device using your saved Smart Protection categories. Frames are processed in memory and not saved. Android shows a persistent notification and lets you stop the session. Secure or DRM-protected screens may not be capturable. This prototype analyzes frames but does not yet draw censor masks over other apps.") },
+        confirmButton = { TextButton(onClick = {
+            showSystemCaptureDisclosure = false
+            val manager = context.getSystemService(android.media.projection.MediaProjectionManager::class.java)
+            screenCaptureLauncher.launch(manager.createScreenCaptureIntent())
+        }) { Text("Continue") } },
+        dismissButton = { TextButton(onClick = { showSystemCaptureDisclosure = false }) { Text("Cancel") } })
     var appearancePreviewTab by remember { mutableIntStateOf(0) }
     var previewPlayerPreferences by remember { mutableStateOf(playerPreferences) }
     LaunchedEffect(playerPreferences) {
@@ -5770,6 +5790,7 @@ private fun GallerySettingsDialog(
                     Triple("Appearance", "Theme, contrast, and interface density", Icons.Default.Settings),
                     Triple("Player", "Playback controls, gestures, and volume warning", Icons.Default.PlayArrow),
                     Triple("Smart Protection", "On-device detection and censor appearance", Icons.Default.Shield),
+                    Triple("System-wide Protection", "Analyze the screen during a consented capture session", Icons.Default.Public),
                     Triple("Protection Lock", if (smartProtectionLock?.active == true) "Protection is locked - tap to manage" else "Lock protection settings with a timer and password", Icons.Default.Favorite),
                     Triple("Diagnostics & Crash Reports", "Local crashes, errors and warnings", Icons.Default.Tune),
                     Triple("Shorts", "Feed duration, orientation, and resolution", Icons.Default.Shuffle),
@@ -5782,7 +5803,8 @@ private fun GallerySettingsDialog(
                         routes.forEachIndexed { index, (title, description, icon) ->
                             SettingsCategoryCard(title, description, icon,
                                 lockState = if (title == "Protection Lock") smartProtectionLock?.active == true else null) {
-                                onPageChange(when (title) {
+                                if (title == "System-wide Protection") showSystemCaptureDisclosure = true
+                                else onPageChange(when (title) {
                                     "Library & folders" -> "library"
                                     "Appearance" -> "appearance"
                                     "Player" -> "player"
@@ -6480,7 +6502,7 @@ private fun LockedProtectionPanel(lock: SmartProtectionLockEntity, message: Stri
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Text("Smart Protection is locked", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(timerText, style = MaterialTheme.typography.bodyMedium)
-            Text("$allCategories · $style", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            Text("$allCategories ï¿½ $style", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             Text("The saved categories, threshold, censor style and image are enforced in the regular player and Shorts. Settings changes cannot replace this protection until it expires or is unlocked.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
