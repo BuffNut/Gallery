@@ -72,7 +72,8 @@ data class PlayerPreferencesEntity(
     @ColumnInfo(defaultValue = "1") val protectFace: Boolean = true,
     @ColumnInfo(defaultValue = "1") val protectFemaleFace: Boolean = true,
     @ColumnInfo(defaultValue = "1") val protectMaleFace: Boolean = true,
-    @ColumnInfo(defaultValue = "15") val smartProtectionBoxPadding: Int = 15,
+    @ColumnInfo(defaultValue = "15") val smartProtectionFacePadding: Int = 15,
+    @ColumnInfo(defaultValue = "0") val smartProtectionBodyPadding: Int = 0,
     @ColumnInfo(defaultValue = "'SOLID'") val smartProtectionCensorStyle: String = "SOLID",
     @ColumnInfo(defaultValue = "'ACCURATE'") val smartProtectionAreaMode: String = "ACCURATE",
     @ColumnInfo(defaultValue = "75") val smartProtectionCensorIntensity: Int = 75,
@@ -658,7 +659,8 @@ abstract class GalleryDatabase : RoomDatabase() {
 
         private val MIGRATION_33_34 = object : Migration(33, 34) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionBoxPadding INTEGER NOT NULL DEFAULT 15")
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionFacePadding INTEGER NOT NULL DEFAULT 15")
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionBodyPadding INTEGER NOT NULL DEFAULT 0")
             }
         }
 

@@ -108,8 +108,8 @@ class SmartProtectionGpuState {
             return
         }
         // Faces share the mask grid with body parts. The body grid is kept apart so interpolated frames can repaint faces.
-        val faces = detections.filter { it.label.startsWith("face") }.take(MAX_REGIONS).map { expandFace(it) }
-        val others = detections.filter { !it.label.startsWith("face") }.take(MAX_REGIONS).map { expandFace(it) }
+        val faces = detections.filter { it.label.startsWith("face") }.take(MAX_REGIONS).map { padBox(it, SmartProtectionTuning.facePaddingFraction) }
+        val others = detections.filter { !it.label.startsWith("face") }.take(MAX_REGIONS).map { padBox(it, SmartProtectionTuning.bodyPaddingFraction) }
         val bodyGrid = paintGrid(ByteArray(MASK_SIZE * MASK_SIZE * 4), others, accurate, frameWidth, frameHeight)
         val grid = paintGrid(bodyGrid.copyOf(), faces, accurate, frameWidth, frameHeight)
         entryCounter++
@@ -230,9 +230,8 @@ class SmartProtectionGpuState {
         return entry
     }
 
-    /** Widens a box by the padding setting on each side, clamped to the frame. */
-    private fun expandFace(detection: SmartProtectionDetector.Detection): SmartProtectionDetector.Detection {
-        val padding = SmartProtectionTuning.boxPaddingFraction
+    /** Widens a box by [padding] (a fraction of its size) on each side, clamped to the frame. */
+    private fun padBox(detection: SmartProtectionDetector.Detection, padding: Float): SmartProtectionDetector.Detection {
         val marginX = (detection.right - detection.left) * padding
         val marginY = (detection.bottom - detection.top) * padding
         return detection.copy(

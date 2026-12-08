@@ -35,8 +35,10 @@ object SmartProtectionTuning {
     @Volatile var faceAccurate: Boolean = false
     /** Smallest face as a fraction of frame width. Baseline is 0.06. */
     @Volatile var faceMinSizeFraction: Float = 0.06f
-    /** Padding added to every censor box on each side, as a fraction of the box size. Set from the settings slider. */
-    @Volatile var boxPaddingFraction: Float = 0.15f
+    /** Padding added to each face box on every side, as a fraction of the box size. Set from the settings slider. */
+    @Volatile var facePaddingFraction: Float = 0.15f
+    /** Padding added to each body-part box on every side, as a fraction of the box size. Set from the settings slider. */
+    @Volatile var bodyPaddingFraction: Float = 0f
     /** "AUTO" uses the best available provider; "CPU" forces the CPU provider, for benchmarking. */
     @Volatile var puryFiProvider: String = "CPU"
     /** Intra-op threads for the CPU provider. */
