@@ -7,6 +7,7 @@ uniform vec2 uTexelSize;
 uniform float uBlockPixels;
 uniform float uBlurRadius;
 uniform float uImageAspect;
+uniform vec2 uImageTexelSize;
 uniform float uVideoAspect;
 uniform float uImageScale;
 uniform vec4 uSolidColor;
@@ -69,7 +70,7 @@ void main() {
     boxAspect = uBoxInfo[i].y;
     break;
   }
-  if (uBorderOn == 1 && mask > 0.0 && borderDistance <= uBorderPixels) {
+  if (uBorderOn == 1 && mask > 0.0 && uEffect != 3 && borderDistance <= uBorderPixels) {
     gl_FragColor = mix(original, vec4(uBorderColor.rgb, 1.0), uBorderColor.a);
     return;
   }
@@ -88,6 +89,33 @@ void main() {
     boxAspect = uVideoAspect;
   }
   if (mask <= 0.003) { gl_FragColor = original; return; }
+
+  // For custom images, outline the visible image alpha contour instead of the detector's invisible box.
+  if (uBorderOn == 1 && uEffect == 3 && uReverse == 0) {
+    vec2 fit = vec2(1.0);
+    if (uImageAspect > boxAspect) fit.y = boxAspect / uImageAspect;
+    else fit.x = uImageAspect / boxAspect;
+    vec2 displayFit = fit * uImageScale;
+    vec2 imageUv = (local - (1.0 - displayFit) * 0.5) / displayFit;
+    float insideImage = step(0.0, imageUv.x) * step(imageUv.x, 1.0) * step(0.0, imageUv.y) * step(imageUv.y, 1.0);
+    if (insideImage > 0.0) {
+      float alpha = texture2D(uCustomImage, vec2(imageUv.x, 1.0 - imageUv.y)).a;
+      vec2 edgeStep = uImageTexelSize * uBorderPixels;
+      float nearestImageEdge = min(min(imageUv.x / uImageTexelSize.x, (1.0 - imageUv.x) / uImageTexelSize.x),
+          min(imageUv.y / uImageTexelSize.y, (1.0 - imageUv.y) / uImageTexelSize.y));
+      float imageEdge = step(nearestImageEdge, uBorderPixels);
+      vec2 sampleStep = max(edgeStep, uImageTexelSize);
+      float nearbyAlpha = min(min(texture2D(uCustomImage, vec2(imageUv.x + sampleStep.x, 1.0 - imageUv.y)).a,
+          texture2D(uCustomImage, vec2(imageUv.x - sampleStep.x, 1.0 - imageUv.y)).a),
+          min(texture2D(uCustomImage, vec2(imageUv.x, 1.0 - imageUv.y + sampleStep.y)).a,
+          texture2D(uCustomImage, vec2(imageUv.x, 1.0 - imageUv.y - sampleStep.y)).a));
+      float transparentContour = step(0.01, alpha) * (1.0 - step(0.01, nearbyAlpha));
+      if (alpha > 0.01 && (imageEdge > 0.0 || transparentContour > 0.0)) {
+        gl_FragColor = mix(original, vec4(uBorderColor.rgb, 1.0), uBorderColor.a);
+        return;
+      }
+    }
+  }
 
   vec4 censored = original;
   if (uEffect == 0) {

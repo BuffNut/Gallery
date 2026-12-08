@@ -90,6 +90,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -1237,35 +1238,42 @@ class MainActivity : ComponentActivity() {
     private fun startProtectionLockTicker() {
         if (smartProtectionLockTicker?.isActive == true) return
         smartProtectionLockTicker = lifecycleScope.launch {
-            var previousElapsed = SystemClock.elapsedRealtime()
+            var previousInAppElapsed = SystemClock.elapsedRealtime()
             while (isActive) {
                 delay(1_000L)
                 val lock = runCatching { database.smartProtectionLockDao().get() }.getOrNull()
                     ?.takeIf { it.active } ?: continue
-                if (lock.timerMode == "GLOBAL") {
-                    val expiresAt = lock.expiresAtEpochMs
-                    if (expiresAt == null) {
-                        smartProtectionLockMessage = "The saved timer is damaged. Protection remains locked until the password is verified."
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val bootCount = runCatching {
+                    android.provider.Settings.Global.getInt(contentResolver, "boot_count", -1)
+                }.getOrDefault(-1)
+                val sameBoot = lock.lastElapsedRealtimeMs > 0L && nowElapsed >= lock.lastElapsedRealtimeMs &&
+                    (lock.bootCount < 0 || bootCount < 0 || lock.bootCount == bootCount)
+                val remainingBeforeElapsed = if (lock.timerMode == "GLOBAL" && lock.lastElapsedRealtimeMs <= 0L &&
+                    lock.expiresAtEpochMs != null) {
+                    // Convert pre-migration timers once. New timers never consult wall-clock time.
+                    minOf(lock.remainingMs, (lock.expiresAtEpochMs - System.currentTimeMillis()).coerceIn(0L, lock.durationMs))
+                } else lock.remainingMs
+                val elapsed = when (lock.timerMode) {
+                    "GLOBAL" -> if (sameBoot) (nowElapsed - lock.lastElapsedRealtimeMs).coerceAtLeast(0L) else 0L
+                    "IN_APP" -> (nowElapsed - previousInAppElapsed).coerceIn(0L, 2_000L)
+                    else -> {
+                        smartProtectionLockMessage = "The saved lock timer mode is invalid. Protection remains locked until the password is verified."
+                        previousInAppElapsed = nowElapsed
                         continue
                     }
-                    val remaining = expiresAt - System.currentTimeMillis()
-                    if (remaining <= 0L) {
-                        clearProtectionLock(lock)
-                        return@launch
-                    }
-                } else if (lock.timerMode == "IN_APP") {
-                    val nowElapsed = SystemClock.elapsedRealtime()
-                    val elapsed = (nowElapsed - previousElapsed).coerceIn(0L, 2_000L)
-                    previousElapsed = nowElapsed
-                    val remaining = lock.remainingMs - elapsed
-                    if (remaining <= 0L) {
-                        clearProtectionLock(lock)
-                        return@launch
-                    }
-                    database.smartProtectionLockDao().save(lock.copy(remainingMs = remaining))
-                } else {
-                    smartProtectionLockMessage = "The saved lock timer mode is invalid. Protection remains locked until the password is verified."
                 }
+                previousInAppElapsed = nowElapsed
+                val remaining = remainingBeforeElapsed - elapsed
+                if (remaining <= 0L) {
+                    clearProtectionLock(lock)
+                    return@launch
+                }
+                val updated = lock.copy(remainingMs = remaining, expiresAtEpochMs = null,
+                    lastElapsedRealtimeMs = nowElapsed, bootCount = bootCount)
+                runCatching { database.smartProtectionLockDao().save(updated) }
+                    .onSuccess { smartProtectionLock = updated }
+                    .onFailure { smartProtectionLockMessage = "Could not update the lock timer. Protection remains locked." }
             }
         }
     }
@@ -1352,13 +1360,16 @@ class MainActivity : ComponentActivity() {
                         smartProtectionCustomImageMode = "SINGLE", smartProtectionCustomImageFolderUri = "",
                         smartProtectionCustomImageRotation = "MANUAL")
                 }
-                val now = System.currentTimeMillis()
+                val elapsedAnchor = SystemClock.elapsedRealtime()
+                val bootCount = runCatching { android.provider.Settings.Global.getInt(contentResolver, "boot_count", -1) }.getOrDefault(-1)
                 SmartProtectionLockEntity(
                     active = true,
                     timerMode = timerMode,
                     durationMs = durationMs,
                     remainingMs = durationMs,
-                    expiresAtEpochMs = if (timerMode == "GLOBAL") now + durationMs else null,
+                    expiresAtEpochMs = null,
+                    lastElapsedRealtimeMs = elapsedAnchor,
+                    bootCount = bootCount,
                     passwordSalt = passwordHash.first,
                     passwordHash = passwordHash.second,
                     configurationJson = protectionConfigurationJson(frozen),
@@ -2707,7 +2718,7 @@ private fun LibraryScreen(
                 player = shortsPlayer, smartProtectionGpuState = shortsGpuState,
                 sources = sources, videos = videos, tags = tags,
                 preferences = shortsPreferences, filterRules = shortsFilterRules,
-                playerPreferences = playerPreferences,
+                playerPreferences = enforcedPlayerPreferences,
                 onSavePlayerPreferences = onSavePlayerPreferences,
                 onChooseProtectionFolder = onChooseProtectionFolder,
                 pendingQueue = pendingQueue,
@@ -5578,11 +5589,24 @@ private fun SettingsPlayerLivePreview(videos: List<VideoEntry>, preferences: Pla
 }
 
 @Composable
-private fun SettingsCategoryCard(title: String, description: String, icon: ImageVector, onClick: () -> Unit) {
+private fun HeartLockIcon(locked: Boolean, modifier: Modifier = Modifier) {
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Icon(Icons.Default.Favorite, contentDescription = null, modifier = Modifier.fillMaxSize(),
+            tint = MaterialTheme.colorScheme.primary)
+        Icon(if (locked) Icons.Default.Lock else Icons.Default.LockOpen, contentDescription = null,
+            modifier = Modifier.align(Alignment.Center).offset(y = 2.dp).size(12.dp),
+            tint = MaterialTheme.colorScheme.onPrimary)
+    }
+}
+
+@Composable
+private fun SettingsCategoryCard(title: String, description: String, icon: ImageVector,
+    lockState: Boolean? = null, onClick: () -> Unit) {
     Surface(onClick = onClick, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp),
         color = Color.Transparent) {
         Row(Modifier.heightIn(min = 68.dp).padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+            if (lockState == null) Icon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+            else HeartLockIcon(lockState, Modifier.size(26.dp))
             Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
                 Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -5664,11 +5688,9 @@ private fun GallerySettingsDialog(
     var showUnlockConfirmation by remember { mutableStateOf(false) }
     var unlockPassword by remember { mutableStateOf("") }
     var unlockInProgress by remember { mutableStateOf(false) }
-    var lockClockNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(smartProtectionLock?.active, smartProtectionLockMessage) {
         if (smartProtectionLock?.active == true) { lockPassword = ""; lockPasswordConfirmation = ""; protectionLockStarting = false }
         if (smartProtectionLockMessage != null) protectionLockStarting = false
-        while (smartProtectionLock?.active == true) { lockClockNow = System.currentTimeMillis(); delay(1000L) }
     }
     var appearancePreviewTab by remember { mutableIntStateOf(0) }
     var previewPlayerPreferences by remember { mutableStateOf(playerPreferences) }
@@ -5714,7 +5736,7 @@ private fun GallerySettingsDialog(
         }
     }
     val pageTitles = mapOf("library" to "Library & Folder Appearance", "appearance" to "Appearance", "player" to "Player",
-        "protection" to "Smart Protection",
+        "protection" to "Smart Protection", "protection_lock" to "Protection Lock",
         "shorts" to "Shorts", "tags" to "Backup", "duplicates" to "Duplicates", "diagnostics" to "Diagnostics & Crash Reports")
     BackHandler(enabled = page != null) { onPageChange(null) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -5748,6 +5770,7 @@ private fun GallerySettingsDialog(
                     Triple("Appearance", "Theme, contrast, and interface density", Icons.Default.Settings),
                     Triple("Player", "Playback controls, gestures, and volume warning", Icons.Default.PlayArrow),
                     Triple("Smart Protection", "On-device detection and censor appearance", Icons.Default.Shield),
+                    Triple("Protection Lock", if (smartProtectionLock?.active == true) "Protection is locked - tap to manage" else "Lock protection settings with a timer and password", Icons.Default.Favorite),
                     Triple("Diagnostics & Crash Reports", "Local crashes, errors and warnings", Icons.Default.Tune),
                     Triple("Shorts", "Feed duration, orientation, and resolution", Icons.Default.Shuffle),
                     Triple("Backup", "Export and restore tags and settings", Icons.Default.Label),
@@ -5757,12 +5780,14 @@ private fun GallerySettingsDialog(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)) {
                     Column(Modifier.padding(vertical = 3.dp)) {
                         routes.forEachIndexed { index, (title, description, icon) ->
-                            SettingsCategoryCard(title, description, icon) {
+                            SettingsCategoryCard(title, description, icon,
+                                lockState = if (title == "Protection Lock") smartProtectionLock?.active == true else null) {
                                 onPageChange(when (title) {
                                     "Library & folders" -> "library"
                                     "Appearance" -> "appearance"
                                     "Player" -> "player"
                                     "Smart Protection" -> "protection"
+                                    "Protection Lock" -> "protection_lock"
                                     "Diagnostics & Crash Reports" -> "diagnostics"
                                     "Shorts" -> "shorts"
                                     "Backup" -> "tags"
@@ -5949,9 +5974,10 @@ private fun GallerySettingsDialog(
                     "protection" -> {
                         SmartProtectionSamplePreview(previewPlayerPreferences)
                         if (smartProtectionLock?.active == true) {
-                            LockedProtectionPanel(smartProtectionLock, smartProtectionLockMessage, lockClockNow,
-                                onUnlock = { showUnlockConfirmation = true })
-                        } else {
+                            Text("Protection settings are frozen by the active lock. Manage or unlock it in Settings > Protection Lock.",
+                                Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.bodySmall)
+                        }
                         SettingsSectionTitle("On-device detector", "Video frames stay on this device. Detection runs while regular video playback or Shorts is active.")
                         SettingsSwitchCard("Protect video frames", "Cover sensitive regions detected in the playing video.", Icons.Default.Shield,
                             playerPreferences.smartProtectionEnabled) {
@@ -5979,8 +6005,8 @@ private fun GallerySettingsDialog(
                             Icons.Default.Shield, playerPreferences.smartProtectionReverseMode) {
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionReverseMode = it))
                         }
-                        SettingsSwitchCard("Box border",
-                            "Draws a line around each face box. Body-part masks have no box edge, so they are not outlined.",
+                        SettingsSwitchCard("Censor border",
+                            "Outline face regions, or the visible edge of a custom censor image.",
                             Icons.Default.Shield, playerPreferences.smartProtectionBorderEnabled) {
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionBorderEnabled = it))
                         }
@@ -6178,23 +6204,29 @@ private fun GallerySettingsDialog(
                                 Modifier.padding(top = 5.dp), style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        SettingsSectionTitle("Locked mode", "Keep this exact protection configuration active for a chosen duration.")
-                        ProtectionLockSetup(
-                            durationMs = lockDurationMs, onDurationChange = { lockDurationMs = it },
-                            timerMode = lockTimerMode, onTimerModeChange = { lockTimerMode = it },
-                            password = lockPassword, onPasswordChange = { lockPassword = it },
-                            confirmation = lockPasswordConfirmation, onConfirmationChange = { lockPasswordConfirmation = it },
-                            enabled = playerPreferences.smartProtectionCategories().isNotEmpty(),
-                            starting = protectionLockStarting,
-                            onStart = {
-                                if (!protectionLockStarting) {
-                                    protectionLockStarting = true
-                                    onStartProtectionLock(lockDurationMs, lockTimerMode, lockPassword, playerPreferences)
+                    }
+                    "protection_lock" -> {
+                        if (smartProtectionLock?.active == true) {
+                            LockedProtectionPanel(smartProtectionLock, smartProtectionLockMessage,
+                                onUnlock = { showUnlockConfirmation = true })
+                        } else {
+                            SettingsSectionTitle("Protection Lock", "Freeze the current Smart Protection configuration for a timed session.")
+                            ProtectionLockSetup(
+                                durationMs = lockDurationMs, onDurationChange = { lockDurationMs = it },
+                                timerMode = lockTimerMode, onTimerModeChange = { lockTimerMode = it },
+                                password = lockPassword, onPasswordChange = { lockPassword = it },
+                                confirmation = lockPasswordConfirmation, onConfirmationChange = { lockPasswordConfirmation = it },
+                                enabled = playerPreferences.smartProtectionCategories().isNotEmpty(),
+                                starting = protectionLockStarting,
+                                onStart = {
+                                    if (!protectionLockStarting) {
+                                        protectionLockStarting = true
+                                        onStartProtectionLock(lockDurationMs, lockTimerMode, lockPassword, playerPreferences)
+                                    }
                                 }
-                            }
-                        )
-                        smartProtectionLockMessage?.let { Text(it, color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp)) }
+                            )
+                            smartProtectionLockMessage?.let { Text(it, color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp)) }
                         }
                     }
                     "shorts" -> {
@@ -6397,7 +6429,7 @@ private fun ProtectionLockSetup(
         FilterChip(selected = timerMode == "IN_APP", onClick = { onTimerModeChange("IN_APP") }, label = { Text("While app is open") })
         FilterChip(selected = timerMode == "GLOBAL", onClick = { onTimerModeChange("GLOBAL") }, label = { Text("Real time") })
     }
-    Text("While app is open counts only time Gallery is in use. Real time continues while the app is closed.",
+    Text("In-app counts while Gallery is open. Global counts while the app is closed and resumes safely after a device restart.",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     OutlinedTextField(value = password, onValueChange = onPasswordChange, modifier = Modifier.fillMaxWidth(),
         label = { Text("Unlock password") }, supportingText = { Text("Choose a password you can remember. Only a salted password hash is saved.") },
@@ -6422,10 +6454,9 @@ private fun ProtectionLockSetup(
 }
 
 @Composable
-private fun LockedProtectionPanel(lock: SmartProtectionLockEntity, message: String?, now: Long, onUnlock: () -> Unit) {
-    val remaining = if (lock.timerMode == "GLOBAL") ((lock.expiresAtEpochMs ?: now) - now).coerceAtLeast(0L) else lock.remainingMs
-    val timerText = if (lock.timerMode == "GLOBAL" && lock.expiresAtEpochMs == null) "Timer unavailable � password required" else
-        "${if (lock.timerMode == "GLOBAL") "Real-time timer" else "In-app timer"} � ${"%02d:%02d:%02d".format((remaining + 999L) / 3_600_000L, ((remaining + 999L) / 60_000L) % 60, ((remaining + 999L) / 1000L) % 60)} remaining"
+private fun LockedProtectionPanel(lock: SmartProtectionLockEntity, message: String?, onUnlock: () -> Unit) {
+    val remaining = lock.remainingMs.coerceAtLeast(0L)
+    val timerText = "${if (lock.timerMode == "GLOBAL") "Global timer" else "In-app timer"} - ${"%02d:%02d:%02d".format((remaining + 999L) / 3_600_000L, ((remaining + 999L) / 60_000L) % 60, ((remaining + 999L) / 1000L) % 60)} remaining"
     val configuration = remember(lock.configurationJson) { runCatching { JSONObject(lock.configurationJson) }.getOrNull() }
     val categories = listOf(
         "Anus" to "protectAnus", "Nude breasts" to "protectNudeBreasts", "Nipple" to "protectNipple",
@@ -6449,7 +6480,7 @@ private fun LockedProtectionPanel(lock: SmartProtectionLockEntity, message: Stri
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Text("Smart Protection is locked", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(timerText, style = MaterialTheme.typography.bodyMedium)
-            Text("$categories � $style", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            Text("$allCategories � $style", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             Text("The saved categories, threshold, censor style and image are enforced in the regular player and Shorts. Settings changes cannot replace this protection until it expires or is unlocked.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }

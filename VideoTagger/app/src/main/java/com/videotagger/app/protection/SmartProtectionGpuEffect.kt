@@ -543,6 +543,8 @@ private class SmartProtectionGpuProgram(
         program.setFloatUniform("uBlockPixels", (2f + snapshot.intensity * 0.22f).coerceIn(2f, 46f))
         program.setFloatUniform("uBlurRadius", (1f + snapshot.intensity * 0.075f).coerceIn(1f, 16f))
         program.setFloatUniform("uImageAspect", snapshot.imageAspect)
+        program.setFloatsUniform("uImageTexelSize", floatArrayOf(1f / snapshot.imageWidth.coerceAtLeast(1),
+            1f / snapshot.imageHeight.coerceAtLeast(1)))
         // Matrices stay on Media3's setter: the direct call left uTransformationMatrix at zero,
         // which collapsed every vertex and drew nothing (black output).
         program.setFloatsUniform("uTransformationMatrix", IDENTITY_MATRIX)
@@ -563,7 +565,7 @@ private class SmartProtectionGpuProgram(
         program.setIntUniform("uEnabled", if (snapshot.enabled) 1 else 0)
         program.setIntUniform("uReverse", if (snapshot.reverse) 1 else 0)
         // The border is drawn around face boxes only, and not in reverse mode, where the boxes are the uncensored area.
-        program.setIntUniform("uBorderOn", if (snapshot.borderEnabled && !snapshot.reverse) 1 else 0)
+        program.setIntUniform("uBorderOn", if (snapshot.enabled && snapshot.borderEnabled && !snapshot.reverse) 1 else 0)
         program.setFloatUniform("uBorderPixels", snapshot.borderPixels.toFloat())
         val border = snapshot.borderColor
         program.setFloatsUniform("uBorderColor", floatArrayOf(((border ushr 16) and 0xff) / 255f,
