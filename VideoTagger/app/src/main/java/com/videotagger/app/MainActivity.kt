@@ -964,6 +964,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        }
         observeDatabase()
         hasAllFilesAccess = allFilesAccessGranted()
         lifecycleScope.launch {
