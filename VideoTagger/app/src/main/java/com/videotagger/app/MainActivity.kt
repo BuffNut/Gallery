@@ -5682,6 +5682,12 @@ private fun GallerySettingsDialog(
             androidx.core.content.ContextCompat.startForegroundService(context, service)
         }
     }
+    val overlayPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (android.provider.Settings.canDrawOverlays(context)) {
+            val manager = context.getSystemService(android.media.projection.MediaProjectionManager::class.java)
+            screenCaptureLauncher.launch(manager.createScreenCaptureIntent())
+        }
+    }
     val modelProgress by SmartProtectionModelManager.progress.collectAsState()
     var diagnosticEvents by remember { mutableStateOf<List<DiagnosticEvent>>(emptyList()) }
     var diagnosticSeverity by remember { mutableStateOf("ALL") }
@@ -5705,11 +5711,17 @@ private fun GallerySettingsDialog(
     }
     if (showSystemCaptureDisclosure) AlertDialog(onDismissRequest = { showSystemCaptureDisclosure = false },
         title = { Text("System-wide Protection") },
-        text = { Text("While active, Gallery captures screen frames at reduced resolution and analyzes them on this device using your saved Smart Protection categories. Frames are processed in memory and not saved. Android shows a persistent notification and lets you stop the session. Secure or DRM-protected screens may not be capturable. This prototype analyzes frames but does not yet draw censor masks over other apps.") },
+        text = { Text("While active, Gallery captures screen frames at reduced resolution and analyzes them on this device using your saved Smart Protection categories. Frames are processed in memory and not saved. Android shows a persistent notification and lets you stop the session. Secure or DRM-protected screens may not be capturable. Gallery also draws a solid censor overlay over detected regions. Android may prevent capture of secure or DRM screens. You can pause or stop capture from its notification.") },
         confirmButton = { TextButton(onClick = {
             showSystemCaptureDisclosure = false
-            val manager = context.getSystemService(android.media.projection.MediaProjectionManager::class.java)
-            screenCaptureLauncher.launch(manager.createScreenCaptureIntent())
+            if (android.provider.Settings.canDrawOverlays(context)) {
+                val manager = context.getSystemService(android.media.projection.MediaProjectionManager::class.java)
+                screenCaptureLauncher.launch(manager.createScreenCaptureIntent())
+            } else {
+                val intent = Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:${context.packageName}"))
+                overlayPermissionLauncher.launch(intent)
+            }
         }) { Text("Continue") } },
         dismissButton = { TextButton(onClick = { showSystemCaptureDisclosure = false }) { Text("Cancel") } })
     var appearancePreviewTab by remember { mutableIntStateOf(0) }

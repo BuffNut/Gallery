@@ -5,7 +5,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
@@ -15,6 +18,8 @@ import android.os.Build
 import android.os.IBinder
 import android.util.DisplayMetrics
 import android.view.WindowManager
+import android.view.Gravity
+import android.view.View
 import androidx.core.app.NotificationCompat
 import com.videotagger.app.data.GalleryDatabase
 import com.videotagger.app.smartProtectionCategories
@@ -33,6 +38,9 @@ class SystemProtectionCaptureService : android.app.Service() {
     private var lastSampleMs = 0L
     private var sampleCount = 0
     @Volatile private var paused = false
+    private var censorView: CensorOverlayView? = null
+    private val tracker = SmartProtectionTracker()
+    @Volatile private var lastDetections = emptyList<SmartProtectionDetector.Detection>()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
@@ -54,6 +62,11 @@ class SystemProtectionCaptureService : android.app.Service() {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         else startForeground(NOTIFICATION_ID, notification)
         try {
+            if (!android.provider.Settings.canDrawOverlays(this)) {
+                updateNotification("Allow Gallery to display the censor overlay, then restart protection")
+                stopSelf(); return
+            }
+            attachCensorOverlay()
             val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             projection = manager.getMediaProjection(resultCode, data).also { p ->
                 p.registerCallback(object : MediaProjection.Callback() { override fun onStop() = stopSelf() }, null)
@@ -90,10 +103,27 @@ class SystemProtectionCaptureService : android.app.Service() {
                 bitmap = Bitmap.createBitmap(padded, 0, 0, image.width, image.height).also { if (it !== padded) padded.recycle() }
                 val prefs = GalleryDatabase.get(applicationContext).playerPreferencesDao().observe().first()
                 if (prefs?.smartProtectionEnabled == true) {
-                    val result = (detector ?: SmartProtectionDetector.shared(applicationContext).also { detector = it })
-                        .detect(bitmap!!, prefs.smartProtectionConfidence, prefs.smartProtectionCategories(), prefs.smartProtectionCategoryThresholds())
+                    val detectorBitmap = bitmap!!.copy(Bitmap.Config.ARGB_8888, true)
+                    Canvas(detectorBitmap).apply {
+                        val mask = Paint().apply { color = android.graphics.Color.GRAY; style = Paint.Style.FILL }
+                        lastDetections.forEach { d ->
+                            val margin = 0.015f
+                            drawRect(RectF(((d.left-margin).coerceAtLeast(0f))*width,
+                                ((d.top-margin).coerceAtLeast(0f))*height,
+                                ((d.right+margin).coerceAtMost(1f))*width,
+                                ((d.bottom+margin).coerceAtMost(1f))*height), mask)
+                        }
+                    }
+                    val result = try {
+                        (detector ?: SmartProtectionDetector.shared(applicationContext).also { detector = it })
+                            .detect(detectorBitmap, prefs.smartProtectionConfidence, prefs.smartProtectionCategories(), prefs.smartProtectionCategoryThresholds())
+                    } finally { detectorBitmap.recycle() }
+                    lastDetections = tracker.update(lastDetections, result.detections) { d ->
+                        d.confidence >= (prefs.smartProtectionCategoryThresholds()[d.label] ?: prefs.smartProtectionConfidence)
+                    }
+                    runOnMain { censorView?.setDetections(lastDetections) }
                     sampleCount++
-                    val message = "Capture active · $sampleCount samples · ${result.elapsedMs} ms inference · ${result.detections.size} regions"
+                    val message = "Active · $sampleCount samples · ${result.elapsedMs} ms · ${lastDetections.size} censored regions"
                     getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(message))
                 } else getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID,
                     notification("Capture active · enable Smart Protection in Settings"))
@@ -103,6 +133,23 @@ class SystemProtectionCaptureService : android.app.Service() {
             finally { bitmap?.recycle(); image.close(); analyzing.set(false) }
         }
     }
+
+    private fun attachCensorOverlay() {
+        if (censorView != null) return
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val view = CensorOverlayView(this)
+        val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else WindowManager.LayoutParams.TYPE_PHONE
+        val params = WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT, type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; alpha = 0.8f }
+        wm.addView(view, params)
+        censorView = view
+    }
+
+    private fun runOnMain(block: () -> Unit) { android.os.Handler(mainLooper).post(block) }
 
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= 26) getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -123,6 +170,8 @@ class SystemProtectionCaptureService : android.app.Service() {
     }
 
     override fun onDestroy() {
+        runCatching { censorView?.let { (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(it) } }
+        censorView = null; lastDetections = emptyList(); tracker.clear()
         reader?.setOnImageAvailableListener(null, null); display?.release(); reader?.close(); projection?.stop()
         detector = null; scope.cancel(); super.onDestroy()
     }
@@ -138,5 +187,20 @@ class SystemProtectionCaptureService : android.app.Service() {
         private const val NOTIFICATION_ID = 7401
         private const val SAMPLE_INTERVAL_MS = 500L
         private const val Q = 29
+    }
+
+    private class CensorOverlayView(context: Context) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.BLACK; style = Paint.Style.FILL }
+        @Volatile private var detections = emptyList<SmartProtectionDetector.Detection>()
+        fun setDetections(value: List<SmartProtectionDetector.Detection>) { detections = value; postInvalidate() }
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            detections.forEach { d ->
+                val padX = width * .01f; val padY = height * .01f
+                canvas.drawRoundRect(RectF((d.left*width-padX).coerceAtLeast(0f), (d.top*height-padY).coerceAtLeast(0f),
+                    (d.right*width+padX).coerceAtMost(width.toFloat()), (d.bottom*height+padY).coerceAtMost(height.toFloat())),
+                    8f, 8f, paint)
+            }
+        }
     }
 }
