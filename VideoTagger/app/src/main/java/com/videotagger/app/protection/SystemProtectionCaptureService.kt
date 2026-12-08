@@ -7,20 +7,23 @@ import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.DisplayMetrics
-import android.view.WindowManager
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import com.videotagger.app.data.GalleryDatabase
 import com.videotagger.app.smartProtectionCategories
@@ -30,7 +33,10 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** User-started capture feasibility spike. Frames are sampled in memory and never saved. */
+/**
+ * Screen-capture protection: samples the screen through MediaProjection, detects on a copy of each frame in which
+ * our own overlay has been masked out, and draws censor regions over the screen. Frames are never saved.
+ */
 class SystemProtectionCaptureService : android.app.Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val analyzing = AtomicBoolean(false)
@@ -44,8 +50,11 @@ class SystemProtectionCaptureService : android.app.Service() {
     private var customImageBitmap: Bitmap? = null
     @Volatile private var paused = false
     private var censorView: CensorOverlayView? = null
-    private val tracker = SmartProtectionTracker()
+    private val tracker = SmartProtectionTracker(maxMissed = TRACK_MAX_MISSED)
     @Volatile private var lastDetections = emptyList<SmartProtectionDetector.Detection>()
+    // Overlay rectangles drawn during earlier updates. A frame can be captured before a redraw lands, so these are
+    // masked as well as the current ones. Only touched inside analyze(), which is serialized by `analyzing`.
+    private val recentOverlayRects = ArrayDeque<List<RectF>>()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
@@ -63,7 +72,7 @@ class SystemProtectionCaptureService : android.app.Service() {
         if (resultCode != Activity.RESULT_OK || data == null) { stopSelf(); return }
         createChannel()
         val notification = notification("Waiting for screen frames")
-        if (Build.VERSION.SDK_INT >=  Q) startForeground(NOTIFICATION_ID, notification,
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) startForeground(NOTIFICATION_ID, notification,
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         else startForeground(NOTIFICATION_ID, notification)
         try {
@@ -78,7 +87,7 @@ class SystemProtectionCaptureService : android.app.Service() {
             }
             val metrics = DisplayMetrics()
             @Suppress("DEPRECATION") (getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(metrics)
-            val scale = minOf(1f, 540f / maxOf(metrics.widthPixels, metrics.heightPixels))
+            val scale = minOf(1f, CAPTURE_MAX_DIMENSION / maxOf(metrics.widthPixels, metrics.heightPixels))
             val width = (metrics.widthPixels * scale).toInt().coerceAtLeast(1)
             val height = (metrics.heightPixels * scale).toInt().coerceAtLeast(1)
             reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2).also { source ->
@@ -93,76 +102,100 @@ class SystemProtectionCaptureService : android.app.Service() {
     }
 
     private fun onImageAvailable(source: ImageReader) {
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (paused || now - lastSampleMs < SAMPLE_INTERVAL_MS || !analyzing.compareAndSet(false, true)) return
-        lastSampleMs = now
-        val image = try { source.acquireLatestImage() } catch (_: Exception) { null } ?: run { analyzing.set(false); return }
-        scope.launch {
-            var bitmap: Bitmap? = null
-            try {
-                val plane = image.planes[0]; val buffer = plane.buffer
-                val pixelStride = plane.pixelStride; val rowStride = plane.rowStride
-                val paddedWidth = rowStride / pixelStride
-                val padded = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
-                padded.copyPixelsFromBuffer(buffer)
-                bitmap = Bitmap.createBitmap(padded, 0, 0, image.width, image.height).also { if (it !== padded) padded.recycle() }
-                val db = GalleryDatabase.get(applicationContext)
-                val savedPrefs = db.playerPreferencesDao().observe().first()
-                val activeLock = db.smartProtectionLockDao().observe().first()?.takeIf { it.active }
-                val prefs = savedPrefs?.withLockedProtection(activeLock)
-                if (prefs?.smartProtectionEnabled == true) {
-                    val detectorBitmap = bitmap!!.copy(Bitmap.Config.ARGB_8888, true)
-                    Canvas(detectorBitmap).apply {
-                        val mask = Paint().apply { color = android.graphics.Color.GRAY; style = Paint.Style.FILL }
-                        lastDetections.forEach { d ->
-                            val margin = 0.015f
-                            drawRect(RectF(((d.left-margin).coerceAtLeast(0f))*width,
-                                ((d.top-margin).coerceAtLeast(0f))*height,
-                                ((d.right+margin).coerceAtMost(1f))*width,
-                                ((d.bottom+margin).coerceAtMost(1f))*height), mask)
-                        }
-                    }
-                    val result = try {
-                        (detector ?: SmartProtectionDetector.shared(applicationContext).also { detector = it })
-                            .detect(detectorBitmap, prefs.smartProtectionConfidence, prefs.smartProtectionCategories(), prefs.smartProtectionCategoryThresholds())
-                    } finally { detectorBitmap.recycle() }
-                    lastDetections = tracker.update(lastDetections, result.detections.take(MAX_OVERLAY_REGIONS)) { d ->
-                        d.confidence >= (prefs.smartProtectionCategoryThresholds()[d.label] ?: prefs.smartProtectionConfidence)
-                    }
-                    val customPath = prefs.smartProtectionCustomImagePath
-                    var previousCustomImage: Bitmap? = null
-                    val nextCustomImage = if (prefs.smartProtectionCensorStyle == "CUSTOM_IMAGE") {
-                        if (customPath != customImagePath) {
-                            val decoded = decodeCustomImage(customPath)
-                            previousCustomImage = customImageBitmap
-                            customImagePath = customPath
-                            customImageBitmap = decoded
-                        }
-                        customImageBitmap
-                    } else null
-                    val patches = createCensorPatches(bitmap!!, lastDetections, prefs.smartProtectionCensorStyle,
-                        prefs.smartProtectionCensorIntensity)
-                    runOnMain {
-                        censorView?.setCensors(patches, prefs.smartProtectionCensorStyle,
-                            prefs.smartProtectionCensorColor, nextCustomImage,
-                            prefs.smartProtectionCustomImageScale, prefs.smartProtectionCustomImagePadding,
-                            prefs.smartProtectionCustomImageOpacity)
-                        previousCustomImage?.takeIf { it !== nextCustomImage && !it.isRecycled }?.recycle()
-                    }
-                    sampleCount++
-                    val message = "Active · $sampleCount samples · ${result.elapsedMs} ms · ${lastDetections.size} censored regions"
-                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(message))
-                } else {
-                    lastDetections = emptyList(); tracker.clear()
-                    runOnMain { censorView?.setCensors(emptyList(), "SOLID", android.graphics.Color.BLACK) }
-                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID,
-                        notification("Capture active · enable Smart Protection in Settings"))
-                }
-            } catch (failure: Exception) {
-                updateNotification("Frame analysis failed: ${failure.javaClass.simpleName}")
-            }
-            finally { bitmap?.recycle(); image.close(); analyzing.set(false) }
+        // Every image is acquired, even the ones skipped below: an unclosed image keeps its buffer, and with two
+        // buffers the reader would stall the capture.
+        val image = try { source.acquireLatestImage() } catch (_: IllegalStateException) { null } ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (paused || now - lastSampleMs < SAMPLE_INTERVAL_MS || !analyzing.compareAndSet(false, true)) {
+            image.close()
+            return
         }
+        lastSampleMs = now
+        scope.launch { analyze(image) }
+    }
+
+    private suspend fun analyze(image: Image) {
+        var frame: Bitmap? = null
+        var detectorFrame: Bitmap? = null
+        try {
+            val captured = imageToBitmap(image)
+            frame = captured
+            val db = GalleryDatabase.get(applicationContext)
+            val savedPrefs = db.playerPreferencesDao().observe().first()
+            val activeLock = db.smartProtectionLockDao().observe().first()?.takeIf { it.active }
+            val prefs = savedPrefs?.withLockedProtection(activeLock)
+            if (prefs?.smartProtectionEnabled != true) {
+                lastDetections = emptyList(); tracker.clear(); recentOverlayRects.clear()
+                runOnMain { censorView?.setCensors(emptyList(), "SOLID", Color.BLACK) }
+                updateNotification("Capture active · enable Smart Protection in Settings")
+                return
+            }
+            val style = prefs.smartProtectionCensorStyle
+            val padding = paddingFraction(style, prefs.smartProtectionCustomImagePadding)
+
+            // Mask what the overlay shows now and what it showed over the recent updates. The mask is applied to a
+            // copy, so the untouched frame still feeds the censor patches.
+            val drawnNow = lastDetections.map { overlayBounds(it, padding) }
+            val masked = captured.copy(Bitmap.Config.ARGB_8888, true)
+            detectorFrame = masked
+            Canvas(masked).apply {
+                val paint = Paint().apply { color = Color.GRAY; style = Paint.Style.FILL }
+                val w = masked.width.toFloat(); val h = masked.height.toFloat()
+                (recentOverlayRects.flatten() + drawnNow).forEach { r ->
+                    drawRect((r.left - MASK_MARGIN).coerceAtLeast(0f) * w, (r.top - MASK_MARGIN).coerceAtLeast(0f) * h,
+                        (r.right + MASK_MARGIN).coerceAtMost(1f) * w, (r.bottom + MASK_MARGIN).coerceAtMost(1f) * h, paint)
+                }
+            }
+
+            val result = (detector ?: SmartProtectionDetector.shared(applicationContext).also { detector = it })
+                .detect(masked, prefs.smartProtectionConfidence, prefs.smartProtectionCategories(), prefs.smartProtectionCategoryThresholds())
+            val next = tracker.update(lastDetections, result.detections.take(MAX_OVERLAY_REGIONS)) { d ->
+                d.confidence >= (prefs.smartProtectionCategoryThresholds()[d.label] ?: prefs.smartProtectionConfidence)
+            }
+            recentOverlayRects.addLast(drawnNow)
+            while (recentOverlayRects.size > MASK_HISTORY_UPDATES) recentOverlayRects.removeFirst()
+            lastDetections = next
+
+            val customPath = prefs.smartProtectionCustomImagePath
+            var previousCustomImage: Bitmap? = null
+            val nextCustomImage = if (style == "CUSTOM_IMAGE") {
+                if (customPath != customImagePath) {
+                    val decoded = decodeCustomImage(customPath)
+                    previousCustomImage = customImageBitmap
+                    customImagePath = customPath
+                    customImageBitmap = decoded
+                }
+                customImageBitmap
+            } else null
+            val patches = createCensorPatches(captured, next, style, prefs.smartProtectionCensorIntensity)
+            runOnMain {
+                censorView?.setCensors(patches, style, prefs.smartProtectionCensorColor, nextCustomImage,
+                    prefs.smartProtectionCustomImageScale, prefs.smartProtectionCustomImagePadding,
+                    prefs.smartProtectionCustomImageOpacity)
+                previousCustomImage?.takeIf { it !== nextCustomImage && !it.isRecycled }?.recycle()
+            }
+            sampleCount++
+            updateNotification("Active · $sampleCount samples · ${result.elapsedMs} ms · ${next.size} censored regions")
+        } catch (failure: Exception) {
+            updateNotification("Frame analysis failed: ${failure.javaClass.simpleName}")
+        } finally {
+            detectorFrame?.recycle()
+            frame?.recycle()
+            image.close()
+            analyzing.set(false)
+        }
+    }
+
+    /** Copies an RGBA image into an upright bitmap, dropping the row padding the reader adds. */
+    private fun imageToBitmap(image: Image): Bitmap {
+        val plane = image.planes[0]
+        val paddedWidth = plane.rowStride / plane.pixelStride
+        val padded = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
+        padded.copyPixelsFromBuffer(plane.buffer)
+        if (paddedWidth == image.width) return padded
+        val cropped = Bitmap.createBitmap(padded, 0, 0, image.width, image.height)
+        padded.recycle()
+        return cropped
     }
 
     private fun attachCensorOverlay() {
@@ -171,11 +204,12 @@ class SystemProtectionCaptureService : android.app.Service() {
         val view = CensorOverlayView(this)
         val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             else WindowManager.LayoutParams.TYPE_PHONE
+        // NO_LIMITS lets the overlay cover the status and navigation bars, which the display capture includes.
         val params = WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT, type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; alpha = 0.8f }
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START }
         wm.addView(view, params)
         censorView = view
     }
@@ -235,13 +269,14 @@ class SystemProtectionCaptureService : android.app.Service() {
 
     override fun onDestroy() {
         runCatching { censorView?.let { (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(it) } }
-        censorView = null; lastDetections = emptyList(); tracker.clear()
+        censorView = null; lastDetections = emptyList(); tracker.clear(); recentOverlayRects.clear()
         reader?.setOnImageAvailableListener(null, null); display?.release(); reader?.close(); projection?.stop()
         detector = null
         customImageBitmap?.takeIf { !it.isRecycled }?.recycle(); customImageBitmap = null; customImagePath = ""
         scope.cancel(); super.onDestroy()
     }
     override fun onBind(intent: Intent?): IBinder? = null
+
     companion object {
         const val ACTION_START = "com.videotagger.app.protection.START_CAPTURE"
         const val ACTION_STOP = "com.videotagger.app.protection.STOP_CAPTURE"
@@ -251,16 +286,22 @@ class SystemProtectionCaptureService : android.app.Service() {
         const val EXTRA_DATA = "projection_data"
         private const val CHANNEL_ID = "system_protection"
         private const val NOTIFICATION_ID = 7401
-        private const val SAMPLE_INTERVAL_MS = 500L
+        private const val SAMPLE_INTERVAL_MS = 250L
+        private const val CAPTURE_MAX_DIMENSION = 540f
         private const val MAX_OVERLAY_REGIONS = 32
-        private const val Q = 29
+        // Three earlier updates plus the current one cover the capture-to-draw latency at 250 ms sampling.
+        private const val MASK_HISTORY_UPDATES = 3
+        private const val MASK_MARGIN = 0.01f
+        // Tracks keep coasting for about two seconds while masked, so a censored face is not re-detected and
+        // re-censored in a loop.
+        private const val TRACK_MAX_MISSED = 8
     }
 
     private class CensorOverlayView(context: Context) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         @Volatile private var censors = emptyList<CensorPatch>()
         @Volatile private var style = "SOLID"
-        @Volatile private var color = android.graphics.Color.BLACK
+        @Volatile private var color = Color.BLACK
         @Volatile private var customImage: Bitmap? = null
         @Volatile private var customScale = 100
         @Volatile private var customPadding = 0
@@ -278,14 +319,11 @@ class SystemProtectionCaptureService : android.app.Service() {
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             paint.color = color
+            val padding = paddingFraction(style, customPadding)
             censors.forEach { censor ->
-                val d = censor.detection
-                val base = RectF(d.left * width, d.top * height, d.right * width, d.bottom * height)
-                val paddingFraction = if (style == "CUSTOM_IMAGE") customPadding / 100f else 0.02f
-                val padX = base.width() * paddingFraction
-                val padY = base.height() * paddingFraction
-                val bounds = RectF((base.left-padX).coerceAtLeast(0f), (base.top-padY).coerceAtLeast(0f),
-                    (base.right+padX).coerceAtMost(width.toFloat()), (base.bottom+padY).coerceAtMost(height.toFloat()))
+                val normalized = overlayBounds(censor.detection, padding)
+                val bounds = RectF(normalized.left * width, normalized.top * height,
+                    normalized.right * width, normalized.bottom * height)
                 val patch = censor.patch
                 if (style in setOf("BLUR", "PIXELATE") && patch != null && !patch.isRecycled)
                     canvas.drawBitmap(patch, null, bounds, paint)
@@ -306,4 +344,16 @@ class SystemProtectionCaptureService : android.app.Service() {
 
     private data class CensorPatch(val detection: SmartProtectionDetector.Detection, val patch: Bitmap?,
         val recyclePatch: Boolean = true)
+}
+
+/** Edge padding around a detection, as a fraction of its size. Shared by the overlay and the mask. */
+internal fun paddingFraction(style: String, customPadding: Int): Float =
+    if (style == "CUSTOM_IMAGE") customPadding.coerceIn(0, 100) / 100f else 0.02f
+
+/** The area a censor covers for one detection, in normalised screen coordinates. */
+internal fun overlayBounds(d: SmartProtectionDetector.Detection, paddingFraction: Float): RectF {
+    val padX = (d.right - d.left) * paddingFraction
+    val padY = (d.bottom - d.top) * paddingFraction
+    return RectF((d.left - padX).coerceAtLeast(0f), (d.top - padY).coerceAtLeast(0f),
+        (d.right + padX).coerceAtMost(1f), (d.bottom + padY).coerceAtMost(1f))
 }

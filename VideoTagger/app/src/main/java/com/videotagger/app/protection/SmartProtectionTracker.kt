@@ -1,7 +1,7 @@
 package com.videotagger.app.protection
 
 /** Temporal smoothing and short-gap tracking shared by in-app and system capture pipelines. */
-internal class SmartProtectionTracker {
+internal class SmartProtectionTracker(private val maxMissed: Int = 3) {
     private data class Track(var detection: SmartProtectionDetector.Detection, var dx: Float = 0f, var dy: Float = 0f, var missed: Int = 0)
     private val tracks = mutableListOf<Track>()
     fun clear() = tracks.clear()
@@ -18,7 +18,7 @@ internal class SmartProtectionTracker {
             if (d != null && iou(t.detection,d) >= .1f) {
                 unmatched.remove(d); t.dx=(d.left+d.right-t.detection.left-t.detection.right)/2f
                 t.dy=(d.top+d.bottom-t.detection.top-t.detection.bottom)/2f; t.detection=d; t.missed=0; next += t
-            } else if (t.missed < 3) {
+            } else if (t.missed < maxMissed) {
                 t.missed++; val old=t.detection; val w=old.right-old.left; val h=old.bottom-old.top
                 val l=(old.left+t.dx).coerceIn(0f,1f-w); val top=(old.top+t.dy).coerceIn(0f,1f-h)
                 t.detection=old.copy(left=l,top=top,right=l+w,bottom=top+h); next += t
