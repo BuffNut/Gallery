@@ -186,7 +186,6 @@ import com.videotagger.app.protection.SmartProtectionDetector
 import com.videotagger.app.protection.SmartProtectionTuning
 import com.videotagger.app.protection.BodyDetectorKind
 import com.videotagger.app.protection.PuryFiCategories
-import com.videotagger.app.protection.FaceDetectorKind
 import com.videotagger.app.protection.SmartProtectionGpuEffect
 import com.videotagger.app.protection.SmartProtectionGpuState
 import com.videotagger.app.protection.SmartProtectionModelManager
@@ -3390,7 +3389,6 @@ internal fun PlayerPreferencesEntity.smartProtectionCategories(): Set<String> = 
 /** Applies detector routing and returns the existing "Detection sensitivity" value used for PuryFi. */
 internal fun PlayerPreferencesEntity.applySmartProtectionTuning(): Float {
     SmartProtectionTuning.bodyDetector = BodyDetectorKind.PURYFI
-    SmartProtectionTuning.faceDetector = if (smartProtectionFaceDetector == "PURYFI") FaceDetectorKind.PURYFI else FaceDetectorKind.ML_KIT
     return smartProtectionConfidence
 }
 
@@ -5598,14 +5596,6 @@ private fun GallerySettingsDialog(
                             "Censor the full video frame, then reveal detected regions. Blur and pixelation use the current frame; solid uses the selected mask color.",
                             Icons.Default.Shield, playerPreferences.smartProtectionReverseMode) {
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionReverseMode = it))
-                        }
-                        SettingsSectionTitle("Face detector", "Body parts always use PuryFi. Choose which model finds faces.")
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("ML_KIT" to "ML Kit (contours)", "PURYFI" to "PuryFi (boxes)").forEach { (mode, title) ->
-                                FilterChip(selected = playerPreferences.smartProtectionFaceDetector == mode,
-                                    onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionFaceDetector = mode)) },
-                                    label = { Text(title) })
-                            }
                         }
                         SettingsSwitchCard("Censor faces",
                             "${if (playerPreferences.protectFace) "On · Censor" else "Off · Leave visible"} faces from the selected face detector.",

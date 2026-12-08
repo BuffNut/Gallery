@@ -12,11 +12,6 @@ import ai.onnxruntime.OrtException
 import ai.onnxruntime.OrtSession
 import com.videotagger.app.diagnostics.AppDiagnostics
 import com.google.android.gms.tasks.Tasks
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.face.FaceDetection
-import com.google.mlkit.vision.face.FaceContour
-import com.google.mlkit.vision.face.FaceDetector
-import com.google.mlkit.vision.face.FaceDetectorOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -31,14 +26,8 @@ import kotlin.math.min
  * `face_ms` and `refine_ms` values in the Smart Protection log.
  */
 object SmartProtectionTuning {
-    /** ML Kit mode: FaceDetectorOptions.PERFORMANCE_MODE_FAST (baseline) or _ACCURATE. */
-    @Volatile var faceAccurate: Boolean = false
-    /** Smallest face as a fraction of frame width. Baseline is 0.06. */
-    @Volatile var faceMinSizeFraction: Float = 0.06f
     /** Body-part detector. PuryFi replaces EraX in this branch; EraX stays selectable for comparison. */
     @Volatile var bodyDetector: BodyDetectorKind = BodyDetectorKind.PURYFI
-    /** Face detector. ML Kit keeps contour masks and is the default. */
-    @Volatile var faceDetector: FaceDetectorKind = FaceDetectorKind.ML_KIT
     /** Longest side of the analysed frame in pixels. Baseline is 960. */
     @Volatile var detectionMaxDimension: Int = 960
 }
@@ -67,7 +56,6 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
     private var forceCpuProvider = false
     private val segmentationRuntimes = mutableMapOf<String, YoloSegmentationRuntime>()
     private var legacySegmentationRuntime: YoloSegmentationRuntime? = null
-    private var faceDetector: FaceDetector? = null
     private var puryFiBodyDetector: PuryFiBodyDetector? = null
     private var segmentationChecked = false
     private var segmentationLoadError: String? = null
@@ -86,7 +74,6 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         var usedSegmentation = false
         var yoloMs = 0L
         var puryFiStats = ""
-        var faceMs = 0L
         val usePuryFi = SmartProtectionTuning.bodyDetector == BodyDetectorKind.PURYFI
         val segmentationSpecs = if (usePuryFi) emptyMap() else SmartProtectionModelManager.modelsFor(enabledCategories).groupBy { it.fileName }
         for ((fileName, specs) in segmentationSpecs) {
@@ -166,11 +153,11 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         }
 
         currentCoroutineContext().ensureActive()
-        // Face is detected by ML Kit below; running YOLO for it only wastes inference time.
-        val boxCategories = enabledCategories - protectedByMask - "face"
+        // Faces come from PuryFi's own face channels, so they stay in the box categories.
+        val boxCategories = enabledCategories - protectedByMask
         val yoloStarted = System.nanoTime()
         if (usePuryFi) {
-            val includeFace = SmartProtectionTuning.faceDetector == FaceDetectorKind.PURYFI && "face" in enabledCategories
+            val includeFace = "face" in enabledCategories
             val puryFiStarted = System.nanoTime()
             val puryFiResults = synchronized(lock) {
                 checkOpen()
@@ -217,37 +204,6 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
             } finally { tensor.close() }
         }
         yoloMs = (System.nanoTime() - yoloStarted) / 1_000_000L
-        val faceStarted = System.nanoTime()
-        if ("face" in enabledCategories && !(usePuryFi && SmartProtectionTuning.faceDetector == FaceDetectorKind.PURYFI)) {
-            try {
-                val faces = synchronized(lock) {
-                    checkOpen()
-                    val detector = faceDetector ?: FaceDetection.getClient(FaceDetectorOptions.Builder()
-                        .setPerformanceMode(if (SmartProtectionTuning.faceAccurate) FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE else FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-                        .setContourMode(FaceDetectorOptions.CONTOUR_MODE_ALL)
-                        .setMinFaceSize(SmartProtectionTuning.faceMinSizeFraction)
-                        .build()).also { faceDetector = it }
-                    Tasks.await(detector.process(InputImage.fromBitmap(frame, 0)))
-                }
-                faces.forEach { face ->
-                    val bounds = face.boundingBox
-                    val contour = createFaceContourMask(face, frame.width, frame.height)
-                    val leftPx = contour?.left ?: bounds.left.coerceIn(0, frame.width - 1)
-                    val topPx = contour?.top ?: bounds.top.coerceIn(0, frame.height - 1)
-                    val rightPx = (contour?.right ?: bounds.right).coerceIn(leftPx + 1, frame.width)
-                    val bottomPx = (contour?.bottom ?: bounds.bottom).coerceIn(topPx + 1, frame.height)
-                    detections += Detection("face", 1f, leftPx.toFloat() / frame.width, topPx.toFloat() / frame.height,
-                        rightPx.toFloat() / frame.width, bottomPx.toFloat() / frame.height, contour?.mask)
-                }
-                providers += "ML Kit Face Detection"
-            } catch (failure: Exception) {
-                if (failure is kotlinx.coroutines.CancellationException) throw failure
-                notices += "Face detector unavailable"
-                AppDiagnostics.recordWarning(appContext, "Smart Protection", "Detecting faces",
-                    "On-device face detection failed for this frame", failure.message.orEmpty())
-            }
-        }
-        faceMs = (System.nanoTime() - faceStarted) / 1_000_000L
         val activeSegmentationModels = SmartProtectionModelManager.modelsFor(enabledCategories)
             .distinctBy { it.fileName }
             .filterNot { SmartProtectionModelManager.isInstalled(appContext, it) }
@@ -259,52 +215,8 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
         Result(frame.width, frame.height, detections, (System.nanoTime() - started) / 1_000_000L,
             usedSegmentation = usedSegmentation, executionProvider = providers.joinToString(" + ").ifBlank { "CPU" },
             segmentationNotice = notices.distinct().takeIf { it.isNotEmpty() }?.joinToString(" · "),
-            stageTimings = "yolo_ms=$yoloMs; face_ms=$faceMs; face_accurate=${SmartProtectionTuning.faceAccurate}; min_face=${SmartProtectionTuning.faceMinSizeFraction}" +
+            stageTimings = "yolo_ms=$yoloMs" +
                 if (puryFiStats.isNotEmpty()) "; $puryFiStats" else "")
-    }
-
-    /** Converts ML Kit's face-oval contour to a compact pixel mask; other faces fall back to their detector box. */
-    private data class FaceContourMask(val mask: YoloInstanceMask, val left: Int, val top: Int, val right: Int, val bottom: Int)
-
-    private fun createFaceContourMask(
-        face: com.google.mlkit.vision.face.Face,
-        frameWidth: Int,
-        frameHeight: Int
-    ): FaceContourMask? {
-        val points = face.getContour(FaceContour.FACE)?.points.orEmpty()
-        if (points.size < 8) return null
-        val minX = points.minOf { it.x }.coerceIn(0f, frameWidth.toFloat())
-        val maxX = points.maxOf { it.x }.coerceIn(0f, frameWidth.toFloat())
-        val minY = points.minOf { it.y }.coerceIn(0f, frameHeight.toFloat())
-        val maxY = points.maxOf { it.y }.coerceIn(0f, frameHeight.toFloat())
-        if (maxX <= minX || maxY <= minY) return null
-        val padding = (maxOf(maxX - minX, maxY - minY) * 0.025f).coerceAtLeast(1f)
-        val left = (minX - padding).toInt().coerceIn(0, frameWidth - 1)
-        val top = (minY - padding).toInt().coerceIn(0, frameHeight - 1)
-        val right = (maxX + padding).toInt().plus(1).coerceIn(left + 1, frameWidth)
-        val bottom = (maxY + padding).toInt().plus(1).coerceIn(top + 1, frameHeight)
-        val width = right - left
-        val height = bottom - top
-        val maskScale = minOf(1f, MAX_FACE_MASK_DIMENSION / maxOf(width, height).toFloat())
-        val maskWidth = (width * maskScale).toInt().coerceAtLeast(1)
-        val maskHeight = (height * maskScale).toInt().coerceAtLeast(1)
-        if (maskWidth.toLong() * maskHeight > MAX_FACE_MASK_PIXELS) return null
-        val bitmap = Bitmap.createBitmap(maskWidth, maskHeight, Bitmap.Config.ARGB_8888)
-        try {
-            val path = Path().apply {
-                moveTo((points.first().x - left) * maskScale, (points.first().y - top) * maskScale)
-                points.drop(1).forEach { lineTo((it.x - left) * maskScale, (it.y - top) * maskScale) }
-                close()
-            }
-            Canvas(bitmap).drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.FILL })
-            val pixels = IntArray(maskWidth * maskHeight)
-            bitmap.getPixels(pixels, 0, maskWidth, 0, 0, maskWidth, maskHeight)
-            val alpha = ByteArray(pixels.size) { index -> (pixels[index] ushr 24).toByte() }
-            if (alpha.none { it != 0.toByte() }) return null
-            return FaceContourMask(YoloInstanceMask(left, top, maskWidth, maskHeight, alpha), left, top, right, bottom)
-        } finally {
-            bitmap.recycle()
-        }
     }
 
     fun initializationError(): String? = loadError
@@ -453,7 +365,6 @@ class SmartProtectionDetector(context: Context) : AutoCloseable {
             segmentationRuntimes.values.forEach { it.close() }
             segmentationRuntimes.clear()
             legacySegmentationRuntime?.close(); legacySegmentationRuntime = null
-            faceDetector?.close(); faceDetector = null
         }
         synchronized(preprocessLock) {
             preprocessBitmap?.takeIf { !it.isRecycled }?.recycle()
