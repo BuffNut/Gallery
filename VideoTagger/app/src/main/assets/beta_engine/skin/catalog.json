@@ -1,0 +1,271 @@
+{
+ "styles": [
+  {
+   "key": "mannequin",
+   "name": "Mannequin",
+   "colour": true,
+   "finish": true,
+   "tone": true,
+   "face": true,
+   "presets": [
+    {
+     "key": "ivory",
+     "name": "Ivory",
+     "colour": "#F0E6D4",
+     "finish": "gloss"
+    },
+    {
+     "key": "white",
+     "name": "White",
+     "colour": "#F2F4F4",
+     "finish": "gloss"
+    },
+    {
+     "key": "matte_white",
+     "name": "Matte white",
+     "colour": "#EEF0F0",
+     "finish": "matte"
+    },
+    {
+     "key": "black",
+     "name": "Black",
+     "colour": "#161414",
+     "finish": "gloss"
+    },
+    {
+     "key": "matte_black",
+     "name": "Matte black",
+     "colour": "#2A2828",
+     "finish": "matte"
+    },
+    {
+     "key": "flesh",
+     "name": "Nude",
+     "colour": "#E6BA96",
+     "finish": "satin"
+    },
+    {
+     "key": "pink",
+     "name": "Pink",
+     "colour": "#F596BE",
+     "finish": "gloss"
+    },
+    {
+     "key": "red",
+     "name": "Red",
+     "colour": "#C41C24",
+     "finish": "gloss"
+    },
+    {
+     "key": "blue",
+     "name": "Blue",
+     "colour": "#1E64BE",
+     "finish": "gloss"
+    }
+   ]
+  },
+  {
+   "key": "metal",
+   "name": "Metal",
+   "colour": true,
+   "finish": false,
+   "tone": false,
+   "face": true,
+   "presets": [
+    {
+     "key": "chrome",
+     "name": "Chrome",
+     "colour": "#FFFFFF",
+     "finish": ""
+    },
+    {
+     "key": "gold",
+     "name": "Gold",
+     "colour": "#FFBE5A",
+     "finish": ""
+    },
+    {
+     "key": "rose_gold",
+     "name": "Rose gold",
+     "colour": "#FFAA96",
+     "finish": ""
+    },
+    {
+     "key": "black_chrome",
+     "name": "Black chrome",
+     "colour": "#4E4646",
+     "finish": ""
+    }
+   ]
+  },
+  {
+   "key": "glass",
+   "name": "Glass",
+   "colour": true,
+   "finish": false,
+   "tone": false,
+   "face": true,
+   "presets": [
+    {
+     "key": "glass",
+     "name": "Clear glass",
+     "colour": "#FFFFFF",
+     "finish": ""
+    },
+    {
+     "key": "frosted",
+     "name": "Frosted",
+     "colour": "#FFFFFF",
+     "finish": ""
+    },
+    {
+     "key": "smoked",
+     "name": "Smoked",
+     "colour": "#6E6978",
+     "finish": ""
+    }
+   ]
+  },
+  {
+   "key": "invisible",
+   "name": "Invisible",
+   "colour": false,
+   "finish": false,
+   "tone": false,
+   "face": false,
+   "presets": [
+    {
+     "key": "invisible",
+     "name": "Invisible",
+     "colour": "",
+     "finish": ""
+    }
+   ]
+  },
+  {
+   "key": "hologram",
+   "name": "Hologram",
+   "colour": true,
+   "finish": false,
+   "tone": false,
+   "face": false,
+   "presets": [
+    {
+     "key": "hologram",
+     "name": "Cyan",
+     "colour": "#3CDCFF",
+     "finish": ""
+    },
+    {
+     "key": "hologram_pink",
+     "name": "Pink",
+     "colour": "#FF5ADC",
+     "finish": ""
+    }
+   ]
+  },
+  {
+   "key": "marble",
+   "name": "Marble",
+   "colour": true,
+   "finish": true,
+   "tone": true,
+   "face": true,
+   "presets": [
+    {
+     "key": "marble",
+     "name": "White",
+     "colour": "#EAEEEE",
+     "finish": "satin"
+    },
+    {
+     "key": "black_marble",
+     "name": "Black",
+     "colour": "#323234",
+     "finish": "gloss"
+    }
+   ]
+  },
+  {
+   "key": "thermal",
+   "name": "Thermal",
+   "colour": false,
+   "finish": false,
+   "tone": false,
+   "face": false,
+   "presets": [
+    {
+     "key": "thermal",
+     "name": "Thermal",
+     "colour": "",
+     "finish": ""
+    }
+   ]
+  },
+  {
+   "key": "toon",
+   "name": "Toon",
+   "colour": true,
+   "finish": false,
+   "tone": true,
+   "face": true,
+   "presets": [
+    {
+     "key": "toon",
+     "name": "Peach",
+     "colour": "#F0C4A0",
+     "finish": ""
+    },
+    {
+     "key": "toon_blue",
+     "name": "Blue",
+     "colour": "#5AAAEB",
+     "finish": ""
+    }
+   ]
+  },
+  {
+   "key": "galaxy",
+   "name": "Galaxy",
+   "colour": false,
+   "finish": false,
+   "tone": false,
+   "face": false,
+   "presets": [
+    {
+     "key": "galaxy",
+     "name": "Galaxy",
+     "colour": "",
+     "finish": ""
+    }
+   ]
+  },
+  {
+   "key": "contour",
+   "name": "Contour lines",
+   "colour": true,
+   "finish": false,
+   "tone": false,
+   "face": false,
+   "presets": [
+    {
+     "key": "contour",
+     "name": "Magenta",
+     "colour": "#FF3CFF",
+     "finish": ""
+    },
+    {
+     "key": "contour_green",
+     "name": "Green",
+     "colour": "#78FF5A",
+     "finish": ""
+    }
+   ]
+  }
+ ],
+ "finishes": [
+  "gloss",
+  "satin",
+  "matte"
+ ]
+}

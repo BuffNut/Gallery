@@ -1,0 +1,126 @@
+Skin (Censor photos & videos > Skin)
+====================================
+
+Skin turns bare skin into another material in exported photos, GIFs and
+videos.  Everything runs on this phone only.  Nothing is sent anywhere.
+
+Models
+------
+
+1. Skin, hair and clothes
+   File: assets/skin_parts.onnx
+   A conversion of the MediaPipe "selfie multiclass" image segmentation model
+   by Google (selfie_multiclass_256x256.tflite,
+   https://developers.google.com/edge/mediapipe/solutions/vision/image_segmenter).
+   Changes made by Vivre Tech LLC: converted from TensorFlow Lite to ONNX;
+   three resize nodes use the equivalent "asymmetric" mode.
+   Licence: Apache License, Version 2.0 (reproduced in the Whole body outline
+   model notice above).  Copyright Google LLC.
+
+2. Body shape
+   File: assets/skin_depth.onnx
+   Depth Anything V2 Small by Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao,
+   Xiaogang Xu, Jiashi Feng and Hengshuang Zhao
+   (https://github.com/DepthAnything/Depth-Anything-V2), from the 16-bit ONNX
+   conversion published at
+   https://huggingface.co/onnx-community/depth-anything-v2-small.
+   Changes made by Vivre Tech LLC: the graph computes in 32 bit (each 16-bit
+   weight goes through a cast); the weights themselves are unchanged.
+   Licence: Apache License, Version 2.0 (reproduced in the Whole body outline
+   model notice above).  Only the Small model is under this licence; the
+   larger ones are not used.
+
+3. Background behind a person (Glass and Invisible)
+   File: assets/skin_inpaint.onnx
+   MI-GAN by Picsart AI Research (https://github.com/Picsart-AI-Research/MI-GAN),
+   the ONNX pipeline migan_pipeline_v2.onnx published at
+   https://huggingface.co/andraniksargsyan/migan.  Used unchanged.
+   Licence: MIT.  Copyright (c) 2024 Picsart AI Research (PAIR).
+
+The person outline it starts from is the Whole body outline model (its own
+notice is above).
+
+Software that draws the look
+----------------------------
+
+4. Python 3.10
+   Copyright (c) 2001-2023 Python Software Foundation.  All rights reserved.
+   Licence: Python Software Foundation License Version 2
+   (https://docs.python.org/3.10/license.html).
+
+5. Chaquopy (Python for Android)
+   Copyright (c) 2022 Chaquo Ltd.
+   Licence: MIT (https://github.com/chaquo/chaquopy/blob/master/LICENSE.txt).
+
+6. NumPy 1.26
+   Copyright (c) 2005-2023, NumPy Developers.  All rights reserved.
+   Licence: BSD 3-Clause (https://numpy.org/doc/stable/license.html).
+   It includes OpenBLAS, Copyright (c) 2011-2014, The OpenBLAS Project
+   (BSD 3-Clause), and the GNU Fortran runtime library libgfortran,
+   Copyright (C) Free Software Foundation, Inc. (GPL version 3 with the GCC
+   Runtime Library Exception, https://www.gnu.org/licenses/gcc-exception-3.1.html).
+
+7. OpenCV 4.5.1
+   Copyright (C) 2000-2020, Intel Corporation; 2009-2011, Willow Garage Inc.;
+   2009-2016, NVIDIA Corporation; 2010-2013, Advanced Micro Devices, Inc.;
+   2015-2016, OpenCV Foundation; 2015-2016, Itseez Inc.; 2019-2020, Xperience
+   AI; 2019-2020, Shenzhen Institute of Artificial Intelligence and Robotics
+   for Society.  All rights reserved.
+   Licence: Apache License, Version 2.0 (reproduced in the Whole body outline
+   model notice above).
+   Its Android build includes libjpeg (this software is based in part on the
+   work of the Independent JPEG Group), libpng (libpng licence) and zlib
+   (zlib licence).
+
+8. LLVM libc++ (the C++ runtime NumPy and OpenCV use)
+   Licence: Apache License, Version 2.0 with LLVM Exceptions
+   (https://llvm.org/LICENSE.txt).
+
+-------------------------------------------------------------------------------
+
+MIT License (MI-GAN, Chaquopy)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-------------------------------------------------------------------------------
+
+BSD 3-Clause License (NumPy, OpenBLAS)
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+3. Neither the name of the copyright holder nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

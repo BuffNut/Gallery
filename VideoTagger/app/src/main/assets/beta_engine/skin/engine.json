@@ -1,0 +1,12 @@
+{
+ "windows": "BetaBlocker2",
+ "files": {
+  "person_looks.py": "f7351c833ccaf94fff5861764236d912da34f9f8391d15e9358d346bc1aa3943",
+  "body_outline.py": "b11f9b40ef1acbe83267a3dcd0307cd2dc95adb0ea18026cd668fae8f5bdc6f3",
+  "skin_parts.onnx": "5c49688a53e6eb5defffaa8c171a5ede73d96c272bf548d5f49cb77312c6d702",
+  "skin_inpaint.onnx": "6f1f3530a1a2324b19752018ce756088b07973cda8d7d890034ace5c8a48c40b",
+  "skin_depth.onnx": "18d017f5aec6cd7f10099ae25e74cb1063d691f59bee6737d4b52e9f0ae1ca71"
+ },
+ "commit": "adeee19",
+ "engine_changed_since_commit": false
+}
