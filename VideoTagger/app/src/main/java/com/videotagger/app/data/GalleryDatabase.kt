@@ -97,6 +97,20 @@ data class PlayerPreferencesEntity(
     @ColumnInfo(defaultValue = "1") val showPlayerProgress: Boolean = true
 )
 
+@Entity(tableName = "smart_protection_lock")
+data class SmartProtectionLockEntity(
+    @PrimaryKey val id: Int = 1,
+    val active: Boolean,
+    val timerMode: String,
+    val durationMs: Long,
+    val remainingMs: Long,
+    val expiresAtEpochMs: Long?,
+    val passwordSalt: String,
+    val passwordHash: String,
+    val configurationJson: String,
+    val customImagePath: String = ""
+)
+
 @Entity(tableName = "shorts_preferences")
 data class ShortsPreferencesEntity(
     @PrimaryKey val id: Int = 1,
@@ -279,6 +293,21 @@ interface PlayerPreferencesDao {
 }
 
 @Dao
+interface SmartProtectionLockDao {
+    @Query("SELECT * FROM smart_protection_lock WHERE id = 1")
+    suspend fun get(): SmartProtectionLockEntity?
+
+    @Query("SELECT * FROM smart_protection_lock WHERE id = 1")
+    fun observe(): Flow<SmartProtectionLockEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun save(lock: SmartProtectionLockEntity)
+
+    @Query("DELETE FROM smart_protection_lock WHERE id = 1")
+    suspend fun clear()
+}
+
+@Dao
 interface GalleryPreferencesDao {
     @Query("SELECT * FROM gallery_preferences WHERE id = 1")
     fun observe(): Flow<GalleryPreferencesEntity?>
@@ -390,8 +419,8 @@ interface TagDao {
 @Database(
     entities = [FolderSourceEntity::class, FolderRuleEntity::class, VideoEntity::class, TagEntity::class, VideoTagCrossRef::class,
         PlaybackPositionEntity::class, ShortsWatchedEntity::class, FolderPlaybackSettingsEntity::class,
-        PlayerPreferencesEntity::class, ShortsPreferencesEntity::class, ShortsFilterRuleEntity::class, GalleryPreferencesEntity::class],
-    version = 35,
+        PlayerPreferencesEntity::class, SmartProtectionLockEntity::class, ShortsPreferencesEntity::class, ShortsFilterRuleEntity::class, GalleryPreferencesEntity::class],
+    version = 36,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -400,6 +429,7 @@ abstract class GalleryDatabase : RoomDatabase() {
     abstract fun playbackPositionDao(): PlaybackPositionDao
     abstract fun shortsDao(): ShortsDao
     abstract fun playerPreferencesDao(): PlayerPreferencesDao
+    abstract fun smartProtectionLockDao(): SmartProtectionLockDao
     abstract fun galleryPreferencesDao(): GalleryPreferencesDao
     abstract fun folderPlaybackSettingsDao(): FolderPlaybackSettingsDao
     abstract fun videoDao(): VideoDao
@@ -623,7 +653,6 @@ abstract class GalleryDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionSamplingIntervalMs INTEGER NOT NULL DEFAULT 400")
             }
         }
-
         private val MIGRATION_28_29 = object : Migration(28, 29) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionFaceDetector TEXT NOT NULL DEFAULT 'ML_KIT'")
@@ -675,6 +704,12 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_35_36 = object : Migration(35, 36) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS smart_protection_lock (id INTEGER NOT NULL, active INTEGER NOT NULL, timerMode TEXT NOT NULL, durationMs INTEGER NOT NULL, remainingMs INTEGER NOT NULL, expiresAtEpochMs INTEGER, passwordSalt TEXT NOT NULL, passwordHash TEXT NOT NULL, configurationJson TEXT NOT NULL, customImagePath TEXT NOT NULL, PRIMARY KEY(id))")
+            }
+        }
+
         @Volatile private var instance: GalleryDatabase? = null
 
         fun get(context: Context): GalleryDatabase = instance ?: synchronized(this) {
@@ -682,7 +717,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                 context.applicationContext,
                 GalleryDatabase::class.java,
                 "gallery-library.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31, MIGRATION_31_32, MIGRATION_32_33, MIGRATION_33_34, MIGRATION_34_35).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31, MIGRATION_31_32, MIGRATION_32_33, MIGRATION_33_34, MIGRATION_34_35, MIGRATION_35_36).build().also { instance = it }
         }
     }
 }
