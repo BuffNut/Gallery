@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PixelFormat
@@ -38,6 +39,8 @@ class SystemProtectionCaptureService : android.app.Service() {
     private var detector: SmartProtectionDetector? = null
     private var lastSampleMs = 0L
     private var sampleCount = 0
+    private var customImagePath = ""
+    private var customImageBitmap: Bitmap? = null
     @Volatile private var paused = false
     private var censorView: CensorOverlayView? = null
     private val tracker = SmartProtectionTracker()
@@ -125,9 +128,26 @@ class SystemProtectionCaptureService : android.app.Service() {
                     lastDetections = tracker.update(lastDetections, result.detections.take(MAX_OVERLAY_REGIONS)) { d ->
                         d.confidence >= (prefs.smartProtectionCategoryThresholds()[d.label] ?: prefs.smartProtectionConfidence)
                     }
+                    val customPath = prefs.smartProtectionCustomImagePath
+                    var previousCustomImage: Bitmap? = null
+                    val nextCustomImage = if (prefs.smartProtectionCensorStyle == "CUSTOM_IMAGE") {
+                        if (customPath != customImagePath) {
+                            val decoded = decodeCustomImage(customPath)
+                            previousCustomImage = customImageBitmap
+                            customImagePath = customPath
+                            customImageBitmap = decoded
+                        }
+                        customImageBitmap
+                    } else null
                     val patches = createCensorPatches(bitmap!!, lastDetections, prefs.smartProtectionCensorStyle,
                         prefs.smartProtectionCensorIntensity)
-                    runOnMain { censorView?.setCensors(patches, prefs.smartProtectionCensorStyle, prefs.smartProtectionCensorColor) }
+                    runOnMain {
+                        censorView?.setCensors(patches, prefs.smartProtectionCensorStyle,
+                            prefs.smartProtectionCensorColor, nextCustomImage,
+                            prefs.smartProtectionCustomImageScale, prefs.smartProtectionCustomImagePadding,
+                            prefs.smartProtectionCustomImageOpacity)
+                        previousCustomImage?.takeIf { it !== nextCustomImage && !it.isRecycled }?.recycle()
+                    }
                     sampleCount++
                     val message = "Active · $sampleCount samples · ${result.elapsedMs} ms · ${lastDetections.size} censored regions"
                     getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(message))
@@ -160,6 +180,20 @@ class SystemProtectionCaptureService : android.app.Service() {
     }
 
     private fun runOnMain(block: () -> Unit) { android.os.Handler(mainLooper).post(block) }
+
+    private fun decodeCustomImage(path: String): Bitmap? {
+        if (path.isBlank()) return null
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            var sample = 1
+            while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > 1024) sample *= 2
+            BitmapFactory.decodeFile(path, BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            })
+        }.getOrNull()
+    }
 
     private fun createCensorPatches(frame: Bitmap, detections: List<SmartProtectionDetector.Detection>, style: String,
         intensity: Int): List<CensorPatch> {
@@ -202,7 +236,9 @@ class SystemProtectionCaptureService : android.app.Service() {
         runCatching { censorView?.let { (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(it) } }
         censorView = null; lastDetections = emptyList(); tracker.clear()
         reader?.setOnImageAvailableListener(null, null); display?.release(); reader?.close(); projection?.stop()
-        detector = null; scope.cancel(); super.onDestroy()
+        detector = null
+        customImageBitmap?.takeIf { !it.isRecycled }?.recycle(); customImageBitmap = null; customImagePath = ""
+        scope.cancel(); super.onDestroy()
     }
     override fun onBind(intent: Intent?): IBinder? = null
     companion object {
@@ -224,9 +260,18 @@ class SystemProtectionCaptureService : android.app.Service() {
         @Volatile private var censors = emptyList<CensorPatch>()
         @Volatile private var style = "SOLID"
         @Volatile private var color = android.graphics.Color.BLACK
-        fun setCensors(value: List<CensorPatch>, style: String, color: Int) {
+        @Volatile private var customImage: Bitmap? = null
+        @Volatile private var customScale = 100
+        @Volatile private var customPadding = 0
+        @Volatile private var customOpacity = 100
+        fun setCensors(value: List<CensorPatch>, style: String, color: Int, customImage: Bitmap? = null,
+            customScale: Int = 100, customPadding: Int = 0, customOpacity: Int = 100) {
             val old = censors; censors = value; this.style = style; this.color = color
-            old.forEach { it.patch?.takeIf { b -> !b.isRecycled }?.recycle() }
+            old.forEach { if (it.recyclePatch) it.patch?.takeIf { b -> !b.isRecycled }?.recycle() }
+            this.customImage = customImage
+            this.customScale = customScale.coerceIn(25, 300)
+            this.customPadding = customPadding.coerceIn(0, 100)
+            this.customOpacity = customOpacity.coerceIn(0, 100)
             postInvalidate()
         }
         override fun onDraw(canvas: Canvas) {
@@ -234,16 +279,30 @@ class SystemProtectionCaptureService : android.app.Service() {
             paint.color = color
             censors.forEach { censor ->
                 val d = censor.detection
-                val padX = width * .01f; val padY = height * .01f
-                val bounds = RectF((d.left*width-padX).coerceAtLeast(0f), (d.top*height-padY).coerceAtLeast(0f),
-                    (d.right*width+padX).coerceAtMost(width.toFloat()), (d.bottom*height+padY).coerceAtMost(height.toFloat()))
+                val base = RectF(d.left * width, d.top * height, d.right * width, d.bottom * height)
+                val paddingFraction = if (style == "CUSTOM_IMAGE") customPadding / 100f else 0.02f
+                val padX = base.width() * paddingFraction
+                val padY = base.height() * paddingFraction
+                val bounds = RectF((base.left-padX).coerceAtLeast(0f), (base.top-padY).coerceAtLeast(0f),
+                    (base.right+padX).coerceAtMost(width.toFloat()), (base.bottom+padY).coerceAtMost(height.toFloat()))
                 val patch = censor.patch
                 if (style in setOf("BLUR", "PIXELATE") && patch != null && !patch.isRecycled)
                     canvas.drawBitmap(patch, null, bounds, paint)
-                else canvas.drawRoundRect(bounds, 8f, 8f, paint)
+                else if (style == "CUSTOM_IMAGE" && customImage?.isRecycled == false) {
+                    val image = customImage!!
+                    val fit = minOf(bounds.width() / image.width, bounds.height() / image.height) * customScale / 100f
+                    val drawWidth = image.width * fit
+                    val drawHeight = image.height * fit
+                    val imageBounds = RectF(bounds.centerX() - drawWidth / 2f, bounds.centerY() - drawHeight / 2f,
+                        bounds.centerX() + drawWidth / 2f, bounds.centerY() + drawHeight / 2f)
+                    paint.alpha = customOpacity * 255 / 100
+                    canvas.drawBitmap(image, null, imageBounds, paint)
+                    paint.alpha = 255
+                } else canvas.drawRoundRect(bounds, 8f, 8f, paint)
             }
         }
     }
 
-    private data class CensorPatch(val detection: SmartProtectionDetector.Detection, val patch: Bitmap?)
+    private data class CensorPatch(val detection: SmartProtectionDetector.Detection, val patch: Bitmap?,
+        val recyclePatch: Boolean = true)
 }
