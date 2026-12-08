@@ -50,6 +50,20 @@ internal class SmartProtectionMaskEntry(val positionMs: Long, val id: Int, val c
     val bodyGrid: ByteArray = grid, val frameWidth: Int = 1, val frameHeight: Int = 1, val accurate: Boolean = false)
 
 class SmartProtectionGpuState {
+    private val inputRequests = java.util.concurrent.ConcurrentLinkedQueue<java.util.concurrent.CompletableFuture<Bitmap>>()
+
+    /**
+     * Asks the GL effect for the next input frame, before any censor is drawn on it. The detector reads this
+     * instead of the TextureView, which shows the censored output.
+     */
+    fun requestInputFrame(): java.util.concurrent.CompletableFuture<Bitmap> {
+        val future = java.util.concurrent.CompletableFuture<Bitmap>()
+        inputRequests.add(future)
+        return future
+    }
+
+    internal fun takeInputRequest(): java.util.concurrent.CompletableFuture<Bitmap>? = inputRequests.poll()
+
     /** Presentation time (ms) of the frame most recently drawn by the GPU effect; -1 until the first frame. */
     @Volatile var latestPresentationMs: Long = -1L
         private set
@@ -440,6 +454,13 @@ private class SmartProtectionGpuProgram(
     }
 
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+        state.takeInputRequest()?.let { request ->
+            try {
+                request.complete(readInputFrame(inputTexId))
+            } catch (failure: Throwable) {
+                request.completeExceptionally(failure)
+            }
+        }
         val snapshot = state.snapshot()
         val entry = state.maskFor(presentationTimeUs)
         state.notePresentation(presentationTimeUs / 1000L)
@@ -514,6 +535,34 @@ private class SmartProtectionGpuProgram(
         GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
             GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buffer)
         GlUtil.checkGlError()
+    }
+
+    /** Reads the whole input texture (the uncensored video frame) into an upright bitmap. */
+    private fun readInputFrame(inputTexId: Int): Bitmap {
+        val width = textureWidth
+        val height = textureHeight
+        val previousFramebuffer = IntArray(1).also { GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, it, 0) }[0]
+        val framebuffer = IntArray(1).also { GLES20.glGenFramebuffers(1, it, 0) }[0]
+        try {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, framebuffer)
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, inputTexId, 0)
+            check(GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE) { "input framebuffer incomplete" }
+            val raw = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder())
+            GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, raw)
+            // GL rows start at the bottom; flip them so the bitmap is upright.
+            val rowBytes = width * 4
+            val bytes = ByteArray(width * height * 4)
+            raw.rewind()
+            val rowBuffer = ByteArray(rowBytes)
+            for (row in 0 until height) {
+                raw.get(rowBuffer)
+                System.arraycopy(rowBuffer, 0, bytes, (height - 1 - row) * rowBytes, rowBytes)
+            }
+            return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { it.copyPixelsFromBuffer(ByteBuffer.wrap(bytes)) }
+        } finally {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, previousFramebuffer)
+            GLES20.glDeleteFramebuffers(1, intArrayOf(framebuffer), 0)
+        }
     }
 
     override fun release() {

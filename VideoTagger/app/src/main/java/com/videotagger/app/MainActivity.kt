@@ -3575,7 +3575,7 @@ private fun SmartProtectionOverlay(
         val pool = SmartFramePool()
         // Latest-frame queue with one slot: a newer capture drops the waiting frame, which goes back to the pool.
         val frames = Channel<SmartCapturedFrame>(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST) { dropped ->
-            pool.release(dropped.bitmap)
+            dropped.bitmap.recycle()
         }
         // Detection runs off the main thread; capture keeps sampling while it works.
         var samples = 0
@@ -3652,7 +3652,7 @@ private fun SmartProtectionOverlay(
                     }
                     delay(1200)
                 } finally {
-                    pool.release(captured.bitmap)
+                    captured.bitmap.recycle()
                 }
             }
         }
@@ -3703,15 +3703,18 @@ private fun SmartProtectionOverlay(
                     }
                     if (due && sampleAspect != null) {
                         try {
-                            val target = pool.obtain(frameWidth, frameHeight)
-                            val filled = withContext(Dispatchers.IO) { surface.getBitmap(target) }
+                            // The uncensored frame from the GPU effect: the TextureView shows the censor, which the model must not see.
+                            val request = gpuState.requestInputFrame()
+                            val filled = withContext(Dispatchers.IO) {
+                                runCatching { request.get(1, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull()
+                            }
                             if (filled == null) {
-                                pool.release(target)
+                                request.cancel(true)
                             } else {
                                 lastAnalyzedPositionMs = positionMs
                                 val videoAspect: Float = sampleAspect
-                                if (!frames.trySend(SmartCapturedFrame(target, gpuState.latestPresentationMs.takeIf { it >= 0L } ?: positionMs, videoAspect, settings.resizeMode,
-                                    gpuState.currentGeneration)).isSuccess) pool.release(target)
+                                if (!frames.trySend(SmartCapturedFrame(filled, gpuState.latestPresentationMs.takeIf { it >= 0L } ?: positionMs, videoAspect, settings.resizeMode,
+                                    gpuState.currentGeneration)).isSuccess) filled.recycle()
                             }
                         } catch (failure: Exception) {
                             if (failure is kotlinx.coroutines.CancellationException) throw failure
