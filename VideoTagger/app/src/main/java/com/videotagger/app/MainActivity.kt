@@ -3592,7 +3592,9 @@ private fun SmartProtectionOverlay(
                     val modelInput = if (region == null) frame
                         else Bitmap.createBitmap(frame, region[0], region[1], region[2], region[3])
                     val result = try {
-                        detector.detect(modelInput, settings.confidence, settings.enabledCategories, settings.categoryThresholds)
+                        // Detections a little below the setting are kept, but only to continue an existing track.
+                        detector.detect(modelInput, (settings.confidence - TRACK_KEEP_MARGIN).coerceAtLeast(0.05f),
+                            settings.enabledCategories, settings.categoryThresholds)
                     } finally {
                         if (modelInput !== frame) modelInput.recycle()
                     }
@@ -3606,7 +3608,9 @@ private fun SmartProtectionOverlay(
                     if (refinedDetections.isEmpty()) misses++
                     val previous = detections
                     val smoothed = smoothCensorDetections(previous, refinedDetections)
-                    val currentDetections = updateSmartTracks(tracks, smoothed)
+                    val currentDetections = updateSmartTracks(tracks, smoothed) { detection ->
+                        detection.confidence >= (settings.categoryThresholds[detection.label] ?: settings.confidence)
+                    }
                     // Tagged with the frame's playback position so the GPU effect shows it on the matching frame.
                     val videoSpace = PuryFiGeometry.mapToVideoFrame(currentDetections, captured.videoAspect,
                         frame.width.toFloat() / frame.height, captured.resizeMode)
@@ -3915,6 +3919,9 @@ private fun smoothCensorDetections(
 /** Most checks a face may go unmatched before its track is dropped. */
 private const val MAX_BRIDGED_CHECKS = 3
 
+/** How far below the setting a detection may score and still continue a track that is already censored. */
+private const val TRACK_KEEP_MARGIN = 0.2f
+
 private class SmartTrack(var detection: SmartProtectionDetector.Detection, var velocityX: Float,
     var velocityY: Float, var unmatchedChecks: Int)
 
@@ -3927,11 +3934,13 @@ private fun moveDetection(d: SmartProtectionDetector.Detection, dx: Float, dy: F
 }
 
 /**
- * Keeps a track per face across checks. A matched detection updates its track. An unmatched track keeps moving
- * along its last velocity for up to MAX_BRIDGED_CHECKS checks, so one missed check doesn't clear the blur.
+ * Keeps a track per face across checks. A matched detection updates its track, including a weaker one below the
+ * setting. An unmatched track keeps moving along its last velocity for up to MAX_BRIDGED_CHECKS checks, so one
+ * missed check doesn't clear the blur. A new track starts only from a detection that passes [startsTrack].
  */
 private fun updateSmartTracks(tracks: MutableList<SmartTrack>,
-    detections: List<SmartProtectionDetector.Detection>): List<SmartProtectionDetector.Detection> {
+    detections: List<SmartProtectionDetector.Detection>,
+    startsTrack: (SmartProtectionDetector.Detection) -> Boolean): List<SmartProtectionDetector.Detection> {
     val unmatched = detections.toMutableList()
     val next = ArrayList<SmartTrack>(detections.size + tracks.size)
     for (track in tracks) {
@@ -3950,7 +3959,7 @@ private fun updateSmartTracks(tracks: MutableList<SmartTrack>,
             next += track
         }
     }
-    for (detection in unmatched) next += SmartTrack(detection, 0f, 0f, 0)
+    for (detection in unmatched) if (startsTrack(detection)) next += SmartTrack(detection, 0f, 0f, 0)
     tracks.clear()
     tracks += next
     return next.map { it.detection }

@@ -57,11 +57,31 @@ therefore the extension's own name. Whether that channel fires only on feet is s
 | 5 | Score and class | "Mul" score, argmax class | Same | Verified |
 | 6 | Box order | `[x1, y1, x2, y2]` | Same | Verified (overlay) |
 | 7 | Input layout | RGB, NHWC, /255 | RGB, NHWC, /255 | Verified |
-| 8 | Resampling | Canvas bilinear from full-resolution frame | `Bitmap.createScaledBitmap` (bilinear) from a capture ≤ 960 px | Residual: same kernel family, not identical pixels |
-| 9 | Colour path | `createImageBitmap` from the decoded image | ARGB from TextureView | Residual: not compared |
+| 8 | Resampling | Canvas bilinear from full-resolution frame | GPU bilinear downscale to ≤ 960 px on the long side, then read back; model resize to 320 | Residual: same kernel family, not identical pixels |
+| 9 | Colour path | `createImageBitmap` from the decoded image | RGBA read back from the GPU input frame (before the censor is drawn) | Residual: not compared |
 | 10 | Zoom mode | Whole frame visible | Only the visible crop reaches the model | Limitation (app shows a crop) |
 | 11 | Output threshold | None (graph floor 0.4 only) | User threshold, default 0.6 (test value) | By design: app setting |
 | 12 | Box refinement, smoothing, tracking, view-to-video mapping | None | `tightenCensorBounds`, `smoothCensorDetections`, `updateSmartTracks`, `mapToVideoFrame` | By design: app additions |
+
+## Android input path (current)
+
+Detection reads the decoded video frame inside the GPU effect, before the censor is drawn on it. It does not read the
+TextureView, which shows the censored output; reading that caused the censor to hide the face from the model.
+
+1. The effect copies the input texture into a target at most 960 px on its long side, using a passthrough shader
+   and bilinear filtering, then reads only that target back to the CPU.
+2. The frame is flipped to upright and passed to the worker. The model then resizes it to 320 × 320 as before.
+3. The frame is the full video, not the view. Fit and Zoom mapping therefore reduce to the identity:
+   `PuryFiGeometry.cropRegion` returns null, and `mapToVideoFrame` maps boxes unchanged.
+4. Mask boxes are written in video coordinates, and the effect places them on the video frame.
+
+The readback waits at most one second for the GPU. If it times out, that sample is skipped.
+
+## Track continuation: custom, not in PuryFi
+
+The detector runs at the setting minus 0.2 (0.4 at the default 0.6). A detection below the setting is kept only if it
+matches an existing track (IoU ≥ 0.1). A new track starts only from a detection at or above the setting, or the
+per-category threshold where one is set. This is an app rule. It does not change which boxes the model returns.
 
 ## Interpolation between sampled frames: custom, not confirmed
 
