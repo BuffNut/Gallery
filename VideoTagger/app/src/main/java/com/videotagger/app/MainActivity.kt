@@ -6648,6 +6648,20 @@ private fun PlayerInfoChip(label: String) {
     }
 }
 
+@Composable
+private fun BrowserSuggestionRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+    Surface(onClick = onClick, modifier = Modifier.fillMaxWidth(), color = Color.Transparent) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+            Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
 private class GalleryBrowserTab(val id: Int, url: String) {
     var url by mutableStateOf(url)
     var title by mutableStateOf("New tab")
@@ -7596,6 +7610,27 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
             }
         }
 
+        if (addressFocused && fullscreenVideoView == null) {
+            val query = addressDraft.trim()
+            val matches = tabs.filter { it.url.isNotBlank() && it.url != "about:blank" &&
+                (query.isBlank() || it.title.contains(query, true) || it.url.contains(query, true)) }.take(4)
+            Surface(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Column(Modifier.padding(vertical = 6.dp)) {
+                    if (query.isNotBlank()) BrowserSuggestionRow(Icons.Default.Search, "Search for "$query"", "Google search") {
+                        focusManager.clearFocus(); addressFocused = false; navigate(query)
+                    }
+                    matches.forEach { match ->
+                        BrowserSuggestionRow(Icons.Default.History, match.title.ifBlank { match.url }, match.url) {
+                            focusManager.clearFocus(); addressFocused = false; navigate(match.url)
+                        }
+                    }
+                    if (query.isBlank() && matches.isEmpty()) Text("Type an address or search. Open tabs appear here.",
+                        Modifier.padding(horizontal = 16.dp, vertical = 10.dp), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
         if (fullscreenVideoView == null) Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(0.dp)) {
             if (addressFocused) IconButton(onClick = { focusManager.clearFocus(); addressFocused = false; webView?.clearFocus() }, modifier = Modifier.size(40.dp)) {
