@@ -7281,83 +7281,6 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         }
     }
     Column(modifier.background(MaterialTheme.colorScheme.background)) {
-        if (fullscreenVideoView == null) Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(0.dp)) {
-            if (addressFocused) IconButton(onClick = { focusManager.clearFocus(); addressFocused = false; webView?.clearFocus() }, modifier = Modifier.size(40.dp)) {
-                Icon(Icons.Default.ArrowBack, "Finish editing address")
-            } else {
-                IconButton(onClick = { webView?.stopLoading(); onClose() }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Close, "Return to Gallery") }
-                IconButton(onClick = { webView?.goBack() }, enabled = canGoBack, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.ChevronLeft, "Back") }
-                IconButton(onClick = { webView?.goForward() }, enabled = canGoForward, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.ChevronRight, "Forward") }
-            }
-            OutlinedTextField(value = addressDraft, onValueChange = { addressDraft = it }, singleLine = true,
-                modifier = Modifier.weight(1f).height(54.dp).animateContentSize().onFocusChanged { addressFocused = it.isFocused }, placeholder = { Text("Search or enter address", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                leadingIcon = { Icon(if (address.startsWith("https://")) Icons.Default.Lock else Icons.Default.Public,
-                    if (address.startsWith("https://")) "Secure connection" else "Connection", tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(19.dp)) },
-                trailingIcon = { if (addressDraft.isNotEmpty()) IconButton(onClick = { addressDraft = "" }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Clear address", modifier = Modifier.size(18.dp)) } },
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Go),
-                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { navigate(addressDraft) }))
-            if (!addressFocused) IconButton(onClick = { if (webView?.url == null) navigate(addressDraft) else webView?.reload() }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Refresh, "Reload") }
-            if (!addressFocused) Surface(onClick = {
-                tabs.forEach { tab -> runCatching { tab.webView?.let { view ->
-                    if (view.width <= 0 || view.height <= 0) return@let
-                    val width = 320
-                    val height = 180
-                    val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
-                    val canvas = android.graphics.Canvas(bmp)
-                    canvas.scale(width.toFloat() / view.width, height.toFloat() / view.height)
-                    view.draw(canvas)
-                    tab.preview?.recycle()
-                    tab.preview = bmp
-                } } }
-                showTabSwitcher = true
-            }, modifier = Modifier.padding(horizontal = 2.dp).size(width = 34.dp, height = 28.dp),
-                shape = RoundedCornerShape(7.dp), color = Color.Transparent, border = androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant)) {
-                Box(contentAlignment = Alignment.Center) { Text(tabs.size.toString(), style = MaterialTheme.typography.labelMedium) }
-            }
-            if (!addressFocused) Box {
-                var menu by remember { mutableStateOf(false) }
-                IconButton(onClick = { menu = true }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.MoreVert, "Browser menu") }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("Home") }, onClick = { menu = false; navigate("https://www.google.com") })
-                    DropdownMenuItem(text = { Text("New tab") }, onClick = {
-                        menu = false
-                        addBrowserTab()
-                    })
-                    DropdownMenuItem(text = { Text("Downloads") }, onClick = { menu = false; showDownloads = true })
-                    DropdownMenuItem(text = { Text("Download videos from X Likes") }, onClick = {
-                        menu = false
-                        val view = webView ?: return@DropdownMenuItem
-                        val currentHost = Uri.parse(view.url ?: address).host?.lowercase().orEmpty()
-                        if (currentHost !in setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com")) {
-                            Toast.makeText(context, "Open X and sign in first.", Toast.LENGTH_SHORT).show()
-                        } else view.evaluateJavascript(
-                            "(function(){var a=document.querySelector('[data-testid=AppTabBar_Profile_Link]');return a&&a.getAttribute('href')||''})()"
-                        ) { raw ->
-                            val path = runCatching { org.json.JSONArray("[$raw]").optString(0) }.getOrNull().orEmpty()
-                            val profileUri = runCatching { Uri.parse(if (path.startsWith("http")) path else "https://x.com/$path") }.getOrNull()
-                            val username = profileUri?.pathSegments?.firstOrNull()?.takeIf { it.matches(Regex("[A-Za-z0-9_]{1,15}")) }
-                            if (username == null) Toast.makeText(context, "Couldn't find your X profile. Open your profile, then retry.", Toast.LENGTH_LONG).show()
-                            else view.evaluateJavascript("sessionStorage.setItem('galleryCollectXLikes','1');location.href='https://x.com/'+encodeURIComponent(${org.json.JSONObject.quote(username)})+'/likes';", null)
-                        }
-                    })
-                    DropdownMenuItem(text = { Text(if (desktopSite) "Mobile site" else "Desktop site") }, onClick = {
-                        menu = false
-                        desktopSite = !desktopSite
-                        preferences.edit().putBoolean("desktop_site", desktopSite).apply()
-                        webView?.let { view ->
-                            applyBrowserMode(view, desktopSite)
-                            (view.url ?: address).takeIf { it.startsWith("http://") || it.startsWith("https://") }
-                                ?.let(view::loadUrl)
-                        }
-                    })
-                    DropdownMenuItem(text = { Text("Find in page") }, onClick = { menu = false; showFindInPage = true })
-                    DropdownMenuItem(text = { Text("Browser settings") }, onClick = { menu = false; showBrowserSettings = true })
-                    DropdownMenuItem(text = { Text("Enter immersive mode") }, onClick = { menu = false; onImmersiveChange(true) })
-                    if (immersive) DropdownMenuItem(text = { Text("Exit immersive mode") }, onClick = { menu = false; onImmersiveChange(false) })
-                }
-            }
-        }
         if (fullscreenVideoView == null && progress in 1..99) LinearProgressIndicator(progress = { progress / 100f }, Modifier.fillMaxWidth())
         if (fullscreenVideoView == null && detectedVideoCount + detectedStreamCount > 0) Text("$detectedVideoCount video element${if (detectedVideoCount == 1) "" else "s"} · $detectedStreamCount media request${if (detectedStreamCount == 1) "" else "s"} · streams are not verified yet",
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -7649,6 +7572,84 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                     }
                 }
                 kotlinx.coroutines.delay(5000)
+            }
+        }
+
+        if (fullscreenVideoView == null) Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+            if (addressFocused) IconButton(onClick = { focusManager.clearFocus(); addressFocused = false; webView?.clearFocus() }, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Default.ArrowBack, "Finish editing address")
+            } else {
+                IconButton(onClick = { webView?.stopLoading(); onClose() }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Close, "Return to Gallery") }
+                IconButton(onClick = { webView?.goBack() }, enabled = canGoBack, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.ChevronLeft, "Back") }
+                IconButton(onClick = { webView?.goForward() }, enabled = canGoForward, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.ChevronRight, "Forward") }
+            }
+            OutlinedTextField(value = addressDraft, onValueChange = { addressDraft = it }, singleLine = true,
+                modifier = Modifier.weight(1f).height(54.dp).animateContentSize().onFocusChanged { addressFocused = it.isFocused }, placeholder = { Text("Search or enter address", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                leadingIcon = { Icon(if (address.startsWith("https://")) Icons.Default.Lock else Icons.Default.Public,
+                    if (address.startsWith("https://")) "Secure connection" else "Connection", tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(19.dp)) },
+                trailingIcon = { if (addressDraft.isNotEmpty()) IconButton(onClick = { addressDraft = "" }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Clear address", modifier = Modifier.size(18.dp)) } },
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Go),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { navigate(addressDraft) }))
+            if (!addressFocused) IconButton(onClick = { if (webView?.url == null) navigate(addressDraft) else webView?.reload() }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Refresh, "Reload") }
+            if (!addressFocused) Surface(onClick = {
+                tabs.forEach { tab -> runCatching { tab.webView?.let { view ->
+                    if (view.width <= 0 || view.height <= 0) return@let
+                    val width = 320
+                    val height = 180
+                    val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
+                    val canvas = android.graphics.Canvas(bmp)
+                    canvas.scale(width.toFloat() / view.width, height.toFloat() / view.height)
+                    view.draw(canvas)
+                    tab.preview?.recycle()
+                    tab.preview = bmp
+                } } }
+                showTabSwitcher = true
+            }, modifier = Modifier.padding(horizontal = 2.dp).size(width = 34.dp, height = 28.dp),
+                shape = RoundedCornerShape(7.dp), color = Color.Transparent, border = androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant)) {
+                Box(contentAlignment = Alignment.Center) { Text(tabs.size.toString(), style = MaterialTheme.typography.labelMedium) }
+            }
+            if (!addressFocused) Box {
+                var menu by remember { mutableStateOf(false) }
+                IconButton(onClick = { menu = true }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.MoreVert, "Browser menu") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Home") }, onClick = { menu = false; navigate("https://www.google.com") })
+                    DropdownMenuItem(text = { Text("New tab") }, onClick = {
+                        menu = false
+                        addBrowserTab()
+                    })
+                    DropdownMenuItem(text = { Text("Downloads") }, onClick = { menu = false; showDownloads = true })
+                    DropdownMenuItem(text = { Text("Download videos from X Likes") }, onClick = {
+                        menu = false
+                        val view = webView ?: return@DropdownMenuItem
+                        val currentHost = Uri.parse(view.url ?: address).host?.lowercase().orEmpty()
+                        if (currentHost !in setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com")) {
+                            Toast.makeText(context, "Open X and sign in first.", Toast.LENGTH_SHORT).show()
+                        } else view.evaluateJavascript(
+                            "(function(){var a=document.querySelector('[data-testid=AppTabBar_Profile_Link]');return a&&a.getAttribute('href')||''})()"
+                        ) { raw ->
+                            val path = runCatching { org.json.JSONArray("[$raw]").optString(0) }.getOrNull().orEmpty()
+                            val profileUri = runCatching { Uri.parse(if (path.startsWith("http")) path else "https://x.com/$path") }.getOrNull()
+                            val username = profileUri?.pathSegments?.firstOrNull()?.takeIf { it.matches(Regex("[A-Za-z0-9_]{1,15}")) }
+                            if (username == null) Toast.makeText(context, "Couldn't find your X profile. Open your profile, then retry.", Toast.LENGTH_LONG).show()
+                            else view.evaluateJavascript("sessionStorage.setItem('galleryCollectXLikes','1');location.href='https://x.com/'+encodeURIComponent(${org.json.JSONObject.quote(username)})+'/likes';", null)
+                        }
+                    })
+                    DropdownMenuItem(text = { Text(if (desktopSite) "Mobile site" else "Desktop site") }, onClick = {
+                        menu = false
+                        desktopSite = !desktopSite
+                        preferences.edit().putBoolean("desktop_site", desktopSite).apply()
+                        webView?.let { view ->
+                            applyBrowserMode(view, desktopSite)
+                            (view.url ?: address).takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                                ?.let(view::loadUrl)
+                        }
+                    })
+                    DropdownMenuItem(text = { Text("Find in page") }, onClick = { menu = false; showFindInPage = true })
+                    DropdownMenuItem(text = { Text("Browser settings") }, onClick = { menu = false; showBrowserSettings = true })
+                    DropdownMenuItem(text = { Text("Enter immersive mode") }, onClick = { menu = false; onImmersiveChange(true) })
+                    if (immersive) DropdownMenuItem(text = { Text("Exit immersive mode") }, onClick = { menu = false; onImmersiveChange(false) })
+                }
             }
         }
     }
