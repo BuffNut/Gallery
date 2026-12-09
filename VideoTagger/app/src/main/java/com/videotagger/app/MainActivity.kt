@@ -7645,7 +7645,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                         focusManager.clearFocus(); addressFocused = false; navigate(query)
                     }
                     matches.forEach { match ->
-                        BrowserSuggestionRow(Icons.Default.History, match.title.ifBlank { match.url }, match.url) {
+                        BrowserSuggestionRow(Icons.Default.Public, match.title.ifBlank { match.url }, match.url) {
                             focusManager.clearFocus(); addressFocused = false; navigate(match.url)
                         }
                     }
