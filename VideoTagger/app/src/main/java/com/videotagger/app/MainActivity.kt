@@ -2899,17 +2899,11 @@ private fun LibraryScreen(
                     }
                 }
 
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("${displayedVideos.size}", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    IconButton(onClick = { showFilterPanel = true }) {
-                        BadgedBox(badge = { if (selectedFilterCount > 0) Badge { Text("$selectedFilterCount") } }) {
-                            Icon(Icons.Default.Tune, contentDescription = "Filters")
-                        }
-                    }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LibraryPillButton(Icons.Default.Tune, "Filters", selectedFilterCount) { showFilterPanel = true }
                     Box {
-                        IconButton(onClick = { showSortMenu = true }) { Icon(Icons.Default.Sort, contentDescription = "Sort by") }
+                        LibraryPillButton(Icons.Default.Sort, librarySortShortLabel(sort), 0) { showSortMenu = true }
                         DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
                             LibrarySort.entries.forEach { option ->
                                 DropdownMenuItem(text = { Text(option.label) }, onClick = {
@@ -2920,6 +2914,9 @@ private fun LibraryScreen(
                             }
                         }
                     }
+                    Spacer(Modifier.weight(1f))
+                    Text("${displayedVideos.size}", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                     IconButton(onClick = { showLayoutPanel = true }) {
                         Icon(if (layout == LibraryLayout.GRID) Icons.Default.GridView else Icons.Default.List, contentDescription = "Layout")
                     }
@@ -6645,6 +6642,33 @@ private fun PlayerInfoChip(label: String) {
     Surface(color = Color.White.copy(alpha = 0.14f), shape = RoundedCornerShape(7.dp)) {
         Text(label, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), maxLines = 1,
             style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.92f))
+    }
+}
+
+private fun librarySortShortLabel(sort: LibrarySort): String = when (sort) {
+    LibrarySort.NAME_ASC -> "Name A-Z"
+    LibrarySort.NAME_DESC -> "Name Z-A"
+    LibrarySort.NEWEST -> "Newest"
+    LibrarySort.OLDEST -> "Oldest"
+    LibrarySort.LARGEST -> "Largest"
+    LibrarySort.SMALLEST -> "Smallest"
+    LibrarySort.DURATION -> "Longest"
+    LibrarySort.RESOLUTION -> "Highest res"
+}
+
+/** Labelled pill used in the library top row; shows the current filter or sort state. */
+@Composable
+private fun LibraryPillButton(icon: ImageVector, label: String, count: Int, onClick: () -> Unit) {
+    Surface(onClick = onClick, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)) {
+        Row(Modifier.height(36.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(icon, null, modifier = Modifier.size(16.dp))
+            Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            if (count > 0) Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary) {
+                Text("$count", Modifier.padding(horizontal = 6.dp), style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimary)
+            }
+        }
     }
 }
 
