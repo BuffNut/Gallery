@@ -5792,6 +5792,7 @@ private fun GallerySettingsDialog(
     var diagnosticLoggingEnabled by remember { mutableStateOf(AppDiagnostics.isEnabled(context)) }
     var showAdvancedAiSettings by remember { mutableStateOf(false) }
     var settingsSearchQuery by remember { mutableStateOf("") }
+    var showBodyPartsSheet by remember { mutableStateOf(false) }
     var lockDurationMs by remember { mutableLongStateOf(60 * 60 * 1000L) }
     var lockTimerMode by remember { mutableStateOf("IN_APP") }
     var lockPassword by remember { mutableStateOf("") }
@@ -6096,6 +6097,14 @@ private fun GallerySettingsDialog(
                             playerPreferences.smartProtectionEnabled) {
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionEnabled = it))
                         }
+                        SettingsCategoryCard("Body parts & faces",
+                            "${playerPreferences.puryFiLabels().size} of ${PuryFiCategories.ALL.size} body parts censored � ${if (playerPreferences.protectFace) "faces on" else "faces off"}",
+                            Icons.Default.Shield) { showBodyPartsSheet = true }
+                        if (showBodyPartsSheet) ModalBottomSheet(
+                            onDismissRequest = { showBodyPartsSheet = false },
+                            containerColor = MaterialTheme.colorScheme.surface,
+                        ) {
+                            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
                         SettingsSectionTitle("Body parts", "Pick exactly which PuryFi body-part categories are detected and censored.")
                         Text("Exposed (naked)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
                         PuryFiCategories.EXPOSED.forEach { category ->
@@ -6111,6 +6120,28 @@ private fun GallerySettingsDialog(
                             SettingsSwitchCard(category.title, "${if (checked) "On · Censor" else "Off · Leave visible"} detections for this category.",
                                 Icons.Default.Shield, checked) { enabled ->
                                 onSavePlayerPreferences(playerPreferences.withPuryFiLabel(category.label, enabled))
+                            }
+                        }
+                        SettingsSectionTitle("Face detector", "Body parts always use PuryFi. Choose which model finds faces.")
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("ML_KIT" to "ML Kit (contours)", "PURYFI" to "PuryFi (boxes)").forEach { (mode, title) ->
+                                FilterChip(selected = playerPreferences.smartProtectionFaceDetector == mode,
+                                    onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionFaceDetector = mode)) },
+                                    label = { Text(title) })
+                            }
+                        }
+                        SettingsSwitchCard("Censor female faces",
+                            "${if (playerPreferences.protectFace && playerPreferences.protectFemaleFace) "On · Censor" else "Off · Leave visible"} female faces from the face detector.",
+                            Icons.Default.Shield, playerPreferences.protectFace && playerPreferences.protectFemaleFace) {
+                            onSavePlayerPreferences(playerPreferences.copy(protectFemaleFace = it,
+                                protectFace = it || (playerPreferences.protectFace && playerPreferences.protectMaleFace)))
+                        }
+                        SettingsSwitchCard("Censor male faces",
+                            "${if (playerPreferences.protectFace && playerPreferences.protectMaleFace) "On · Censor" else "Off · Leave visible"} male faces from the face detector.",
+                            Icons.Default.Shield, playerPreferences.protectFace && playerPreferences.protectMaleFace) {
+                            onSavePlayerPreferences(playerPreferences.copy(protectMaleFace = it,
+                                protectFace = it || (playerPreferences.protectFace && playerPreferences.protectFemaleFace)))
+                        }
                             }
                         }
                         SettingsSwitchCard("Reverse censor mode",
@@ -6139,39 +6170,17 @@ private fun GallerySettingsDialog(
                             }
                         }
                         }
-                        SettingsSectionTitle("Face detector", "Body parts always use PuryFi. Choose which model finds faces.")
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("ML_KIT" to "ML Kit (contours)", "PURYFI" to "PuryFi (boxes)").forEach { (mode, title) ->
-                                FilterChip(selected = playerPreferences.smartProtectionFaceDetector == mode,
-                                    onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionFaceDetector = mode)) },
-                                    label = { Text(title) })
-                            }
-                        }
-                        SettingsSwitchCard("Censor female faces",
-                            "${if (playerPreferences.protectFace && playerPreferences.protectFemaleFace) "On · Censor" else "Off · Leave visible"} female faces from the face detector.",
-                            Icons.Default.Shield, playerPreferences.protectFace && playerPreferences.protectFemaleFace) {
-                            onSavePlayerPreferences(playerPreferences.copy(protectFemaleFace = it,
-                                protectFace = it || (playerPreferences.protectFace && playerPreferences.protectMaleFace)))
-                        }
-                        SettingsSwitchCard("Censor male faces",
-                            "${if (playerPreferences.protectFace && playerPreferences.protectMaleFace) "On · Censor" else "Off · Leave visible"} male faces from the face detector.",
-                            Icons.Default.Shield, playerPreferences.protectFace && playerPreferences.protectMaleFace) {
-                            onSavePlayerPreferences(playerPreferences.copy(protectMaleFace = it,
-                                protectFace = it || (playerPreferences.protectFace && playerPreferences.protectFemaleFace)))
-                        }
                         SettingsSectionTitle("Censor appearance", "Choose how detected regions are obscured in the regular player and Shorts.")
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("SOLID" to "Solid", "BLUR" to "Blur", "PIXELATE" to "Pixelate", "CUSTOM_IMAGE" to "Custom image").forEach { (style, title) ->
-                                FilterChip(selected = playerPreferences.smartProtectionCensorStyle == style,
-                                    onClick = {
-                                        if (style == "CUSTOM_IMAGE" && playerPreferences.smartProtectionCustomImagePath.isBlank() &&
-                                            playerPreferences.smartProtectionCustomImageFolderUri.isBlank())
-                                            customImagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
-                                        else onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorStyle = style))
-                                    },
-                                    label = { Text(title) })
-                            }
-                        }
+                        CensorStyleCarousel(
+                            selected = playerPreferences.smartProtectionCensorStyle,
+                            solidColor = playerPreferences.smartProtectionCensorColor,
+                            onSelect = { style ->
+                                if (style == "CUSTOM_IMAGE" && playerPreferences.smartProtectionCustomImagePath.isBlank() &&
+                                    playerPreferences.smartProtectionCustomImageFolderUri.isBlank())
+                                    customImagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
+                                else onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorStyle = style))
+                            },
+                        )
                         Text("Solid replaces each region with the selected color. Blur softens image detail; Pixelate breaks it into blocks. Custom image places your selected picture over each region.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp, bottom = 5.dp))
