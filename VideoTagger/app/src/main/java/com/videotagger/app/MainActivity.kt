@@ -7641,7 +7641,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
             Surface(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), shape = RoundedCornerShape(22.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                 Column(Modifier.padding(vertical = 6.dp)) {
-                    if (query.isNotBlank()) BrowserSuggestionRow(Icons.Default.Search, "Search for "$query"", "Google search") {
+                    if (query.isNotBlank()) BrowserSuggestionRow(Icons.Default.Search, "Search for \"$query\"", "Google search") {
                         focusManager.clearFocus(); addressFocused = false; navigate(query)
                     }
                     matches.forEach { match ->
