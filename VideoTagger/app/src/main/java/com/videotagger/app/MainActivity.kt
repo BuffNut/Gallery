@@ -8398,7 +8398,7 @@ private fun PlayerControlAction(
 }
 
 @Composable
-@OptIn(UnstableApi::class)
+@OptIn(UnstableApi::class, ExperimentalMaterial3Api::class)
 private fun ShortsFeed(
     sources: List<FolderSource>,
     videos: List<VideoEntry>,
@@ -8469,6 +8469,7 @@ private fun ShortsFeed(
     var shortsPan by remember(activeIndex) { mutableStateOf(Offset.Zero) }
     var controlsVisible by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showQuickSettings by remember { mutableStateOf(false) }
     var customImageRefreshToken by remember { mutableIntStateOf(0) }
     var showExhausted by remember { mutableStateOf(false) }
     var showVolumeWarning by remember { mutableStateOf(false) }
@@ -8481,7 +8482,7 @@ private fun ShortsFeed(
     var queueGeneration by remember { mutableIntStateOf(0) }
     var includeWatchedForSession by remember { mutableStateOf(false) }
     var sessionWatched by remember { mutableStateOf(watchedUris) }
-    var settingsDraft by remember(preferences, showSettings) { mutableStateOf(preferences) }
+    var settingsDraft by remember(preferences, showSettings, showQuickSettings) { mutableStateOf(preferences) }
     var ruleDraft by remember(filterRules, showSettings) { mutableStateOf(filterRules) }
     val eligibleVideos = remember(videos, tags, preferences, filterRules) {
         val folderRules = filterRules.filter { it.targetType == "FOLDER" }
@@ -8824,7 +8825,7 @@ private fun ShortsFeed(
                     }) { Icon(Icons.Default.Shield,
                         contentDescription = if (playerPreferences.smartProtectionEnabled) "Disable Smart Protection" else "Enable Smart Protection",
                         tint = if (playerPreferences.smartProtectionEnabled) MaterialTheme.colorScheme.primary else Color.White) }
-                    IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, contentDescription = "Shorts settings", tint = Color.White) }
+                    IconButton(onClick = { showQuickSettings = true }) { Icon(Icons.Default.Settings, contentDescription = "Shorts settings", tint = Color.White) }
                 }
                 val current = shortsQueue.getOrNull(activeIndex) ?: shortsQueue.first()
                 Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp),
@@ -8889,6 +8890,58 @@ private fun ShortsFeed(
         }
     }
 
+    if (showQuickSettings) ModalBottomSheet(
+        onDismissRequest = { showQuickSettings = false },
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Quick settings", style = MaterialTheme.typography.titleLarge)
+            Text("Duration", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            AnimatedSegmentedControl(
+                options = listOf(15000L to "15 sec", 30000L to "30 sec", 60000L to "1 min", Long.MAX_VALUE to "Any"),
+                selected = settingsDraft.maxDurationMs,
+                onSelect = { settingsDraft = settingsDraft.copy(maxDurationMs = it) },
+            )
+            Text("Orientation", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            AnimatedSegmentedControl(
+                options = listOf("VERTICAL" to "Vertical", "HORIZONTAL" to "Horizontal", "BOTH" to "Both"),
+                selected = settingsDraft.orientation,
+                onSelect = { settingsDraft = settingsDraft.copy(orientation = it) },
+            )
+            Text("Resolution", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(ResolutionFilter.HD to "720p+", ResolutionFilter.FULL_HD to "1080p+", ResolutionFilter.UHD to "2160p+").forEach { (filter, label) ->
+                    val active = filter in resolutionFilterSet(settingsDraft.resolutionFilters)
+                    FilterChip(selected = active, onClick = {
+                        val next = resolutionFilterSet(settingsDraft.resolutionFilters).let { current ->
+                            if (active) current - filter else current + filter
+                        }
+                        settingsDraft = settingsDraft.copy(resolutionFilters = next.joinToString("|") { it.name })
+                    }, label = { Text(label) })
+                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Shuffle", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                Switch(checked = settingsDraft.shuffle, onCheckedChange = { settingsDraft = settingsDraft.copy(shuffle = it) })
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Exclude watched", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                Switch(checked = settingsDraft.excludeWatched, onCheckedChange = { settingsDraft = settingsDraft.copy(excludeWatched = it) })
+            }
+            Button(
+                onClick = { onSavePreferences(settingsDraft); showQuickSettings = false },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+                shape = RoundedCornerShape(50),
+            ) { Text("Save") }
+            TextButton(
+                onClick = { showQuickSettings = false; showSettings = true },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("More options") }
+        }
+    }
     if (showSettings) AlertDialog(
         onDismissRequest = { showSettings = false },
         title = { Text("Shorts settings") },
