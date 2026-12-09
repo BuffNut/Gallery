@@ -20,6 +20,9 @@ import androidx.work.Data
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import com.chaquo.python.Python
+import com.videotagger.app.data.GalleryDatabase
+import com.videotagger.app.data.VideoSourceEntity
+import com.videotagger.app.data.VideoSourceKeys
 import com.videotagger.app.diagnostics.AppDiagnostics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -177,6 +180,7 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
             if (cookieFile.isNotBlank()) File(cookieFile).delete()
             AppDiagnostics.recordInformation(applicationContext, "Downloads", "Saving downloaded media",
                 "Download completed and was added to the media library", "bytes=$sourceSize; kind=${inputData.getString(KEY_KIND).orEmpty()}")
+            persistSourceLink(mediaUri, filename)
             Result.success(completed)
         } catch (cancelled: CancellationException) {
             AppDiagnostics.recordInformation(applicationContext, "Downloads", "Download worker", "Transfer cancelled by user or system")
@@ -194,6 +198,17 @@ class YtDlpDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
             staging.deleteRecursively()
             if (!retryScheduled && cookieFile.isNotBlank()) File(cookieFile).delete()
         }
+    }
+
+    /** Keeps the page the download came from, so "View source" can open it later. */
+    private suspend fun persistSourceLink(mediaUri: android.net.Uri?, filename: String) {
+        val referer = inputData.getString(KEY_REFERER).orEmpty().trim()
+        if (!referer.startsWith("https://") && !referer.startsWith("http://")) return
+        runCatching {
+            val key = mediaUri?.let(VideoSourceKeys::forUri) ?: VideoSourceKeys.forName(filename)
+            GalleryDatabase.get(applicationContext).videoSourceDao()
+                .upsert(VideoSourceEntity(key, referer.take(2048), "in-app browser", System.currentTimeMillis()))
+        }.onFailure { error -> Log.w(LOG_TAG, "Could not record the source link", error) }
     }
 
     private fun failure(message: String): Result {

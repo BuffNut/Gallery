@@ -169,6 +169,10 @@ import androidx.media3.ui.PlayerView
 import androidx.room.withTransaction
 import com.videotagger.app.data.FolderSourceEntity
 import com.videotagger.app.data.GalleryDatabase
+import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
+import androidx.compose.material.icons.filled.Link
+import com.videotagger.app.data.VideoSourceKeys
 import com.videotagger.app.data.PlaybackPositionEntity
 import com.videotagger.app.data.PlayerPreferencesEntity
 import com.videotagger.app.data.SmartProtectionLockEntity
@@ -220,6 +224,84 @@ import kotlin.math.roundToInt
 
 private data class FolderSource(val uri: Uri, val name: String)
 private data class SubfolderOption(val uri: Uri, val name: String, val depth: Int, val included: Boolean)
+@Composable
+private fun ViewSourceDialog(url: String, onDismiss: () -> Unit, onInAppBrowser: () -> Unit,
+    onExternalBrowser: () -> Unit, onOpenInApp: (String) -> Unit) {
+    val context = LocalContext.current
+    val appTarget = remember(url) { sourceAppFor(context, url) }
+    AlertDialog(onDismissRequest = onDismiss,
+        title = { Text("View source") },
+        text = {
+            Column {
+                Text(url, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                TextButton(onClick = onInAppBrowser, modifier = Modifier.fillMaxWidth()) { Text("In-app browser") }
+                TextButton(onClick = onExternalBrowser, modifier = Modifier.fillMaxWidth()) { Text("External browser") }
+                appTarget?.let { (packageName, label) ->
+                    TextButton(onClick = { onOpenInApp(packageName) }, modifier = Modifier.fillMaxWidth()) { Text("Open in $label") }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
+}
+
+/** Package names of apps that open ordinary web links, i.e. browsers. */
+private fun browserPackageNames(context: Context): Set<String> =
+    context.packageManager.queryIntentActivities(
+        Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).addCategory(Intent.CATEGORY_BROWSABLE),
+        PackageManager.MATCH_DEFAULT_ONLY).map { it.activityInfo.packageName }.toSet()
+
+/** A non-browser app that handles this link, if one is installed. */
+private fun sourceAppFor(context: Context, url: String): Pair<String, String>? {
+    val browsers = browserPackageNames(context)
+    val pm = context.packageManager
+    val app = pm.queryIntentActivities(
+        Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE),
+        PackageManager.MATCH_DEFAULT_ONLY)
+        .firstOrNull { it.activityInfo.packageName !in browsers && it.activityInfo.packageName != context.packageName }
+        ?: return null
+    return app.activityInfo.packageName to app.loadLabel(pm).toString()
+}
+
+private fun openSourceExternally(context: Context, url: String) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
+    (browserPackageNames(context) - context.packageName).firstOrNull()?.let { intent.setPackage(it) }
+    launchSourceIntent(context, intent)
+}
+
+private fun openSourceInApp(context: Context, url: String, packageName: String) {
+    launchSourceIntent(context, Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE).setPackage(packageName))
+}
+
+private fun launchSourceIntent(context: Context, intent: Intent) {
+    try {
+        context.startActivity(intent)
+    } catch (error: ActivityNotFoundException) {
+        Toast.makeText(context, "No app can open this link.", Toast.LENGTH_SHORT).show()
+    }
+}
+
+/** Looks up a video's source: the database, then the downloader's sources.json, then the post ID in the file name. */
+private suspend fun resolveVideoSource(context: Context, entry: VideoEntry): String? = withContext(Dispatchers.IO) {
+    val dao = GalleryDatabase.get(context).videoSourceDao()
+    dao.get(VideoSourceKeys.forUri(entry.uri))?.let { return@withContext it.sourceUrl }
+    dao.get(VideoSourceKeys.forName(entry.name))?.let { return@withContext it.sourceUrl }
+    scriptSourceFor(entry) ?: rebuiltSourceFor(entry.name)
+}
+
+/** Folder videos downloaded by the script: its _xvd/sources.json next to the video. */
+private fun scriptSourceFor(entry: VideoEntry): String? {
+    val folder = entry.parentUri?.takeIf { it.scheme == "file" }?.path ?: return null
+    val file = File(folder, "_xvd/sources.json")
+    if (!file.isFile) return null
+    return runCatching {
+        JSONObject(file.readText()).optJSONObject("videos")?.optJSONObject(entry.name)?.optString("url")
+    }.getOrNull()?.takeIf { it.startsWith("https://") }
+}
+
+/** The script names its files x_<postId>_<mediaId>.mp4, so the post link can be rebuilt from the name. */
+private fun rebuiltSourceFor(fileName: String): String? =
+    Regex("^x_(\\d{5,19})_").find(fileName)?.groupValues?.get(1)?.let { "https://x.com/i/status/$it" }
+
 private data class VideoEntry(
     val name: String,
     val uri: Uri,
@@ -2422,6 +2504,10 @@ private fun LibraryScreen(
     var showHiddenVideos by remember { mutableStateOf(false) }
     var currentTab by remember { mutableStateOf(LibraryTab.FOLDERS) }
     var browserImmersive by remember { mutableStateOf(false) }
+    var browserOpenRequest by remember { mutableStateOf<String?>(null) }
+    var sourceChoice by remember { mutableStateOf<String?>(null) }
+    val sourceContext = LocalContext.current
+    val sourceScope = rememberCoroutineScope()
     var folderContentsOpen by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var showTagFilter by remember { mutableStateOf(false) }
@@ -2589,6 +2675,13 @@ private fun LibraryScreen(
             }
         }
 
+        sourceChoice?.let { url ->
+            ViewSourceDialog(url = url,
+                onDismiss = { sourceChoice = null },
+                onInAppBrowser = { browserOpenRequest = url; currentTab = LibraryTab.BROWSER; sourceChoice = null },
+                onExternalBrowser = { openSourceExternally(sourceContext, url); sourceChoice = null },
+                onOpenInApp = { packageName -> openSourceInApp(sourceContext, url, packageName); sourceChoice = null })
+        }
         if (selectionMode) {
             var selectionMenu by remember { mutableStateOf(false) }
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically,
@@ -2607,6 +2700,14 @@ private fun LibraryScreen(
                     selectionMode = false
                     selectedVideoUris = emptySet()
                 }, enabled = selectedVideoUris.isNotEmpty()) { Icon(Icons.Default.QueueMusic, "Queue") }
+                IconButton(onClick = {
+                    val entry = displayedVideos.firstOrNull { it.uri.toString() in selectedVideoUris } ?: return@IconButton
+                    sourceScope.launch {
+                        val url = resolveVideoSource(sourceContext, entry)
+                        if (url == null) Toast.makeText(sourceContext, "No source link is recorded for this video.", Toast.LENGTH_SHORT).show()
+                        else sourceChoice = url
+                    }
+                }, enabled = selectedVideoUris.size == 1) { Icon(Icons.Default.Link, "Source") }
                 Box {
                     IconButton(onClick = { selectionMenu = true }, enabled = selectedVideoUris.isNotEmpty()) { Icon(Icons.Default.MoreVert, "More actions") }
                     DropdownMenu(expanded = selectionMenu, onDismissRequest = { selectionMenu = false }) {
@@ -2712,7 +2813,8 @@ private fun LibraryScreen(
         } else if (currentTab == LibraryTab.BROWSER) {
             BrowserScreen(Modifier.weight(1f).fillMaxWidth(), immersive = browserImmersive,
                 onImmersiveChange = { browserImmersive = it },
-                onClose = { browserImmersive = false; currentTab = LibraryTab.FOLDERS })
+                onClose = { browserImmersive = false; currentTab = LibraryTab.FOLDERS },
+                openRequest = browserOpenRequest, onOpenRequestHandled = { browserOpenRequest = null })
         } else if (currentTab == LibraryTab.SHORTS) {
             ShortsFeed(
                 player = shortsPlayer, smartProtectionGpuState = shortsGpuState,
@@ -6752,7 +6854,8 @@ private fun DownloadFileThumbnail(uriString: String?, modifier: Modifier = Modif
 }
 
 @Composable
-private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onImmersiveChange: (Boolean) -> Unit, onClose: () -> Unit) {
+private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onImmersiveChange: (Boolean) -> Unit, onClose: () -> Unit,
+    openRequest: String? = null, onOpenRequestHandled: () -> Unit = {}) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val preferences = remember { context.getSharedPreferences("gallery_browser", android.content.Context.MODE_PRIVATE) }
@@ -6819,6 +6922,15 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         webView = null
         canGoBack = false
         canGoForward = false
+    }
+    LaunchedEffect(openRequest) {
+        val target = openRequest ?: return@LaunchedEffect
+        if (tabs.size < MAX_BROWSER_TABS) addBrowserTab()
+        tabs.first { it.id == activeTabId }.url = target
+        address = target
+        addressDraft = target
+        webView?.loadUrl(target)
+        onOpenRequestHandled()
     }
     val mobileUserAgent = remember(context) { android.webkit.WebSettings.getDefaultUserAgent(context) }
     val desktopUserAgent = remember(mobileUserAgent) {
