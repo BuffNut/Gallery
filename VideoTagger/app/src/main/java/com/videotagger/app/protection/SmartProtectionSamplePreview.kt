@@ -1,5 +1,7 @@
 package com.videotagger.app.protection
 
+import com.videotagger.app.data.activeCensorIntensity
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -97,7 +99,7 @@ fun SmartProtectionSamplePreview(preferences: PlayerPreferencesEntity, modifier:
         gpu.setRenderSettings(
             enabled = preferences.smartProtectionEnabled,
             style = preferences.smartProtectionCensorStyle,
-            intensity = preferences.smartProtectionCensorIntensity,
+            intensity = preferences.activeCensorIntensity(),
             color = preferences.smartProtectionCensorColor,
             reverse = preferences.smartProtectionReverseMode,
             borderEnabled = preferences.smartProtectionBorderEnabled,

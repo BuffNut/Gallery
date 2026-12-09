@@ -169,6 +169,8 @@ import androidx.media3.ui.PlayerView
 import androidx.room.withTransaction
 import com.videotagger.app.data.FolderSourceEntity
 import com.videotagger.app.data.GalleryDatabase
+import com.videotagger.app.data.activeCensorIntensity
+import com.videotagger.app.data.withActiveCensorIntensity
 import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import androidx.compose.material.icons.filled.Link
@@ -378,6 +380,8 @@ private fun protectionConfigurationJson(preferences: PlayerPreferencesEntity): S
     .put("smartProtectionCensorStyle", preferences.smartProtectionCensorStyle)
     .put("smartProtectionAreaMode", preferences.smartProtectionAreaMode)
     .put("smartProtectionCensorIntensity", preferences.smartProtectionCensorIntensity)
+    .put("smartProtectionBlurIntensity", preferences.smartProtectionBlurIntensity)
+    .put("smartProtectionPixelIntensity", preferences.smartProtectionPixelIntensity)
     .put("smartProtectionCensorColor", preferences.smartProtectionCensorColor)
     .put("smartProtectionCustomImagePath", preferences.smartProtectionCustomImagePath)
     .put("smartProtectionCustomImageMode", preferences.smartProtectionCustomImageMode)
@@ -431,6 +435,8 @@ private fun PlayerPreferencesEntity.withLockedProtection(lock: SmartProtectionLo
         smartProtectionAreaMode = config.optString("smartProtectionAreaMode", smartProtectionAreaMode)
             .takeIf { it in setOf("BOX", "ACCURATE") } ?: "ACCURATE",
         smartProtectionCensorIntensity = config.optInt("smartProtectionCensorIntensity", smartProtectionCensorIntensity).coerceIn(1, 200),
+        smartProtectionBlurIntensity = config.optInt("smartProtectionBlurIntensity", smartProtectionBlurIntensity).coerceIn(1, 200),
+        smartProtectionPixelIntensity = config.optInt("smartProtectionPixelIntensity", smartProtectionPixelIntensity).coerceIn(1, 200),
         smartProtectionCensorColor = config.optInt("smartProtectionCensorColor", smartProtectionCensorColor),
         smartProtectionCustomImagePath = config.optString("smartProtectionCustomImagePath", smartProtectionCustomImagePath),
         smartProtectionCustomImageMode = "SINGLE",
@@ -4757,7 +4763,7 @@ private fun InAppVideoPlayer(
             enabledCategories = preferences.smartProtectionCategories(),
             censorStyle = preferences.smartProtectionCensorStyle,
             areaMode = preferences.smartProtectionAreaMode,
-            censorIntensity = preferences.smartProtectionCensorIntensity,
+            censorIntensity = preferences.activeCensorIntensity(),
             censorColor = preferences.smartProtectionCensorColor,
             reverseMode = preferences.smartProtectionReverseMode,
             borderEnabled = preferences.smartProtectionBorderEnabled,
@@ -5203,9 +5209,9 @@ private fun InAppVideoPlayer(
                             onSavePlayerPreferences(preferences.copy(smartProtectionCustomImageOpacity = it.roundToInt().coerceIn(0, 100)))
                         }, valueRange = 0f..100f)
                     }
-                    Text("Censor strength · ${preferences.smartProtectionCensorIntensity}%", style = MaterialTheme.typography.bodySmall)
-                    Slider(value = preferences.smartProtectionCensorIntensity.toFloat(), onValueChange = {
-                        onSavePlayerPreferences(preferences.copy(smartProtectionCensorIntensity = it.roundToInt().coerceIn(1, 200)))
+                    Text("Censor strength · ${preferences.activeCensorIntensity()}%", style = MaterialTheme.typography.bodySmall)
+                    Slider(value = preferences.activeCensorIntensity().toFloat(), onValueChange = {
+                        onSavePlayerPreferences(preferences.withActiveCensorIntensity(it.roundToInt()))
                     }, valueRange = 1f..200f)
                     PreferenceSwitch("Reverse censor mode", preferences.smartProtectionReverseMode) {
                         onSavePlayerPreferences(preferences.copy(smartProtectionReverseMode = it))
@@ -5643,7 +5649,7 @@ private fun SettingsPlayerLivePreview(videos: List<VideoEntry>, preferences: Pla
                 enabledCategories = enabledCategories,
                 censorStyle = preferences.smartProtectionCensorStyle,
                 areaMode = preferences.smartProtectionAreaMode,
-                censorIntensity = preferences.smartProtectionCensorIntensity,
+                censorIntensity = preferences.activeCensorIntensity(),
                 censorColor = preferences.smartProtectionCensorColor,
                 reverseMode = preferences.smartProtectionReverseMode,
                 borderEnabled = preferences.smartProtectionBorderEnabled,
@@ -5878,7 +5884,7 @@ private fun GallerySettingsDialog(
                     trailingIcon = { if (settingsSearchQuery.isNotBlank()) IconButton(onClick = { settingsSearchQuery = "" }) {
                         Icon(Icons.Default.Close, "Clear search")
                     } }, shape = RoundedCornerShape(14.dp))
-                val routes = listOf(
+                val allRoutes = listOf(
                     Triple("Library & folders", "Grid, list, previews, and fast scroll", Icons.Default.Folder),
                     Triple("Appearance", "Theme, contrast, and interface density", Icons.Default.Settings),
                     Triple("Player", "Playback controls, gestures, and volume warning", Icons.Default.PlayArrow),
@@ -5889,33 +5895,48 @@ private fun GallerySettingsDialog(
                     Triple("Tags", "Create, rename and assign manual tags", Icons.Default.Label),
                     Triple("Backup", "Export and restore tags and settings", Icons.Default.Label),
                     Triple("Duplicates", "Review duplicate and hidden videos", Icons.Default.ContentCopy)
-                ).filter { settingsSearchQuery.isBlank() || it.first.contains(settingsSearchQuery, true) || it.second.contains(settingsSearchQuery, true) }
-                Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)) {
-                    Column(Modifier.padding(vertical = 3.dp)) {
-                        routes.forEachIndexed { index, (title, description, icon) ->
-                            SettingsCategoryCard(title, description, icon,
-                                lockState = if (title == "Protection Lock") smartProtectionLock?.active == true else null) {
-                                if (title == "Tags") onOpenTags() else onPageChange(when (title) {
-                                    "Library & folders" -> "library"
-                                    "Appearance" -> "appearance"
-                                    "Player" -> "player"
-                                    "Smart Protection" -> "protection"
-                                    "Protection Lock" -> "protection_lock"
-                                    "Diagnostics & Crash Reports" -> "diagnostics"
-                                    "Shorts" -> "shorts"
-                                    "Backup" -> "tags"
-                                    else -> "duplicates"
-                                })
+                )
+                val settingsSections = listOf(
+                    "Organize" to listOf("Library & folders", "Tags", "Duplicates"),
+                    "Look & feel" to listOf("Appearance", "Player"),
+                    "Protection & Shorts" to listOf("Smart Protection", "Protection Lock", "Shorts"),
+                    "Data & diagnostics" to listOf("Backup", "Diagnostics & Crash Reports")
+                )
+                val sectionRoutes = settingsSections.map { (sectionName, titles) ->
+                    sectionName to titles.mapNotNull { t -> allRoutes.firstOrNull { it.first == t } }
+                        .filter { settingsSearchQuery.isBlank() || it.first.contains(settingsSearchQuery, true) || it.second.contains(settingsSearchQuery, true) }
+                }.filter { it.second.isNotEmpty() }
+                sectionRoutes.forEach { (sectionName, routes) ->
+                    SettingsSectionTitle(sectionName)
+                    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)) {
+                        Column(Modifier.padding(vertical = 3.dp)) {
+                            routes.forEachIndexed { index, (title, description, icon) ->
+                                SettingsCategoryCard(title, description, icon,
+                                    lockState = if (title == "Protection Lock") smartProtectionLock?.active == true else null) {
+                                    if (title == "Tags") onOpenTags() else onPageChange(when (title) {
+                                        "Library & folders" -> "library"
+                                        "Appearance" -> "appearance"
+                                        "Player" -> "player"
+                                        "Smart Protection" -> "protection"
+                                        "Protection Lock" -> "protection_lock"
+                                        "Diagnostics & Crash Reports" -> "diagnostics"
+                                        "Shorts" -> "shorts"
+                                        "Backup" -> "tags"
+                                        else -> "duplicates"
+                                    })
+                                }
+                                if (index < routes.lastIndex) HorizontalDivider(Modifier.padding(start = 49.dp, end = 12.dp),
+                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.40f))
                             }
-                            if (index < routes.lastIndex) HorizontalDivider(Modifier.padding(start = 49.dp, end = 12.dp),
-                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.40f))
                         }
                     }
                 }
-                if (routes.isEmpty()) Text("No settings match your search.", Modifier.padding(vertical = 22.dp),
+                if (sectionRoutes.isEmpty()) Text("No settings match your search.", Modifier.padding(vertical = 22.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+            } else Column(Modifier.fillMaxWidth().weight(1f)) {
+                if (page == "protection") SmartProtectionSamplePreview(previewPlayerPreferences)
+                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
                 when (page) {
                     "library" -> {
                         LibrarySettingsPreview(sampleVideos, galleryPreferences)
@@ -6086,7 +6107,6 @@ private fun GallerySettingsDialog(
                         }, valueRange = 1f..99f, steps = 97)
                     }
                     "protection" -> {
-                        SmartProtectionSamplePreview(previewPlayerPreferences)
                         if (smartProtectionLock?.active == true) {
                             Text("Protection settings are frozen by the active lock. Manage or unlock it in Settings > Protection Lock.",
                                 Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.primary,
@@ -6185,11 +6205,11 @@ private fun GallerySettingsDialog(
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp, bottom = 5.dp))
                         if (playerPreferences.smartProtectionCensorStyle in setOf("BLUR", "PIXELATE")) {
-                        Text("Blur / pixelation strength · ${playerPreferences.smartProtectionCensorIntensity}%", style = MaterialTheme.typography.bodyMedium)
+                        Text("${if (playerPreferences.smartProtectionCensorStyle == "PIXELATE") "Pixelation" else "Blur"} strength · ${playerPreferences.activeCensorIntensity()}%", style = MaterialTheme.typography.bodyMedium)
                         Text("Controls blur softness and pixel block size. Higher values produce stronger obscuring.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Slider(value = playerPreferences.smartProtectionCensorIntensity.toFloat(), onValueChange = { value ->
-                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorIntensity = value.roundToInt().coerceIn(1, 200)))
+                        Slider(value = playerPreferences.activeCensorIntensity().toFloat(), onValueChange = { value ->
+                            onSavePlayerPreferences(playerPreferences.withActiveCensorIntensity(value.roundToInt()))
                         }, valueRange = 1f..200f)
                         }
                         if (playerPreferences.smartProtectionCensorStyle == "SOLID") {
@@ -6467,6 +6487,7 @@ private fun GallerySettingsDialog(
                             }
                         }
                     }
+                }
                 }
             }
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
@@ -8684,7 +8705,7 @@ private fun ShortsFeed(
                 enabledCategories = playerPreferences.smartProtectionCategories(),
                 censorStyle = playerPreferences.smartProtectionCensorStyle,
                 areaMode = playerPreferences.smartProtectionAreaMode,
-                censorIntensity = playerPreferences.smartProtectionCensorIntensity,
+                censorIntensity = playerPreferences.activeCensorIntensity(),
                 censorColor = playerPreferences.smartProtectionCensorColor,
                 reverseMode = playerPreferences.smartProtectionReverseMode,
                 borderEnabled = playerPreferences.smartProtectionBorderEnabled,
@@ -8987,9 +9008,9 @@ private fun ShortsFeed(
                         }, label = { Text(label) })
                     }
                 }
-                Text("Censor strength · ${playerPreferences.smartProtectionCensorIntensity}%", style = MaterialTheme.typography.bodySmall)
-                Slider(value = playerPreferences.smartProtectionCensorIntensity.toFloat(), onValueChange = {
-                    onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorIntensity = it.roundToInt().coerceIn(1, 200)))
+                Text("Censor strength · ${playerPreferences.activeCensorIntensity()}%", style = MaterialTheme.typography.bodySmall)
+                Slider(value = playerPreferences.activeCensorIntensity().toFloat(), onValueChange = {
+                    onSavePlayerPreferences(playerPreferences.withActiveCensorIntensity(it.roundToInt()))
                 }, valueRange = 1f..200f)
                 if (playerPreferences.smartProtectionCensorStyle == "CUSTOM_IMAGE") {
                     Text("Custom censor image", style = MaterialTheme.typography.labelLarge)
