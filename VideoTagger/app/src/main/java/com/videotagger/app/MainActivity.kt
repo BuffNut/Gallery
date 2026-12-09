@@ -3099,25 +3099,33 @@ private fun LibraryScreen(
             }
         }
 
-        if (currentTab != LibraryTab.SHORTS && currentTab != LibraryTab.BROWSER) NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
-            NavigationBarItem(selected = currentTab == LibraryTab.FOLDERS,
-                onClick = { currentTab = LibraryTab.FOLDERS; folderContentsOpen = false; selectionMode = false; selectedVideoUris = emptySet() },
-                icon = { Icon(Icons.Default.Folder, contentDescription = null) },
-                label = { Text("Folders") })
-            NavigationBarItem(selected = currentTab == LibraryTab.SHORTS,
-                onClick = { currentTab = LibraryTab.SHORTS; selectionMode = false },
-                icon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
-                label = { Text("Shorts") }, enabled = videos.isNotEmpty())
-            NavigationBarItem(selected = currentTab == LibraryTab.TAGS,
-                onClick = { currentTab = LibraryTab.TAGS; selectionMode = false }, icon = { Icon(Icons.Default.Label, contentDescription = null) },
-                label = { Text("Tags") })
-            NavigationBarItem(selected = currentTab == LibraryTab.QUEUE,
-                onClick = { currentTab = LibraryTab.QUEUE; selectionMode = false },
-                icon = { Icon(Icons.Default.QueueMusic, contentDescription = null) }, label = { Text("Queue") })
-            NavigationBarItem(selected = currentTab == LibraryTab.BROWSER,
-                onClick = { currentTab = LibraryTab.BROWSER; selectionMode = false },
-                icon = { Icon(Icons.Default.Public, contentDescription = null) }, label = { Text("Browser") })
-        }
+        if (currentTab != LibraryTab.SHORTS && currentTab != LibraryTab.BROWSER) FloatingNavBar(
+            items = listOf(
+                FloatingNavItem("Folders", Icons.Default.Folder),
+                FloatingNavItem("Shorts", Icons.Default.PlayArrow, enabled = videos.isNotEmpty()),
+                FloatingNavItem("Queue", Icons.Default.QueueMusic),
+                FloatingNavItem("Browser", Icons.Default.Public),
+                FloatingNavItem("Settings", Icons.Default.Settings),
+            ),
+            selectedIndex = when {
+                showAppSettings -> 4
+                currentTab == LibraryTab.FOLDERS -> 0
+                currentTab == LibraryTab.SHORTS -> 1
+                currentTab == LibraryTab.QUEUE -> 2
+                currentTab == LibraryTab.BROWSER -> 3
+                else -> -1 // Tags is opened from Settings, so no bar item is selected
+            },
+            onSelect = { index ->
+                when (index) {
+                    0 -> { currentTab = LibraryTab.FOLDERS; folderContentsOpen = false; selectionMode = false; selectedVideoUris = emptySet() }
+                    1 -> { currentTab = LibraryTab.SHORTS; selectionMode = false }
+                    2 -> { currentTab = LibraryTab.QUEUE; selectionMode = false }
+                    3 -> { currentTab = LibraryTab.BROWSER; selectionMode = false }
+                    else -> { showAppSettings = true }
+                }
+                Unit
+            },
+        )
       }
       if (currentTab == LibraryTab.FOLDERS && folderContentsOpen && displayedVideos.isNotEmpty() && !selectionMode) {
           FloatingActionButton(
@@ -3449,7 +3457,8 @@ private fun LibraryScreen(
         onManageHiddenVideos = { showAppSettings = false; showHiddenVideos = true },
         hiddenVideoCount = videos.count { it.hidden },
         onExportTags = onRequestTagBackupExport, onImportTags = onRequestTagBackupImport,
-        onOpenShorts = { showAppSettings = false; currentTab = LibraryTab.SHORTS }
+        onOpenShorts = { showAppSettings = false; currentTab = LibraryTab.SHORTS },
+        onOpenTags = { showAppSettings = false; currentTab = LibraryTab.TAGS; selectionMode = false }
     )
     if (showHiddenVideos) AlertDialog(
         onDismissRequest = { showHiddenVideos = false },
@@ -5769,7 +5778,8 @@ private fun GallerySettingsDialog(
     hiddenVideoCount: Int,
     onExportTags: () -> Unit,
     onImportTags: () -> Unit,
-    onOpenShorts: () -> Unit
+    onOpenShorts: () -> Unit,
+    onOpenTags: () -> Unit
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -5875,6 +5885,7 @@ private fun GallerySettingsDialog(
                     Triple("Protection Lock", if (smartProtectionLock?.active == true) "Protection is locked - tap to manage" else "Lock protection settings with a timer and password", Icons.Default.Favorite),
                     Triple("Diagnostics & Crash Reports", "Local crashes, errors and warnings", Icons.Default.Tune),
                     Triple("Shorts", "Feed duration, orientation, and resolution", Icons.Default.Shuffle),
+                    Triple("Tags", "Create, rename and assign manual tags", Icons.Default.Label),
                     Triple("Backup", "Export and restore tags and settings", Icons.Default.Label),
                     Triple("Duplicates", "Review duplicate and hidden videos", Icons.Default.ContentCopy)
                 ).filter { settingsSearchQuery.isBlank() || it.first.contains(settingsSearchQuery, true) || it.second.contains(settingsSearchQuery, true) }
@@ -5884,7 +5895,7 @@ private fun GallerySettingsDialog(
                         routes.forEachIndexed { index, (title, description, icon) ->
                             SettingsCategoryCard(title, description, icon,
                                 lockState = if (title == "Protection Lock") smartProtectionLock?.active == true else null) {
-                                onPageChange(when (title) {
+                                if (title == "Tags") onOpenTags() else onPageChange(when (title) {
                                     "Library & folders" -> "library"
                                     "Appearance" -> "appearance"
                                     "Player" -> "player"
