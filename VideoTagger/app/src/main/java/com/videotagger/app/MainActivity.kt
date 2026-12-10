@@ -64,6 +64,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -2562,14 +2563,13 @@ private fun LibraryScreen(
         durationSliderRange.start > 0.0001f || durationSliderRange.endInclusive < 0.9999f
     ).count { it } + activeTagFilter.size
 
-    val displayedVideos = remember(videos, selectedSource, searchQuery, sort, activeTagFilter, requireAllTags,
+    val matchingVideos = remember(videos, searchQuery, sort, activeTagFilter, requireAllTags,
         orientationFilters, audioFilter, resolutionFilters, aspectFilters, durationSliderRange) {
         val query = searchQuery.trim()
         val durationMinimumSeconds = durationFilterSeconds(durationSliderRange.start)
         val durationMaximumSeconds = durationFilterSeconds(durationSliderRange.endInclusive)
         val durationFilterActive = durationSliderRange.start > 0.0001f || durationSliderRange.endInclusive < 0.9999f
         visibleVideos.asSequence()
-            .filter { selectedSource == null || it.sourceUri == selectedSource }
             .filter { query.isEmpty() || it.name.contains(query, ignoreCase = true) }
             .filter { activeTagFilter.isEmpty() || if (requireAllTags) it.tagIds.containsAll(activeTagFilter)
                 else it.tagIds.any(activeTagFilter::contains) }
@@ -2618,6 +2618,9 @@ private fun LibraryScreen(
                 LibrarySort.DURATION -> sequence.sortedByDescending { it.durationMs ?: -1L }
                 LibrarySort.RESOLUTION -> sequence.sortedByDescending { (it.width ?: 0).toLong() * (it.height ?: 0).toLong() }
             } }.toList()
+    }
+    val displayedVideos = remember(matchingVideos, selectedSource) {
+        matchingVideos.filter { selectedSource == null || it.sourceUri == selectedSource }
     }
 
     BackHandler(enabled = visible && currentTab == LibraryTab.FOLDERS && folderContentsOpen) {
@@ -2733,6 +2736,10 @@ private fun LibraryScreen(
         }
 
         if (currentTab == LibraryTab.FOLDERS && !folderContentsOpen) {
+            val filtersActive = selectedFilterCount > 0 || searchQuery.isNotBlank()
+            val folderRows = sources.map { source -> source to matchingVideos.filter { it.sourceUri == source.uri } }
+                .filter { (_, folderVideos) -> !filtersActive || folderVideos.isNotEmpty() }
+            val hiddenFolderCount = sources.size - folderRows.size
             Column(Modifier.weight(1f).fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)) {
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
@@ -2741,22 +2748,41 @@ private fun LibraryScreen(
                     TextButton(onClick = { showManageSources = true }) { Text("Manage") }
                     TextButton(onClick = onAddFolder) { Text("+ Add") }
                 }
-                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    item {
-                        FolderBrowseRow(
-                            name = "All videos", detail = "${formatVideoStats(visibleVideos)} · All folders", thumbnail = visibleVideos.firstOrNull(),
-                            onClick = { selectedSource = null; folderContentsOpen = true }
-                        )
+                if (layout == LibraryLayout.GRID) {
+                    LazyVerticalGrid(columns = GridCells.Fixed(2), modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        item {
+                            FolderGridCard(name = "All videos", detail = formatVideoStats(matchingVideos),
+                                thumbnail = matchingVideos.firstOrNull(),
+                                onClick = { selectedSource = null; folderContentsOpen = true })
+                        }
+                        items(folderRows, key = { it.first.uri.toString() }) { (source, folderVideos) ->
+                            FolderGridCard(name = source.name, detail = formatVideoStats(folderVideos),
+                                thumbnail = folderVideos.firstOrNull(),
+                                onClick = { selectedSource = source.uri; folderContentsOpen = true })
+                        }
+                        if (hiddenFolderCount > 0) item(span = { GridItemSpan(2) }) { FolderHiddenHint(hiddenFolderCount) }
                     }
-                    items(sources, key = { it.uri.toString() }) { source ->
-                        val folderVideos = visibleVideos.filter { it.sourceUri == source.uri }
-                        FolderBrowseRow(
-                            name = source.name,
-                            detail = "${formatVideoStats(folderVideos)} · Local folder",
-                            thumbnail = folderVideos.firstOrNull(),
-                            onClick = { selectedSource = source.uri; folderContentsOpen = true }
-                        )
+                } else {
+                    LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        item {
+                            FolderBrowseRow(
+                                name = "All videos", detail = "${formatVideoStats(matchingVideos)} · All folders", thumbnail = matchingVideos.firstOrNull(),
+                                onClick = { selectedSource = null; folderContentsOpen = true }
+                            )
+                        }
+                        items(folderRows, key = { it.first.uri.toString() }) { (source, folderVideos) ->
+                            FolderBrowseRow(
+                                name = source.name,
+                                detail = "${formatVideoStats(folderVideos)} · Local folder",
+                                thumbnail = folderVideos.firstOrNull(),
+                                onClick = { selectedSource = source.uri; folderContentsOpen = true }
+                            )
+                        }
+                        if (hiddenFolderCount > 0) item { FolderHiddenHint(hiddenFolderCount) }
                     }
                 }
             }
@@ -3761,6 +3787,32 @@ private fun VideoThumbnail(
             }
         }
     }
+}
+
+@Composable
+private fun FolderGridCard(name: String, detail: String, thumbnail: VideoEntry?, onClick: () -> Unit) {
+    Surface(onClick = onClick, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)) {
+        Column {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 10f).clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
+                if (thumbnail != null) VideoThumbnail(thumbnail, Modifier.fillMaxSize())
+                else Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            }
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                Text(detail, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderHiddenHint(count: Int) {
+    Text("$count ${if (count == 1) "folder" else "folders"} hidden: no videos match the current filters",
+        Modifier.fillMaxWidth().padding(vertical = 10.dp), style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
