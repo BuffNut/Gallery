@@ -6081,7 +6081,6 @@ private fun GallerySettingsDialog(
     var selectedDiagnostic by remember { mutableStateOf<DiagnosticEvent?>(null) }
     var confirmClearDiagnostics by remember { mutableStateOf(false) }
     var diagnosticLoggingEnabled by remember { mutableStateOf(AppDiagnostics.isEnabled(context)) }
-    var showAdvancedAiSettings by remember { mutableStateOf(false) }
     var settingsSearchQuery by remember { mutableStateOf("") }
     var showBodyPartsSheet by remember { mutableStateOf(false) }
     var settingsSearchOpen by remember { mutableStateOf(false) }
