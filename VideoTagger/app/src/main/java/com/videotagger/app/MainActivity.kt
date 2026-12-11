@@ -139,6 +139,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.alpha
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.animateColorAsState
@@ -2632,7 +2633,7 @@ private fun LibraryScreen(
 
     Box(Modifier.fillMaxSize().statusBarsPadding().alpha(if (visible) 1f else 0f)) {
       Column(Modifier.fillMaxSize()) {
-        if (currentTab != LibraryTab.SHORTS && currentTab != LibraryTab.BROWSER) Row(
+        if (currentTab != LibraryTab.SHORTS && currentTab != LibraryTab.BROWSER && settingsPage != "tagsNested") Row(
             Modifier.fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
@@ -2788,7 +2789,7 @@ private fun LibraryScreen(
             }
         } else if (currentTab == LibraryTab.TAGS) {
             Column(Modifier.weight(1f).fillMaxWidth().background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 16.dp, vertical = 10.dp)) {
+                .padding(start = 16.dp, end = 16.dp, bottom = 10.dp, top = if (settingsPage == "tagsNested") 76.dp else 10.dp)) {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf("MANUAL" to "Manual", "AUTOMATIC" to "Automatic").forEachIndexed { index, (key, label) ->
                         SegmentedButton(selected = tagsSection == key, onClick = { tagsSection = key },
@@ -3150,7 +3151,7 @@ private fun LibraryScreen(
                     1 -> { currentTab = LibraryTab.SHORTS; selectionMode = false }
                     2 -> { currentTab = LibraryTab.QUEUE; selectionMode = false }
                     3 -> { currentTab = LibraryTab.BROWSER; selectionMode = false }
-                    else -> { showAppSettings = true }
+                    else -> { if (showAppSettings) settingsPage = null else showAppSettings = true }
                 }
                 Unit
             },
@@ -3487,7 +3488,7 @@ private fun LibraryScreen(
         hiddenVideoCount = videos.count { it.hidden },
         onExportTags = onRequestTagBackupExport, onImportTags = onRequestTagBackupImport,
         onOpenShorts = { showAppSettings = false; currentTab = LibraryTab.SHORTS },
-        onOpenTags = { showAppSettings = false; currentTab = LibraryTab.TAGS; selectionMode = false }
+        onOpenTags = { settingsPage = "tagsNested"; currentTab = LibraryTab.TAGS; selectionMode = false }
     )
     if (showHiddenVideos) AlertDialog(
         onDismissRequest = { showHiddenVideos = false },
@@ -3787,6 +3788,40 @@ private fun VideoThumbnail(
             }
         }
     }
+}
+
+@Composable
+private fun GallerySlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    steps: Int = 0,
+    enabled: Boolean = true,
+    onValueChangeFinished: (() -> Unit)? = null,
+    fill: Color = MaterialTheme.colorScheme.primary,
+) {
+    Slider(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        valueRange = valueRange,
+        steps = steps,
+        enabled = enabled,
+        onValueChangeFinished = onValueChangeFinished,
+        track = { state ->
+            val range = state.valueRange
+            val span = (range.endInclusive - range.start).takeIf { it > 0f } ?: 1f
+            val fraction = ((state.value - range.start) / span).coerceIn(0f, 1f)
+            Box(Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest)) {
+                Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(fill))
+            }
+        },
+        thumb = {
+            Box(Modifier.size(17.dp).shadow(3.dp, RoundedCornerShape(50)).background(Color(0xFFF2F4F3), RoundedCornerShape(50)))
+        },
+    )
 }
 
 @Composable
@@ -5224,7 +5259,7 @@ private fun InAppVideoPlayer(
                             }
                             if (preferences.smartProtectionCustomImageRotation == "CUSTOM_INTERVAL") {
                                 Text("Custom interval · ${preferences.smartProtectionCustomImageIntervalSeconds}s", style = MaterialTheme.typography.bodySmall)
-                                Slider(value = preferences.smartProtectionCustomImageIntervalSeconds.toFloat(), onValueChange = {
+                                GallerySlider(value = preferences.smartProtectionCustomImageIntervalSeconds.toFloat(), onValueChange = {
                                     onSavePlayerPreferences(preferences.copy(smartProtectionCustomImageIntervalSeconds = it.roundToInt().coerceIn(5, 3600)))
                                 }, valueRange = 5f..3600f)
                             }
@@ -5246,20 +5281,20 @@ private fun InAppVideoPlayer(
                             }) { Text("Reset") }
                         }
                         Text("Image scale · ${preferences.smartProtectionCustomImageScale}%", style = MaterialTheme.typography.bodySmall)
-                        Slider(value = preferences.smartProtectionCustomImageScale.toFloat(), onValueChange = {
+                        GallerySlider(value = preferences.smartProtectionCustomImageScale.toFloat(), onValueChange = {
                             onSavePlayerPreferences(preferences.copy(smartProtectionCustomImageScale = it.roundToInt().coerceIn(50, 200)))
                         }, valueRange = 50f..200f)
                         Text("Padding · ${preferences.smartProtectionCustomImagePadding}%", style = MaterialTheme.typography.bodySmall)
-                        Slider(value = preferences.smartProtectionCustomImagePadding.toFloat(), onValueChange = {
+                        GallerySlider(value = preferences.smartProtectionCustomImagePadding.toFloat(), onValueChange = {
                             onSavePlayerPreferences(preferences.copy(smartProtectionCustomImagePadding = it.roundToInt().coerceIn(0, 40)))
                         }, valueRange = 0f..40f)
                         Text("Image opacity · ${preferences.smartProtectionCustomImageOpacity}%", style = MaterialTheme.typography.bodySmall)
-                        Slider(value = preferences.smartProtectionCustomImageOpacity.toFloat(), onValueChange = {
+                        GallerySlider(value = preferences.smartProtectionCustomImageOpacity.toFloat(), onValueChange = {
                             onSavePlayerPreferences(preferences.copy(smartProtectionCustomImageOpacity = it.roundToInt().coerceIn(0, 100)))
                         }, valueRange = 0f..100f)
                     }
                     Text("Censor strength · ${preferences.activeCensorIntensity()}%", style = MaterialTheme.typography.bodySmall)
-                    Slider(value = preferences.activeCensorIntensity().toFloat(), onValueChange = {
+                    GallerySlider(value = preferences.activeCensorIntensity().toFloat(), onValueChange = {
                         onSavePlayerPreferences(preferences.withActiveCensorIntensity(it.roundToInt()))
                     }, valueRange = 1f..200f)
                     PreferenceSwitch("Reverse censor mode", preferences.smartProtectionReverseMode) {
@@ -5905,15 +5940,14 @@ private fun GallerySettingsDialog(
     }
     val pageTitles = mapOf("library" to "Library & Folder Appearance", "appearance" to "Appearance", "player" to "Player",
         "protection" to "Smart Protection", "protection_lock" to "Protection Lock",
-        "shorts" to "Shorts", "tags" to "Backup", "duplicates" to "Duplicates", "diagnostics" to "Diagnostics & Crash Reports")
+        "shorts" to "Shorts", "tagsNested" to "Tags", "tags" to "Backup", "duplicates" to "Duplicates", "diagnostics" to "Diagnostics & Crash Reports")
     BackHandler(enabled = page != null) { onPageChange(null) }
     BackHandler(enabled = page == null) { onDismiss() }
-    Surface(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
-                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { if (page != null) onPageChange(null) else onDismiss() }, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Default.ArrowBack, if (page != null) "Back to settings" else "Back")
-                    }
+    Surface(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(bottom = 92.dp),
+        color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
+            Column(Modifier.fillMaxSize().background(if (page == "tagsNested") Color.Transparent else MaterialTheme.colorScheme.surface)
+                .padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(page?.let { pageTitles[it] } ?: "Settings", style = MaterialTheme.typography.titleLarge)
                         if (page == null) Text("Make Gallery yours", style = MaterialTheme.typography.bodySmall,
@@ -6044,7 +6078,7 @@ private fun GallerySettingsDialog(
                         }
                         Text("Hide after ${(galleryPreferences.fastScrollHideDelayMs / 1000f).let { String.format(java.util.Locale.getDefault(), "%.1f", it) }} seconds",
                             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
-                        Slider(value = galleryPreferences.fastScrollHideDelayMs.toFloat(), onValueChange = {
+                        GallerySlider(value = galleryPreferences.fastScrollHideDelayMs.toFloat(), onValueChange = {
                             onSaveGalleryPreferences(galleryPreferences.copy(fastScrollHideDelayMs = it.roundToInt().coerceIn(500, 5000)))
                         }, valueRange = 500f..5000f, steps = 8, enabled = !galleryPreferences.fastScrollAlwaysVisible)
                     }
@@ -6148,7 +6182,7 @@ private fun GallerySettingsDialog(
                         }
                         Text("Threshold · ${playerPreferences.volumeWarningThreshold}%", style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.padding(top = 7.dp))
-                        Slider(value = playerPreferences.volumeWarningThreshold.toFloat(), onValueChange = {
+                        GallerySlider(value = playerPreferences.volumeWarningThreshold.toFloat(), onValueChange = {
                             onSavePlayerPreferences(playerPreferences.copy(volumeWarningThreshold = it.roundToInt().coerceIn(1, 99)))
                         }, valueRange = 1f..99f, steps = 97)
                     }
@@ -6222,7 +6256,7 @@ private fun GallerySettingsDialog(
                         }
                         if (playerPreferences.smartProtectionBorderEnabled) {
                         Text("Border thickness · ${playerPreferences.smartProtectionBorderWidth} px", style = MaterialTheme.typography.bodyMedium)
-                        Slider(value = playerPreferences.smartProtectionBorderWidth.toFloat(), onValueChange = { value ->
+                        GallerySlider(value = playerPreferences.smartProtectionBorderWidth.toFloat(), onValueChange = { value ->
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionBorderWidth = value.roundToInt().coerceIn(1, 24)))
                         }, valueRange = 1f..24f)
                         Text("Border color", style = MaterialTheme.typography.labelLarge)
@@ -6254,7 +6288,7 @@ private fun GallerySettingsDialog(
                         Text("${if (playerPreferences.smartProtectionCensorStyle == "PIXELATE") "Pixelation" else "Blur"} strength · ${playerPreferences.activeCensorIntensity()}%", style = MaterialTheme.typography.bodyMedium)
                         Text("Controls blur softness and pixel block size. Higher values produce stronger obscuring.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Slider(value = playerPreferences.activeCensorIntensity().toFloat(), onValueChange = { value ->
+                        GallerySlider(value = playerPreferences.activeCensorIntensity().toFloat(), onValueChange = { value ->
                             onSavePlayerPreferences(playerPreferences.withActiveCensorIntensity(value.roundToInt()))
                         }, valueRange = 1f..200f)
                         }
@@ -6312,7 +6346,7 @@ private fun GallerySettingsDialog(
                             if (playerPreferences.smartProtectionCustomImageRotation == "CUSTOM_INTERVAL") {
                                 Text("Custom interval · ${playerPreferences.smartProtectionCustomImageIntervalSeconds}s",
                                     style = MaterialTheme.typography.bodySmall)
-                                Slider(value = playerPreferences.smartProtectionCustomImageIntervalSeconds.toFloat(),
+                                GallerySlider(value = playerPreferences.smartProtectionCustomImageIntervalSeconds.toFloat(),
                                     onValueChange = { onSavePlayerPreferences(playerPreferences.copy(
                                         smartProtectionCustomImageIntervalSeconds = it.roundToInt().coerceIn(5, 3600))) },
                                     valueRange = 5f..3600f)
@@ -6340,22 +6374,22 @@ private fun GallerySettingsDialog(
                         Text("Image scale · ${playerPreferences.smartProtectionCustomImageScale}%", style = MaterialTheme.typography.bodyMedium)
                         Text("Resize the picture relative to each detected box.", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Slider(value = playerPreferences.smartProtectionCustomImageScale.toFloat(), onValueChange = { value ->
+                        GallerySlider(value = playerPreferences.smartProtectionCustomImageScale.toFloat(), onValueChange = { value ->
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageScale = value.roundToInt().coerceIn(50, 200)))
                         }, valueRange = 50f..200f)
                         Text("Padding · ${playerPreferences.smartProtectionCustomImagePadding}%", style = MaterialTheme.typography.bodyMedium)
                         Text("Expand the image area around a detected box. Keep this low to avoid covering nearby content.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Slider(value = playerPreferences.smartProtectionCustomImagePadding.toFloat(), onValueChange = { value ->
+                        GallerySlider(value = playerPreferences.smartProtectionCustomImagePadding.toFloat(), onValueChange = { value ->
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImagePadding = value.roundToInt().coerceIn(0, 40)))
                         }, valueRange = 0f..40f)
                         Text("Image opacity · ${playerPreferences.smartProtectionCustomImageOpacity}%", style = MaterialTheme.typography.bodyMedium)
-                        Slider(value = playerPreferences.smartProtectionCustomImageOpacity.toFloat(), onValueChange = { value ->
+                        GallerySlider(value = playerPreferences.smartProtectionCustomImageOpacity.toFloat(), onValueChange = { value ->
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageOpacity = value.roundToInt().coerceIn(0, 100)))
                         }, valueRange = 0f..100f)
                         }
                         SettingsSectionTitle("Detection sensitivity · ${"%.2f".format(playerPreferences.smartProtectionConfidence)}")
-                        Slider(value = playerPreferences.smartProtectionConfidence, onValueChange = { value ->
+                        GallerySlider(value = playerPreferences.smartProtectionConfidence, onValueChange = { value ->
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionConfidence = ((value * 100).roundToInt() / 100f).coerceIn(0.4f, 0.99f)))
                         }, valueRange = 0.4f..0.99f)
                         Text("Minimum score for a detection to be censored. The default 0.60 is a test value, not a tuned result. "
@@ -6369,11 +6403,11 @@ private fun GallerySettingsDialog(
                         if (showAdvancedAiSettings) {
                             SettingsSectionTitle("Frame sampling", "Sampling is aligned to the video timeline. Slow inference skips stale frames instead of building a queue; the same saved cadence is used by regular playback and Shorts.")
                             Text("Face padding · ${playerPreferences.smartProtectionFacePadding}%", style = MaterialTheme.typography.bodySmall)
-                            Slider(value = playerPreferences.smartProtectionFacePadding.toFloat(), onValueChange = {
+                            GallerySlider(value = playerPreferences.smartProtectionFacePadding.toFloat(), onValueChange = {
                                 onSavePlayerPreferences(playerPreferences.copy(smartProtectionFacePadding = it.roundToInt().coerceIn(0, 50)))
                             }, valueRange = 0f..50f)
                             Text("Body padding · ${playerPreferences.smartProtectionBodyPadding}%", style = MaterialTheme.typography.bodySmall)
-                            Slider(value = playerPreferences.smartProtectionBodyPadding.toFloat(), onValueChange = {
+                            GallerySlider(value = playerPreferences.smartProtectionBodyPadding.toFloat(), onValueChange = {
                                 onSavePlayerPreferences(playerPreferences.copy(smartProtectionBodyPadding = it.roundToInt().coerceIn(0, 50)))
                             }, valueRange = 0f..50f)
                             val samplingOptions = listOf(
@@ -6536,7 +6570,7 @@ private fun GallerySettingsDialog(
                 }
                 }
             }
-                if (page != null) Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
+                if (page != null && page != "tagsNested") Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = { onPageChange(null) }) { Text("Back to settings") }
                 }
             }
@@ -8534,6 +8568,16 @@ private fun PlayerControlAction(
 }
 
 @Composable
+private fun ShortsGlassLabel(text: String, onClick: () -> Unit) {
+    Surface(onClick = onClick, shape = RoundedCornerShape(50), color = Color.Black.copy(alpha = 0.45f),
+        modifier = Modifier.size(46.dp)) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(text, color = Color.White, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        }
+    }
+}
+
+@Composable
 private fun ShortsGlassButton(icon: ImageVector, description: String, enabled: Boolean = true,
     tint: Color = Color.White, onClick: () -> Unit) {
     Surface(onClick = onClick, enabled = enabled, shape = RoundedCornerShape(50), color = Color.Black.copy(alpha = 0.45f),
@@ -8617,6 +8661,9 @@ private fun ShortsFeed(
     var controlsVisible by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showQuickSettings by remember { mutableStateOf(false) }
+    var shortsExpanded by remember { mutableStateOf(false) }
+    var shortsRepeat by remember { mutableStateOf(false) }
+    var shortsSpeedIndex by remember { mutableIntStateOf(0) }
     var customImageRefreshToken by remember { mutableIntStateOf(0) }
     var showExhausted by remember { mutableStateOf(false) }
     var showVolumeWarning by remember { mutableStateOf(false) }
@@ -8965,6 +9012,11 @@ private fun ShortsFeed(
                     else -> "Square"
                 }
                 val resolutionLabel = if (videoWidth != null && videoHeight != null) "${minOf(videoWidth, videoHeight)}p" else null
+                val queued = pendingQueue.any { it.uri == current.uri }
+                val speeds = listOf(1f, 1.25f, 1.5f, 2f)
+                val speedLabel = speeds[shortsSpeedIndex.coerceIn(0, speeds.lastIndex)].toString().removeSuffix(".0") + "\u00d7"
+
+                // Top: floating glass controls only (mockup: chip and round buttons, no bar)
                 Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ShortsGlassButton(Icons.Default.ArrowBack, "Back", onClick = onClose)
@@ -8975,52 +9027,106 @@ private fun ShortsFeed(
                     Spacer(Modifier.weight(1f))
                     ShortsGlassButton(Icons.Default.Settings, "Shorts settings", onClick = { showQuickSettings = true })
                 }
-                Column(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp, bottom = 120.dp),
+
+                // Right column. Collapsed: play, queue, expand. Expanded (mockup: 250 dp above the bottom): repeat, speed,
+                // Smart Protection, timer, queue, collapse.
+                Column(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp, bottom = if (shortsExpanded) 250.dp else 120.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ShortsGlassButton(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        if (isPlaying) "Pause" else "Play") {
-                        if (player.isPlaying) player.pause() else player.play()
+                    if (shortsExpanded) {
+                        ShortsGlassButton(Icons.Default.Repeat, if (shortsRepeat) "Repeat on" else "Repeat off",
+                            tint = if (shortsRepeat) MaterialTheme.colorScheme.primary else Color.White) {
+                            shortsRepeat = !shortsRepeat
+                            player.repeatMode = if (shortsRepeat) 1 else 0
+                        }
+                        ShortsGlassLabel(speedLabel) {
+                            shortsSpeedIndex = (shortsSpeedIndex + 1) % speeds.size
+                            player.setPlaybackSpeed(speeds[shortsSpeedIndex])
+                        }
+                        ShortsGlassButton(Icons.Default.Shield,
+                            if (playerPreferences.smartProtectionEnabled) "Disable Smart Protection" else "Enable Smart Protection",
+                            tint = if (playerPreferences.smartProtectionEnabled) MaterialTheme.colorScheme.primary else Color.White) {
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionEnabled = !playerPreferences.smartProtectionEnabled))
+                        }
+                        ShortsGlassButton(Icons.Default.Timer,
+                            if (shortsSessionTimerVisible) "Hide session timer" else "Show session timer",
+                            tint = if (shortsSessionTimerVisible) MaterialTheme.colorScheme.primary else Color.White) {
+                            shortsSessionTimerVisible = !shortsSessionTimerVisible
+                        }
+                    } else {
+                        ShortsGlassButton(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            if (isPlaying) "Pause" else "Play") {
+                            if (player.isPlaying) player.pause() else player.play()
+                        }
                     }
-                    val queued = pendingQueue.any { it.uri == current.uri }
                     ShortsGlassButton(Icons.Default.Add, if (queued) "Queued" else "Add to queue", enabled = !queued) {
                         onSetPendingQueue((pendingQueue + current).distinctBy { it.uri.toString() })
                     }
-                    ShortsGlassButton(Icons.Default.Shield,
-                        if (playerPreferences.smartProtectionEnabled) "Disable Smart Protection" else "Enable Smart Protection",
-                        tint = if (playerPreferences.smartProtectionEnabled) MaterialTheme.colorScheme.primary else Color.White) {
-                        onSavePlayerPreferences(playerPreferences.copy(smartProtectionEnabled = !playerPreferences.smartProtectionEnabled))
-                    }
-                    ShortsGlassButton(Icons.Default.Timer,
-                        if (shortsSessionTimerVisible) "Hide session timer" else "Show session timer",
-                        tint = if (shortsSessionTimerVisible) MaterialTheme.colorScheme.primary else Color.White) {
-                        shortsSessionTimerVisible = !shortsSessionTimerVisible
+                    ShortsGlassButton(if (shortsExpanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+                        if (shortsExpanded) "Hide player controls" else "Show player controls") {
+                        shortsExpanded = !shortsExpanded
                     }
                 }
-                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 16.dp, end = 84.dp, bottom = 24.dp)) {
-                    if (playerPreferences.showPlayerFileName) Text(current.name, color = Color.White,
-                        style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (playerPreferences.showPlayerMetadata) Text(
-                        listOfNotNull(current.durationMs?.let { formatTime(it) }, orientationLabel, resolutionLabel).joinToString(" · "),
-                        color = Color.White.copy(alpha = 0.88f), style = MaterialTheme.typography.labelMedium)
-                        if (playerPreferences.showPlayerTags && currentTags.isNotEmpty()) Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 7.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            currentTags.forEach { tag -> PlayerInfoChip("#$tag") }
-                        }
-                        if (playerPreferences.showPlayerProgress) {
-                            Slider(value = shortsProgress, onValueChange = { shortsProgress = it; isShortSeeking = true },
+
+                if (shortsExpanded) {
+                    // Expanded: player card (mockup "player immersivo"): meta, seek, transport
+                    Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 14.dp, vertical = 24.dp),
+                        shape = RoundedCornerShape(24.dp), color = Color(0xE6141816)) {
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                            if (playerPreferences.showPlayerFileName) Text(current.name, color = Color.White,
+                                style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(formatSessionTime(shortsSessionElapsedMs), color = Color.White.copy(alpha = 0.80f),
+                                    style = MaterialTheme.typography.labelSmall)
+                                Text(listOfNotNull(resolutionLabel, "${formatTime(shortsPosition)} / ${formatTime(current.durationMs ?: 0L)}")
+                                    .joinToString(" \u00b7 "), color = Color.White.copy(alpha = 0.80f),
+                                    style = MaterialTheme.typography.labelSmall)
+                            }
+                            if (playerPreferences.showPlayerProgress) GallerySlider(
+                                value = shortsProgress,
+                                onValueChange = { shortsProgress = it; isShortSeeking = true },
                                 onValueChangeFinished = {
                                     val total = player.duration.takeIf { it > 0 } ?: current.durationMs ?: 0L
                                     if (total > 0) player.seekTo((shortsProgress * total).toLong())
                                     isShortSeeking = false
                                 },
-                                colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary,
-                                    activeTrackColor = MaterialTheme.colorScheme.primary, inactiveTrackColor = Color.White.copy(alpha = 0.34f)))
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(formatTime(shortsPosition), color = Color.White.copy(alpha = 0.80f), style = MaterialTheme.typography.labelSmall)
-                                Text(formatTime(current.durationMs ?: 0L), color = Color.White.copy(alpha = 0.80f), style = MaterialTheme.typography.labelSmall)
+                            )
+                            Row(Modifier.fillMaxWidth().padding(top = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { activeIndex = (activeIndex - 1).coerceAtLeast(0) }) {
+                                    Icon(Icons.Default.SkipPrevious, contentDescription = "Previous short", tint = Color.White)
+                                }
+                                Surface(onClick = { if (player.isPlaying) player.pause() else player.play() },
+                                    shape = RoundedCornerShape(50), color = Color(0xFFF2F4F3), modifier = Modifier.size(52.dp)) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                            contentDescription = if (isPlaying) "Pause" else "Play", tint = Color(0xFF0E100F))
+                                    }
+                                }
+                                IconButton(onClick = { activeIndex = (activeIndex + 1).coerceAtMost(shortsQueue.lastIndex) }) {
+                                    Icon(Icons.Default.SkipNext, contentDescription = "Next short", tint = Color.White)
+                                }
                             }
                         }
+                    }
+                } else {
+                    // Collapsed (mockup section 4): caption and a thin progress line at the bottom
+                    Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 16.dp, end = 84.dp, bottom = 22.dp)) {
+                        if (playerPreferences.showPlayerFileName) Text(current.name, color = Color.White,
+                            style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (playerPreferences.showPlayerMetadata) Text(
+                            listOfNotNull(current.durationMs?.let { formatTime(it) }, orientationLabel, resolutionLabel).joinToString(" \u00b7 "),
+                            color = Color.White.copy(alpha = 0.88f), style = MaterialTheme.typography.labelMedium)
+                        if (playerPreferences.showPlayerTags && currentTags.isNotEmpty()) Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            currentTags.forEach { tag -> PlayerInfoChip("#$tag") }
+                        }
+                        if (playerPreferences.showPlayerProgress) Box(Modifier.fillMaxWidth().padding(top = 12.dp).height(3.dp)
+                            .clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.35f))) {
+                            Box(Modifier.fillMaxWidth(shortsProgress.coerceIn(0f, 1f)).fillMaxHeight().background(Color.White))
+                        }
+                    }
                 }
             }
         } else {
@@ -9143,7 +9249,7 @@ private fun ShortsFeed(
                     }
                 }
                 Text("Censor strength · ${playerPreferences.activeCensorIntensity()}%", style = MaterialTheme.typography.bodySmall)
-                Slider(value = playerPreferences.activeCensorIntensity().toFloat(), onValueChange = {
+                GallerySlider(value = playerPreferences.activeCensorIntensity().toFloat(), onValueChange = {
                     onSavePlayerPreferences(playerPreferences.withActiveCensorIntensity(it.roundToInt()))
                 }, valueRange = 1f..200f)
                 if (playerPreferences.smartProtectionCensorStyle == "CUSTOM_IMAGE") {
@@ -9177,12 +9283,12 @@ private fun ShortsFeed(
                         }
                         if (playerPreferences.smartProtectionCustomImageRotation == "CUSTOM_INTERVAL") {
                             Text("Custom interval · ${playerPreferences.smartProtectionCustomImageIntervalSeconds}s", style = MaterialTheme.typography.bodySmall)
-                            Slider(value = playerPreferences.smartProtectionCustomImageIntervalSeconds.toFloat(), onValueChange = {
+                            GallerySlider(value = playerPreferences.smartProtectionCustomImageIntervalSeconds.toFloat(), onValueChange = {
                                 onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageIntervalSeconds = it.roundToInt().coerceIn(5, 3600)))
                             }, valueRange = 5f..3600f)
                         }
                         Text("Image opacity · ${playerPreferences.smartProtectionCustomImageOpacity}%", style = MaterialTheme.typography.bodySmall)
-                        Slider(value = playerPreferences.smartProtectionCustomImageOpacity.toFloat(), onValueChange = {
+                        GallerySlider(value = playerPreferences.smartProtectionCustomImageOpacity.toFloat(), onValueChange = {
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageOpacity = it.roundToInt().coerceIn(0, 100)))
                         }, valueRange = 0f..100f)
                         TextButton(onClick = { customImageRefreshToken++ }, enabled = shortsCensorFolderImageCount > 1) {
@@ -9193,7 +9299,7 @@ private fun ShortsFeed(
                             Text(if (playerPreferences.smartProtectionCustomImagePath.isBlank()) "Choose image" else "Replace image")
                         }
                         Text("Image opacity · ${playerPreferences.smartProtectionCustomImageOpacity}%", style = MaterialTheme.typography.bodySmall)
-                        Slider(value = playerPreferences.smartProtectionCustomImageOpacity.toFloat(), onValueChange = {
+                        GallerySlider(value = playerPreferences.smartProtectionCustomImageOpacity.toFloat(), onValueChange = {
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageOpacity = it.roundToInt().coerceIn(0, 100)))
                         }, valueRange = 0f..100f)
                     }
