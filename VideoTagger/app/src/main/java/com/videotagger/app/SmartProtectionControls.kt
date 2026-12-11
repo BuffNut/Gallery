@@ -106,7 +106,7 @@ fun CensorStyleCarousel(
 }
 
 /** Draws a checkered grid of blocks to represent pixelation. */
-private fun DrawScope.drawPixelBlocks() {
+internal fun DrawScope.drawPixelBlocks() {
     val cell = 9.dp.toPx()
     val dark = Color(0xFF3A4A43)
     val light = Color(0xFF6F8A7D)

@@ -115,6 +115,8 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Help
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Speed
@@ -139,6 +141,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.border
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.alpha
 import androidx.compose.animation.animateContentSize
@@ -906,13 +909,7 @@ class MainActivity : ComponentActivity() {
         browserDownloadReceiverRegistered = true
         setContent {
             val enforcedPlayerPreferences = playerPreferences.withLockedProtection(smartProtectionLock)
-            val accent = when (galleryPreferences.accentName) {
-                "Blue" -> Color(0xFF8DAAFF)
-                "Green" -> Color(0xFF7AC7A2)
-                "Rose" -> Color(0xFFE783AD)
-                "Amber" -> Color(0xFFE8AA69)
-                else -> Color(0xFFA991FF)
-            }
+            val accent = galleryAccentColor(galleryPreferences.accentName)
             MaterialTheme(
                 colorScheme = darkColorScheme(
                     primary = accent, onPrimary = Color(0xFF171A2B),
@@ -1690,7 +1687,7 @@ class MainActivity : ComponentActivity() {
             thumbnailSizeDp = json.int("thumbnailSizeDp", oldGallery.thumbnailSizeDp).coerceIn(64, 250),
             gridSpacingDp = json.int("gridSpacingDp", oldGallery.gridSpacingDp).coerceIn(0, 24),
             thumbnailRadiusDp = json.int("thumbnailRadiusDp", oldGallery.thumbnailRadiusDp).coerceIn(0, 32),
-            accentName = json.string("accentName", oldGallery.accentName).takeIf { it in setOf("Lavender", "Blue", "Green", "Rose", "Amber") } ?: oldGallery.accentName,
+            accentName = json.string("accentName", oldGallery.accentName).takeIf { it in setOf("Teal", "Orange", "Blue", "Yellow") } ?: oldGallery.accentName,
             amoledBlack = json.bool("amoledBlack", oldGallery.amoledBlack),
             density = json.string("density", oldGallery.density).takeIf { it in setOf("COMPACT", "COMFORTABLE", "SPACIOUS") } ?: oldGallery.density
         ) } ?: oldGallery
@@ -5801,6 +5798,133 @@ private fun HeartLockIcon(locked: Boolean, modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun SettingsSectionLabel(text: String) {
+    Text(text.uppercase(), style = MaterialTheme.typography.labelMedium, letterSpacing = 0.8.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp, top = 16.dp, bottom = 6.dp))
+}
+
+@Composable
+private fun SettingsGroupCard(content: @Composable ColumnScope.() -> Unit) {
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))) {
+        Column(Modifier.padding(vertical = 4.dp), content = content)
+    }
+}
+
+@Composable
+private fun SettingsDivider() {
+    HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.30f))
+}
+
+@Composable
+private fun SettingsRow(title: String, subtitle: String, onClick: () -> Unit) {
+    Surface(onClick = onClick, modifier = Modifier.fillMaxWidth(), color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text("\u203a", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun SettingsSquareButton(icon: ImageVector, description: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Surface(onClick = onClick, modifier = modifier.size(44.dp), shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = description, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun CompactSliderRow(label: String, valueText: String, value: Float, valueRange: ClosedFloatingPointRange<Float>,
+    fill: Color, onValueChange: (Float) -> Unit, onValueChangeFinished: (() -> Unit)? = null) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            Text(valueText, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        GallerySlider(value = value, onValueChange = onValueChange, valueRange = valueRange,
+            onValueChangeFinished = onValueChangeFinished, fill = fill)
+    }
+}
+
+/** Accent choices shown in Settings > Appearance (mockup colors). Stored by name. */
+private val GalleryAccentOptions = listOf(
+    "Teal" to Color(0xFF5FD0BE),
+    "Orange" to Color(0xFFF08A3C),
+    "Blue" to Color(0xFF4C8BF5),
+    "Yellow" to Color(0xFFE9B949),
+)
+
+private fun galleryAccentColor(name: String): Color =
+    GalleryAccentOptions.firstOrNull { it.first == name }?.second ?: Color(0xFF5FD0BE)
+
+@Composable
+private fun AccentSwatchRow(selected: String, onSelect: (String) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        GalleryAccentOptions.forEach { (name, color) ->
+            val isSelected = name == selected
+            Surface(onClick = { onSelect(name) }, shape = RoundedCornerShape(50), color = Color.Transparent,
+                border = androidx.compose.foundation.BorderStroke(if (isSelected) 2.dp else 0.dp,
+                    if (isSelected) MaterialTheme.colorScheme.onSurface else Color.Transparent),
+                modifier = Modifier.size(38.dp)) {
+                Box(Modifier.fillMaxSize().padding(4.dp).background(color, RoundedCornerShape(50)))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CensorPreviewCard(preferences: PlayerPreferencesEntity) {
+    val style = preferences.smartProtectionCensorStyle
+    val styleName = when (style) {
+        "SOLID" -> "Solid"
+        "BLUR" -> "Blur"
+        "PIXELATE" -> "Pixel"
+        "CUSTOM_IMAGE" -> "Custom image"
+        else -> style
+    }
+    val pillText = listOfNotNull(styleName, if (preferences.smartProtectionBorderEnabled) "border" else null).joinToString(" Â· ")
+    val tileShape = RoundedCornerShape(14.dp)
+    val tileBase = Modifier.size(width = 156.dp, height = 104.dp).clip(tileShape)
+    val tile = if (preferences.smartProtectionBorderEnabled)
+        tileBase.border(preferences.smartProtectionBorderWidth.coerceIn(1, 6).dp, Color(preferences.smartProtectionBorderColor), tileShape)
+    else tileBase
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))) {
+        Box(Modifier.fillMaxWidth().height(208.dp).padding(16.dp)) {
+            Surface(Modifier.align(Alignment.TopStart), shape = RoundedCornerShape(50), color = Color.Black.copy(alpha = 0.45f)) {
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.size(6.dp).background(MaterialTheme.colorScheme.primary, RoundedCornerShape(50)))
+                    Text("ANTEPRIMA", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            Box(Modifier.align(Alignment.Center).then(tile)) {
+                when (style) {
+                    "SOLID" -> Box(Modifier.fillMaxSize().background(Color(preferences.smartProtectionCensorColor)))
+                    "BLUR" -> Box(Modifier.fillMaxSize().background(Color(0xFF8E9DA8)))
+                    "PIXELATE" -> Canvas(Modifier.fillMaxSize()) { drawPixelBlocks() }
+                    else -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Image, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            Surface(Modifier.align(Alignment.BottomCenter), shape = RoundedCornerShape(50), color = Color.Black.copy(alpha = 0.55f)) {
+                Text(pillText, Modifier.padding(horizontal = 14.dp, vertical = 7.dp), style = MaterialTheme.typography.labelLarge,
+                    color = Color.White, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
 private fun SettingsCategoryCard(title: String, description: String, icon: ImageVector,
     lockState: Boolean? = null, onClick: () -> Unit) {
     Surface(onClick = onClick, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp),
@@ -5883,6 +6007,9 @@ private fun GallerySettingsDialog(
     var showAdvancedAiSettings by remember { mutableStateOf(false) }
     var settingsSearchQuery by remember { mutableStateOf("") }
     var showBodyPartsSheet by remember { mutableStateOf(false) }
+    var settingsSearchOpen by remember { mutableStateOf(false) }
+    var showAdvancedProtection by remember { mutableStateOf(false) }
+    var showProtectionHelp by remember { mutableStateOf(false) }
     var lockDurationMs by remember { mutableLongStateOf(60 * 60 * 1000L) }
     var lockTimerMode by remember { mutableStateOf("IN_APP") }
     var lockPassword by remember { mutableStateOf("") }
@@ -5947,75 +6074,127 @@ private fun GallerySettingsDialog(
         color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
             Column(Modifier.fillMaxSize().background(if (page == "tagsNested") Color.Transparent else MaterialTheme.colorScheme.surface)
                 .padding(horizontal = 16.dp, vertical = 12.dp)) {
-                Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(page?.let { pageTitles[it] } ?: "Settings", style = MaterialTheme.typography.titleLarge)
-                        if (page == null) Text("Make Gallery yours", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).height(52.dp)) {
+                    Text(page?.let { pageTitles[it] } ?: "Settings", Modifier.align(Alignment.Center),
+                        style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (page == "protection") SettingsSquareButton(Icons.Default.ArrowBack, "Back to settings",
+                        Modifier.align(Alignment.CenterStart)) { onPageChange(null) }
+                    if (page == "protection") SettingsSquareButton(Icons.Default.Help, "Smart Protection help",
+                        Modifier.align(Alignment.CenterEnd)) { showProtectionHelp = true }
+                        if (showProtectionHelp) AlertDialog(
+            onDismissRequest = { showProtectionHelp = false },
+            title = { Text("On-device detector") },
+            text = { Text("Video frames stay on this device. Detection runs while regular video playback or Shorts is active.") },
+            confirmButton = { TextButton(onClick = { showProtectionHelp = false }) { Text("OK") } }
+        )
+                    if (page == null) SettingsSquareButton(Icons.Default.Search, "Search settings",
+                        Modifier.align(Alignment.CenterEnd)) { settingsSearchOpen = !settingsSearchOpen }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.48f))
-            if (page == null) Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
-                Text("Tune your library, playback and privacy", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 10.dp))
-                OutlinedTextField(value = settingsSearchQuery, onValueChange = { settingsSearchQuery = it },
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), singleLine = true,
+            if (page == null) Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+                if (settingsSearchOpen) OutlinedTextField(value = settingsSearchQuery, onValueChange = { settingsSearchQuery = it },
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp), singleLine = true,
                     placeholder = { Text("Search settings") }, leadingIcon = { Icon(Icons.Default.Search, null) },
                     trailingIcon = { if (settingsSearchQuery.isNotBlank()) IconButton(onClick = { settingsSearchQuery = "" }) {
                         Icon(Icons.Default.Close, "Clear search")
                     } }, shape = RoundedCornerShape(14.dp))
-                val allRoutes = listOf(
-                    Triple("Library & folders", "Grid, list, previews, and fast scroll", Icons.Default.Folder),
-                    Triple("Appearance", "Theme, contrast, and interface density", Icons.Default.Settings),
-                    Triple("Player", "Playback controls, gestures, and volume warning", Icons.Default.PlayArrow),
-                    Triple("Smart Protection", "On-device detection and censor appearance", Icons.Default.Shield),
-                    Triple("Protection Lock", if (smartProtectionLock?.active == true) "Protection is locked - tap to manage" else "Lock protection settings with a timer and password", Icons.Default.Favorite),
-                    Triple("Diagnostics & Crash Reports", "Local crashes, errors and warnings", Icons.Default.Tune),
-                    Triple("Shorts", "Feed duration, orientation, and resolution", Icons.Default.Shuffle),
-                    Triple("Tags", "Create, rename and assign manual tags", Icons.Default.Label),
-                    Triple("Backup", "Export and restore tags and settings", Icons.Default.Label),
-                    Triple("Duplicates", "Review duplicate and hidden videos", Icons.Default.ContentCopy)
-                )
-                val settingsSections = listOf(
-                    "Organize" to listOf("Library & folders", "Tags", "Duplicates"),
-                    "Look & feel" to listOf("Appearance", "Player"),
-                    "Protection & Shorts" to listOf("Smart Protection", "Protection Lock", "Shorts"),
-                    "Data & diagnostics" to listOf("Backup", "Diagnostics & Crash Reports")
-                )
-                val sectionRoutes = settingsSections.map { (sectionName, titles) ->
-                    sectionName to titles.mapNotNull { t -> allRoutes.firstOrNull { it.first == t } }
-                        .filter { settingsSearchQuery.isBlank() || it.first.contains(settingsSearchQuery, true) || it.second.contains(settingsSearchQuery, true) }
-                }.filter { it.second.isNotEmpty() }
-                sectionRoutes.forEach { (sectionName, routes) ->
-                    SettingsSectionTitle(sectionName)
-                    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)) {
-                        Column(Modifier.padding(vertical = 3.dp)) {
-                            routes.forEachIndexed { index, (title, description, icon) ->
-                                SettingsCategoryCard(title, description, icon,
-                                    lockState = if (title == "Protection Lock") smartProtectionLock?.active == true else null) {
-                                    if (title == "Tags") onOpenTags() else onPageChange(when (title) {
-                                        "Library & folders" -> "library"
-                                        "Appearance" -> "appearance"
-                                        "Player" -> "player"
-                                        "Smart Protection" -> "protection"
-                                        "Protection Lock" -> "protection_lock"
-                                        "Diagnostics & Crash Reports" -> "diagnostics"
-                                        "Shorts" -> "shorts"
-                                        "Backup" -> "tags"
-                                        else -> "duplicates"
-                                    })
-                                }
-                                if (index < routes.lastIndex) HorizontalDivider(Modifier.padding(start = 49.dp, end = 12.dp),
-                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.40f))
-                            }
+                val query = settingsSearchQuery.trim()
+                fun shown(title: String, subtitle: String) = query.isBlank() || title.contains(query, true) || subtitle.contains(query, true)
+                fun openRoute(title: String) {
+                    if (title == "Tags") onOpenTags() else onPageChange(when (title) {
+                        "Library & folders" -> "library"
+                        "Appearance" -> "appearance"
+                        "Player" -> "player"
+                        "Smart Protection" -> "protection"
+                        "Protection Lock" -> "protection_lock"
+                        "Diagnostics & Crash Reports" -> "diagnostics"
+                        "Shorts" -> "shorts"
+                        "Backup" -> "tags"
+                        else -> "duplicates"
+                    })
+                }
+                val organize = listOf(
+                    "Library & folders" to "Grid, list, previews and fast scroll",
+                    "Tags" to "Create, rename and assign manual tags",
+                    "Duplicates" to "Review duplicate and hidden videos",
+                ).filter { shown(it.first, it.second) }
+                val protectionAndShorts = listOf(
+                    "Smart Protection" to "Censor style, colors and intensity",
+                    "Protection Lock" to (if (smartProtectionLock?.active == true) "Locked now" else "Lock protection settings with a timer and password"),
+                    "Shorts" to "Duration, orientation and resolution",
+                ).filter { shown(it.first, it.second) }
+                val dataAndDiagnostics = listOf(
+                    "Backup" to "Export and import settings and tags",
+                    "Diagnostics & Crash Reports" to "Logs and crash reports",
+                ).filter { shown(it.first, it.second) }
+                val accentSelected = if (galleryPreferences.accentName in GalleryAccentOptions.map { it.first }) galleryPreferences.accentName else "Teal"
+                val appearanceVisible = shown("Theme", "Dark or AMOLED") || shown("Accent", "Accent color") || shown("Appearance", "Density and interface") || shown("Player", "Playback controls, gestures and volume warning")
+
+                if (organize.isNotEmpty()) {
+                    SettingsSectionLabel("Organize")
+                    SettingsGroupCard {
+                        organize.forEachIndexed { index, (title, subtitle) ->
+                            if (index > 0) SettingsDivider()
+                            SettingsRow(title, subtitle) { openRoute(title) }
                         }
                     }
                 }
-                if (sectionRoutes.isEmpty()) Text("No settings match your search.", Modifier.padding(vertical = 22.dp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (appearanceVisible) {
+                    SettingsSectionLabel("Appearance")
+                    SettingsGroupCard {
+                        if (shown("Theme", "Dark or AMOLED")) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Theme", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                                AnimatedSegmentedControl(
+                                    options = listOf(false to "Dark", true to "AMOLED"),
+                                    selected = galleryPreferences.amoledBlack,
+                                    onSelect = { onSaveGalleryPreferences(galleryPreferences.copy(amoledBlack = it)) },
+                                    modifier = Modifier.width(184.dp),
+                                )
+                            }
+                            SettingsDivider()
+                        }
+                        if (shown("Accent", "Accent color")) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Accent", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                                AccentSwatchRow(selected = accentSelected) { name ->
+                                    onSaveGalleryPreferences(galleryPreferences.copy(accentName = name))
+                                }
+                            }
+                            SettingsDivider()
+                        }
+                        if (shown("Appearance", "Density and interface")) {
+                            SettingsRow("Appearance", "Density and interface") { openRoute("Appearance") }
+                            SettingsDivider()
+                        }
+                        if (shown("Player", "Playback controls, gestures and volume warning")) {
+                            SettingsRow("Player", "Playback controls, gestures and volume warning") { openRoute("Player") }
+                        }
+                    }
+                }
+                if (protectionAndShorts.isNotEmpty()) {
+                    SettingsSectionLabel("Protection & Shorts")
+                    SettingsGroupCard {
+                        protectionAndShorts.forEachIndexed { index, (title, subtitle) ->
+                            if (index > 0) SettingsDivider()
+                            SettingsRow(title, subtitle) { openRoute(title) }
+                        }
+                    }
+                }
+                if (dataAndDiagnostics.isNotEmpty()) {
+                    SettingsSectionLabel("Data & diagnostics")
+                    SettingsGroupCard {
+                        dataAndDiagnostics.forEachIndexed { index, (title, subtitle) ->
+                            if (index > 0) SettingsDivider()
+                            SettingsRow(title, subtitle) { openRoute(title) }
+                        }
+                    }
+                }
+                if (organize.isEmpty() && !appearanceVisible && protectionAndShorts.isEmpty() && dataAndDiagnostics.isEmpty()) {
+                    Text("No settings match your search.", Modifier.padding(vertical = 22.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             } else Column(Modifier.fillMaxWidth().weight(1f)) {
-                if (page == "protection") SmartProtectionSamplePreview(previewPlayerPreferences)
                 Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
                 when (page) {
                     "library" -> {
@@ -6106,16 +6285,6 @@ private fun GallerySettingsDialog(
                                 }
                             }
                         }
-                        SettingsSectionTitle("Color")
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            listOf("Lavender", "Blue", "Green", "Rose", "Amber").forEach { name ->
-                                FilterChip(selected = galleryPreferences.accentName == name,
-                                    onClick = { onSaveGalleryPreferences(galleryPreferences.copy(accentName = name)) }, label = { Text(name) })
-                            }
-                        }
-                        SettingsSectionTitle("Contrast")
-                        SettingsSwitchCard("AMOLED black", "Use a true black background on dark screens.", Icons.Default.Settings,
-                            galleryPreferences.amoledBlack) { onSaveGalleryPreferences(galleryPreferences.copy(amoledBlack = it)) }
                         SettingsSectionTitle("Interface density")
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             listOf("COMPACT" to "Compact", "COMFORTABLE" to "Comfortable", "SPACIOUS" to "Spacious").forEach { (value, label) ->
@@ -6192,14 +6361,24 @@ private fun GallerySettingsDialog(
                                 Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.primary,
                                 style = MaterialTheme.typography.bodySmall)
                         }
-                        SettingsSectionTitle("On-device detector", "Video frames stay on this device. Detection runs while regular video playback or Shorts is active.")
-                        SettingsSwitchCard("Protect video frames", "Cover sensitive regions detected in the playing video.", Icons.Default.Shield,
-                            playerPreferences.smartProtectionEnabled) {
-                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionEnabled = it))
+                        CensorPreviewCard(previewPlayerPreferences)
+                        SettingsGroupCard {
+                            CompactSliderRow(label = "Blur", valueText = "${playerPreferences.smartProtectionBlurIntensity}",
+                                value = playerPreferences.smartProtectionBlurIntensity.toFloat(), valueRange = 1f..200f,
+                                fill = Color(0xFF4C8BF5),
+                                onValueChange = { value -> onSavePlayerPreferences(playerPreferences.copy(smartProtectionBlurIntensity = value.roundToInt().coerceIn(1, 200))) })
+                            SettingsDivider()
+                            CompactSliderRow(label = "Pixelation", valueText = "${playerPreferences.smartProtectionPixelIntensity}",
+                                value = playerPreferences.smartProtectionPixelIntensity.toFloat(), valueRange = 1f..200f,
+                                fill = Color(0xFFE9B949),
+                                onValueChange = { value -> onSavePlayerPreferences(playerPreferences.copy(smartProtectionPixelIntensity = value.roundToInt().coerceIn(1, 200))) })
                         }
-                        SettingsCategoryCard("Body parts & faces",
-                            "${playerPreferences.puryFiLabels().size} of ${PuryFiCategories.ALL.size} body parts censored · ${if (playerPreferences.protectFace) "faces on" else "faces off"}",
-                            Icons.Default.Shield) { showBodyPartsSheet = true }
+                        SettingsGroupCard {
+                            SettingsRow("Body parts & faces",
+                                "${playerPreferences.puryFiLabels().size} of ${PuryFiCategories.ALL.size} body parts censored · ${if (playerPreferences.protectFace) "faces on" else "faces off"}") {
+                                showBodyPartsSheet = true
+                            }
+                        }
                         if (showBodyPartsSheet) ModalBottomSheet(
                             onDismissRequest = { showBodyPartsSheet = false },
                             containerColor = MaterialTheme.colorScheme.surface,
@@ -6244,6 +6423,21 @@ private fun GallerySettingsDialog(
                         }
                             }
                         }
+                        SettingsGroupCard {
+                            CompactSliderRow(label = "Intensity", valueText = "${playerPreferences.smartProtectionCensorIntensity}",
+                                value = playerPreferences.smartProtectionCensorIntensity.toFloat(), valueRange = 1f..200f,
+                                fill = Color(0xFF5FD0BE),
+                                onValueChange = { value -> onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorIntensity = value.roundToInt().coerceIn(1, 200))) })
+                        }
+                        TextButton(onClick = { showAdvancedProtection = !showAdvancedProtection }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (showAdvancedProtection) "Hide advanced" else "Show advanced",
+                                color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                        }
+                        if (showAdvancedProtection) {
+                        SettingsSwitchCard("Protect video frames", "Cover sensitive regions detected in the playing video.", Icons.Default.Shield,
+                            playerPreferences.smartProtectionEnabled) {
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionEnabled = it))
+                        }
                         SettingsSwitchCard("Reverse censor mode",
                             "Censor the full video frame, then reveal detected regions. Blur and pixelation use the current frame; solid uses the selected mask color.",
                             Icons.Default.Shield, playerPreferences.smartProtectionReverseMode) {
@@ -6284,14 +6478,6 @@ private fun GallerySettingsDialog(
                         Text("Solid replaces each region with the selected color. Blur softens image detail; Pixelate breaks it into blocks. Custom image places your selected picture over each region.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp, bottom = 5.dp))
-                        if (playerPreferences.smartProtectionCensorStyle in setOf("BLUR", "PIXELATE")) {
-                        Text("${if (playerPreferences.smartProtectionCensorStyle == "PIXELATE") "Pixelation" else "Blur"} strength Â· ${playerPreferences.activeCensorIntensity()}%", style = MaterialTheme.typography.bodyMedium)
-                        Text("Controls blur softness and pixel block size. Higher values produce stronger obscuring.",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        GallerySlider(value = playerPreferences.activeCensorIntensity().toFloat(), onValueChange = { value ->
-                            onSavePlayerPreferences(playerPreferences.withActiveCensorIntensity(value.roundToInt()))
-                        }, valueRange = 1f..200f)
-                        }
                         if (playerPreferences.smartProtectionCensorStyle == "SOLID") {
                         Text("Solid mask color", style = MaterialTheme.typography.labelLarge)
                         Text("Used by Solid and as the fallback while a custom image is unavailable.",
@@ -6425,6 +6611,7 @@ private fun GallerySettingsDialog(
                             Text("Adaptive mode reduces capture resolution when inference is slow and adjusts the timeline interval to detector latency. All capture sizes preserve the source frame aspect ratio; YOLO preprocessing letterboxes portrait and landscape frames before inference.",
                                 Modifier.padding(top = 5.dp), style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         }
                     }
                     "protection_lock" -> {
