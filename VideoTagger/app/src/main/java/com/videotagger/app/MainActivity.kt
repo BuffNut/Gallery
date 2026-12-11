@@ -2796,12 +2796,12 @@ private fun LibraryScreen(
         } else if (currentTab == LibraryTab.TAGS) {
             Column(Modifier.weight(1f).fillMaxWidth().background(MaterialTheme.colorScheme.surface)
                 .padding(start = 16.dp, end = 16.dp, bottom = 10.dp, top = if (settingsPage == "tagsNested") 76.dp else 10.dp)) {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf("MANUAL" to "Manual", "AUTOMATIC" to "Automatic").forEachIndexed { index, (key, label) ->
-                        SegmentedButton(selected = tagsSection == key, onClick = { tagsSection = key },
-                            shape = SegmentedButtonDefaults.itemShape(index, 2)) { Text(label) }
-                    }
-                }
+                AnimatedSegmentedControl(
+                    options = listOf("MANUAL" to "Manual", "AUTOMATIC" to "Automatic"),
+                    selected = tagsSection,
+                    onSelect = { tagsSection = it },
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 Spacer(Modifier.height(12.dp))
                 androidx.compose.animation.Crossfade(targetState = tagsSection, label = "tagSection") { section ->
                     if (section == "MANUAL") Column(Modifier.fillMaxWidth()) {
@@ -5964,47 +5964,40 @@ private fun AccentColorPicker(initial: Color, onChange: (Color) -> Unit) {
     }
 }
 
+/** One control style for every settings page: pill chips, pill buttons and text buttons (mockup). */
 @Composable
-private fun CensorPreviewCard(preferences: PlayerPreferencesEntity) {
-    val style = preferences.smartProtectionCensorStyle
-    val styleName = when (style) {
-        "SOLID" -> "Solid"
-        "BLUR" -> "Blur"
-        "PIXELATE" -> "Pixel"
-        "CUSTOM_IMAGE" -> "Custom image"
-        else -> style
-    }
-    val pillText = listOfNotNull(styleName, if (preferences.smartProtectionBorderEnabled) "border" else null).joinToString(" · ")
-    val tileShape = RoundedCornerShape(14.dp)
-    val tileBase = Modifier.size(width = 156.dp, height = 104.dp).clip(tileShape)
-    val tile = if (preferences.smartProtectionBorderEnabled)
-        tileBase.border(preferences.smartProtectionBorderWidth.coerceIn(1, 6).dp, Color(preferences.smartProtectionBorderColor), tileShape)
-    else tileBase
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))) {
-        Box(Modifier.fillMaxWidth().height(208.dp).padding(16.dp)) {
-            Surface(Modifier.align(Alignment.TopStart), shape = RoundedCornerShape(50), color = Color.Black.copy(alpha = 0.45f)) {
-                Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(Modifier.size(6.dp).background(MaterialTheme.colorScheme.primary, RoundedCornerShape(50)))
-                    Text("ANTEPRIMA", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                }
-            }
-            Box(Modifier.align(Alignment.Center).then(tile)) {
-                when (style) {
-                    "SOLID" -> Box(Modifier.fillMaxSize().background(Color(preferences.smartProtectionCensorColor)))
-                    "BLUR" -> Box(Modifier.fillMaxSize().background(Color(0xFF8E9DA8)))
-                    "PIXELATE" -> Canvas(Modifier.fillMaxSize()) { drawPixelBlocks() }
-                    else -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.Image, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-            Surface(Modifier.align(Alignment.BottomCenter), shape = RoundedCornerShape(50), color = Color.Black.copy(alpha = 0.55f)) {
-                Text(pillText, Modifier.padding(horizontal = 14.dp, vertical = 7.dp), style = MaterialTheme.typography.labelLarge,
-                    color = Color.White, maxLines = 1)
-            }
+private fun GalleryChip(selected: Boolean, onClick: () -> Unit, label: @Composable () -> Unit,
+    modifier: Modifier = Modifier, enabled: Boolean = true) {
+    Surface(onClick = onClick, modifier = modifier.heightIn(min = 36.dp), enabled = enabled, shape = RoundedCornerShape(50),
+        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+        border = if (selected) null else androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))) {
+        Box(Modifier.padding(horizontal = 14.dp, vertical = 7.dp), contentAlignment = Alignment.Center) {
+            label()
         }
+    }
+}
+
+@Composable
+private fun GalleryButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+    primary: Boolean = false, content: @Composable RowScope.() -> Unit) {
+    Surface(onClick = onClick, modifier = modifier.heightIn(min = 44.dp), enabled = enabled, shape = RoundedCornerShape(50),
+        color = if (primary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+        contentColor = if (primary) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+        border = if (primary) null else androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))) {
+        Row(Modifier.padding(horizontal = 18.dp, vertical = 10.dp), horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically, content = content)
+    }
+}
+
+@Composable
+private fun GalleryTextButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+    content: @Composable RowScope.() -> Unit) {
+    Surface(onClick = onClick, modifier = modifier.heightIn(min = 44.dp), enabled = enabled, shape = RoundedCornerShape(50),
+        color = Color.Transparent,
+        contentColor = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically, content = content)
     }
 }
 
@@ -6171,17 +6164,17 @@ private fun GallerySettingsDialog(
                             onDismissRequest = { showAccentPicker = false },
                             title = { Text("Custom accent") },
                             text = { AccentColorPicker(initial = pickerColor, onChange = { pickerColor = it }) },
-                            confirmButton = { TextButton(onClick = {
+                            confirmButton = { GalleryTextButton(onClick = {
                                 onSaveGalleryPreferences(galleryPreferences.copy(accentName = pickerColor.toCustomAccentName()))
                                 showAccentPicker = false
                             }) { Text("Apply") } },
-                            dismissButton = { TextButton(onClick = { showAccentPicker = false }) { Text("Cancel") } }
+                            dismissButton = { GalleryTextButton(onClick = { showAccentPicker = false }) { Text("Cancel") } }
                         )
                         if (showProtectionHelp) AlertDialog(
             onDismissRequest = { showProtectionHelp = false },
             title = { Text("On-device detector") },
             text = { Text("Video frames stay on this device. Detection runs while regular video playback or Shorts is active.") },
-            confirmButton = { TextButton(onClick = { showProtectionHelp = false }) { Text("OK") } }
+            confirmButton = { GalleryTextButton(onClick = { showProtectionHelp = false }) { Text("OK") } }
         )
                     if (page == null) SettingsSquareButton(Icons.Default.Search, "Search settings",
                         Modifier.align(Alignment.CenterEnd)) { settingsSearchOpen = !settingsSearchOpen }
@@ -6290,43 +6283,43 @@ private fun GallerySettingsDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else Column(Modifier.fillMaxWidth().weight(1f)) {
+                if (page == "protection") SmartProtectionSamplePreview(previewPlayerPreferences)
                 Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
                 when (page) {
                     "library" -> {
                         LibrarySettingsPreview(sampleVideos, galleryPreferences)
                         SettingsSectionTitle("Default layout")
-                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                            listOf(LibraryLayout.GRID to "Grid", LibraryLayout.LIST to "List").forEachIndexed { index, (option, label) ->
-                                SegmentedButton(selected = galleryPreferences.defaultLayout == option.name,
-                                    onClick = { onSaveGalleryPreferences(galleryPreferences.copy(defaultLayout = option.name)) },
-                                    shape = SegmentedButtonDefaults.itemShape(index, 2)) { Text(label) }
-                            }
-                        }
+                        AnimatedSegmentedControl(
+                            options = listOf(LibraryLayout.GRID.name to "Grid", LibraryLayout.LIST.name to "List"),
+                            selected = galleryPreferences.defaultLayout,
+                            onSelect = { onSaveGalleryPreferences(galleryPreferences.copy(defaultLayout = it)) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         SettingsSectionTitle("Grid", "The preview size is shared with the folder quick control.")
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             listOf(0 to "Adaptive", 2 to "2 columns", 3 to "3 columns", 4 to "4 columns").forEach { (value, label) ->
-                                FilterChip(selected = galleryPreferences.gridColumns == value,
+                                GalleryChip(selected = galleryPreferences.gridColumns == value,
                                     onClick = { onSaveGalleryPreferences(galleryPreferences.copy(gridColumns = value)) }, label = { Text(label) })
                             }
                         }
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             listOf(92 to "Compact", 108 to "Comfortable", 136 to "Large").forEach { (size, label) ->
-                                FilterChip(selected = galleryPreferences.thumbnailSizeDp == size || (label == "Comfortable" && galleryPreferences.thumbnailSizeDp !in setOf(92, 136)),
+                                GalleryChip(selected = galleryPreferences.thumbnailSizeDp == size || (label == "Comfortable" && galleryPreferences.thumbnailSizeDp !in setOf(92, 136)),
                                     onClick = { onSaveGalleryPreferences(galleryPreferences.copy(thumbnailSizeDp = size)) }, label = { Text(label) })
                             }
                         }
                         SettingsSectionTitle("Spacing and shape")
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             listOf(2 to "Tight", 6 to "Normal", 10 to "Wide").forEach { (value, label) ->
-                                FilterChip(selected = galleryPreferences.gridSpacingDp == value,
+                                GalleryChip(selected = galleryPreferences.gridSpacingDp == value,
                                     onClick = { onSaveGalleryPreferences(galleryPreferences.copy(gridSpacingDp = value)) }, label = { Text(label) })
                             }
                         }
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             listOf(6 to "Soft", 12 to "Rounded", 18 to "Round").forEach { (value, label) ->
-                                FilterChip(selected = galleryPreferences.thumbnailRadiusDp == value,
+                                GalleryChip(selected = galleryPreferences.thumbnailRadiusDp == value,
                                     onClick = { onSaveGalleryPreferences(galleryPreferences.copy(thumbnailRadiusDp = value)) }, label = { Text(label) })
                             }
                         }
@@ -6383,7 +6376,7 @@ private fun GallerySettingsDialog(
                         SettingsSectionTitle("Interface density")
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             listOf("COMPACT" to "Compact", "COMFORTABLE" to "Comfortable", "SPACIOUS" to "Spacious").forEach { (value, label) ->
-                                FilterChip(selected = galleryPreferences.density == value,
+                                GalleryChip(selected = galleryPreferences.density == value,
                                     onClick = { onSaveGalleryPreferences(galleryPreferences.copy(density = value)) }, label = { Text(label) })
                             }
                         }
@@ -6399,7 +6392,7 @@ private fun GallerySettingsDialog(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 listOf("ALWAYS" to "Always Visible", "EXPANDED" to "After Expand", "HIDDEN" to "Hidden")
                                     .forEach { (value, label) ->
-                                        FilterChip(selected = visibility == value,
+                                        GalleryChip(selected = visibility == value,
                                             onClick = { onSavePlayerPreferences(playerPreferences.withControlVisibility(control, value)) },
                                             label = { Text(label) })
                                     }
@@ -6429,7 +6422,7 @@ private fun GallerySettingsDialog(
                         Text("Seek interval", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 7.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             listOf(5, 10, 20).forEach { seconds ->
-                                FilterChip(selected = playerPreferences.doubleTapSeconds == seconds,
+                                GalleryChip(selected = playerPreferences.doubleTapSeconds == seconds,
                                     onClick = { onSavePlayerPreferences(playerPreferences.copy(doubleTapSeconds = seconds)) }, label = { Text("${seconds}s") })
                             }
                         }
@@ -6456,87 +6449,19 @@ private fun GallerySettingsDialog(
                                 Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.primary,
                                 style = MaterialTheme.typography.bodySmall)
                         }
-                        CensorPreviewCard(previewPlayerPreferences)
-                        SettingsGroupCard {
-                            CompactSliderRow(label = "Blur", valueText = "${playerPreferences.smartProtectionBlurIntensity}",
-                                value = playerPreferences.smartProtectionBlurIntensity.toFloat(), valueRange = 1f..200f,
-                                fill = Color(0xFF4C8BF5),
-                                onValueChange = { value -> onSavePlayerPreferences(playerPreferences.copy(smartProtectionBlurIntensity = value.roundToInt().coerceIn(1, 200))) })
-                            SettingsDivider()
-                            CompactSliderRow(label = "Pixelation", valueText = "${playerPreferences.smartProtectionPixelIntensity}",
-                                value = playerPreferences.smartProtectionPixelIntensity.toFloat(), valueRange = 1f..200f,
-                                fill = Color(0xFFE9B949),
-                                onValueChange = { value -> onSavePlayerPreferences(playerPreferences.copy(smartProtectionPixelIntensity = value.roundToInt().coerceIn(1, 200))) })
+                        SettingsSwitchCard("Reverse censor mode",
+                            "Censor the full video frame, then reveal detected regions. Blur and pixelation use the current frame; solid uses the mask color.",
+                            Icons.Default.Shield, playerPreferences.smartProtectionReverseMode) {
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionReverseMode = it))
                         }
-                        SettingsGroupCard {
-                            SettingsRow("Body parts & faces",
-                                "${playerPreferences.puryFiLabels().size} of ${PuryFiCategories.ALL.size} body parts censored � ${if (playerPreferences.protectFace) "faces on" else "faces off"}") {
-                                showBodyPartsSheet = true
-                            }
-                        }
-                        if (showBodyPartsSheet) ModalBottomSheet(
-                            onDismissRequest = { showBodyPartsSheet = false },
-                            containerColor = MaterialTheme.colorScheme.surface,
-                        ) {
-                            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
-                        SettingsSectionTitle("Body parts", "Pick exactly which PuryFi body-part categories are detected and censored.")
-                        Text("Exposed (naked)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
-                        PuryFiCategories.EXPOSED.forEach { category ->
-                            val checked = category.label in playerPreferences.puryFiLabels()
-                            SettingsSwitchCard(category.title, "${if (checked) "On · Censor" else "Off · Leave visible"} detections for this category.",
-                                Icons.Default.Shield, checked) { enabled ->
-                                onSavePlayerPreferences(playerPreferences.withPuryFiLabel(category.label, enabled))
-                            }
-                        }
-                        Text("Covered", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
-                        PuryFiCategories.COVERED.forEach { category ->
-                            val checked = category.label in playerPreferences.puryFiLabels()
-                            SettingsSwitchCard(category.title, "${if (checked) "On · Censor" else "Off · Leave visible"} detections for this category.",
-                                Icons.Default.Shield, checked) { enabled ->
-                                onSavePlayerPreferences(playerPreferences.withPuryFiLabel(category.label, enabled))
-                            }
-                        }
-                        SettingsSectionTitle("Face detector", "Body parts always use PuryFi. Choose which model finds faces.")
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("ML_KIT" to "ML Kit (contours)", "PURYFI" to "PuryFi (boxes)").forEach { (mode, title) ->
-                                FilterChip(selected = playerPreferences.smartProtectionFaceDetector == mode,
-                                    onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionFaceDetector = mode)) },
-                                    label = { Text(title) })
-                            }
-                        }
-                        SettingsSwitchCard("Censor female faces",
-                            "${if (playerPreferences.protectFace && playerPreferences.protectFemaleFace) "On · Censor" else "Off · Leave visible"} female faces from the face detector.",
-                            Icons.Default.Shield, playerPreferences.protectFace && playerPreferences.protectFemaleFace) {
-                            onSavePlayerPreferences(playerPreferences.copy(protectFemaleFace = it,
-                                protectFace = it || (playerPreferences.protectFace && playerPreferences.protectMaleFace)))
-                        }
-                        SettingsSwitchCard("Censor male faces",
-                            "${if (playerPreferences.protectFace && playerPreferences.protectMaleFace) "On · Censor" else "Off · Leave visible"} male faces from the face detector.",
-                            Icons.Default.Shield, playerPreferences.protectFace && playerPreferences.protectMaleFace) {
-                            onSavePlayerPreferences(playerPreferences.copy(protectMaleFace = it,
-                                protectFace = it || (playerPreferences.protectFace && playerPreferences.protectFemaleFace)))
-                        }
-                            }
-                        }
-                        SettingsGroupCard {
-                            CompactSliderRow(label = "Intensity", valueText = "${playerPreferences.smartProtectionCensorIntensity}",
-                                value = playerPreferences.smartProtectionCensorIntensity.toFloat(), valueRange = 1f..200f,
-                                fill = MaterialTheme.colorScheme.primary,
-                                onValueChange = { value -> onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorIntensity = value.roundToInt().coerceIn(1, 200))) })
-                        }
-                        TextButton(onClick = { showAdvancedProtection = !showAdvancedProtection }, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (showAdvancedProtection) "Hide advanced" else "Show advanced",
-                                color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-                        }
-                        if (showAdvancedProtection) {
-                        SettingsSwitchCard("Protect video frames", "Cover sensitive regions detected in the playing video.", Icons.Default.Shield,
+                        SettingsSwitchCard("Enable censor", "Cover sensitive regions detected in the playing video.", Icons.Default.Shield,
                             playerPreferences.smartProtectionEnabled) {
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionEnabled = it))
                         }
-                        SettingsSwitchCard("Reverse censor mode",
-                            "Censor the full video frame, then reveal detected regions. Blur and pixelation use the current frame; solid uses the selected mask color.",
-                            Icons.Default.Shield, playerPreferences.smartProtectionReverseMode) {
-                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionReverseMode = it))
+                        SettingsSwitchCard("Protect faces", "Censor female and male faces found by the face detector.", Icons.Default.Shield,
+                            playerPreferences.protectFace) { enabled ->
+                            onSavePlayerPreferences(playerPreferences.copy(protectFace = enabled,
+                                protectFemaleFace = enabled, protectMaleFace = enabled))
                         }
                         SettingsSwitchCard("Censor border",
                             "Outline face regions, or the visible edge of a custom censor image.",
@@ -6573,8 +6498,7 @@ private fun GallerySettingsDialog(
                         Text("Solid replaces each region with the selected color. Blur softens image detail; Pixelate breaks it into blocks. Custom image places your selected picture over each region.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp, bottom = 5.dp))
-                        if (playerPreferences.smartProtectionCensorStyle == "SOLID") {
-                        Text("Solid mask color", style = MaterialTheme.typography.labelLarge)
+                        Text("Mask color", style = MaterialTheme.typography.labelLarge)
                         Text("Used by Solid and as the fallback while a custom image is unavailable.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -6586,12 +6510,22 @@ private fun GallerySettingsDialog(
                                         if (colorValue == 0xFFFFFFFF.toInt()) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))) {}
                             }
                         }
+                        SettingsGroupCard {
+                            CompactSliderRow(label = "Blur", valueText = "${playerPreferences.smartProtectionBlurIntensity}",
+                                value = playerPreferences.smartProtectionBlurIntensity.toFloat(), valueRange = 1f..200f,
+                                fill = Color(0xFF4C8BF5),
+                                onValueChange = { value -> onSavePlayerPreferences(playerPreferences.copy(smartProtectionBlurIntensity = value.roundToInt().coerceIn(1, 200))) })
+                            SettingsDivider()
+                            CompactSliderRow(label = "Pixelation", valueText = "${playerPreferences.smartProtectionPixelIntensity}",
+                                value = playerPreferences.smartProtectionPixelIntensity.toFloat(), valueRange = 1f..200f,
+                                fill = Color(0xFFE9B949),
+                                onValueChange = { value -> onSavePlayerPreferences(playerPreferences.copy(smartProtectionPixelIntensity = value.roundToInt().coerceIn(1, 200))) })
                         }
                         if (playerPreferences.smartProtectionCensorStyle == "CUSTOM_IMAGE") {
                         SettingsSectionTitle("Custom image censor", "Use a transparent sticker or image over each detected region. Images are copied into private app storage and remain on this device.")
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf("SINGLE" to "Single image", "FOLDER" to "Image folder").forEach { (mode, label) ->
-                                FilterChip(selected = playerPreferences.smartProtectionCustomImageMode == mode,
+                                GalleryChip(selected = playerPreferences.smartProtectionCustomImageMode == mode,
                                     onClick = {
                                         if (mode == "FOLDER" && playerPreferences.smartProtectionCustomImageFolderUri.isBlank()) onChooseProtectionFolder()
                                         else if (mode == "SINGLE" && playerPreferences.smartProtectionCustomImagePath.isBlank())
@@ -6606,10 +6540,10 @@ private fun GallerySettingsDialog(
                                 else "${DocumentFile.fromTreeUri(context, Uri.parse(playerPreferences.smartProtectionCustomImageFolderUri))?.name ?: "Selected folder"} · $censorFolderImageCount images",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton(onClick = onChooseProtectionFolder, modifier = Modifier.weight(1f)) {
+                                GalleryButton(onClick = onChooseProtectionFolder, modifier = Modifier.weight(1f)) {
                                     Text(if (playerPreferences.smartProtectionCustomImageFolderUri.isBlank()) "Choose folder" else "Change folder")
                                 }
-                                TextButton(onClick = { onSavePlayerPreferences(playerPreferences.copy(
+                                GalleryTextButton(onClick = { onSavePlayerPreferences(playerPreferences.copy(
                                     smartProtectionCustomImageFolderUri = "", smartProtectionCustomImageMode = "SINGLE",
                                     smartProtectionCensorStyle = if (playerPreferences.smartProtectionCustomImagePath.isBlank()) "SOLID" else "CUSTOM_IMAGE")) },
                                     enabled = playerPreferences.smartProtectionCustomImageFolderUri.isNotBlank()) { Text("Remove") }
@@ -6619,7 +6553,7 @@ private fun GallerySettingsDialog(
                                 listOf("EVERY_5_SECONDS" to "5s", "EVERY_10_SECONDS" to "10s", "EVERY_30_SECONDS" to "30s",
                                     "EVERY_MINUTE" to "1m", "EVERY_VIDEO" to "Video", "EVERY_SESSION" to "Session", "MANUAL" to "Manual",
                                     "CUSTOM_INTERVAL" to "Custom").forEach { (mode, label) ->
-                                    FilterChip(selected = playerPreferences.smartProtectionCustomImageRotation == mode,
+                                    GalleryChip(selected = playerPreferences.smartProtectionCustomImageRotation == mode,
                                         onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageRotation = mode)) },
                                         label = { Text(label) })
                                 }
@@ -6643,11 +6577,11 @@ private fun GallerySettingsDialog(
                             }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { customImagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp")) },
+                            GalleryButton(onClick = { customImagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp")) },
                                 modifier = Modifier.weight(1f)) {
                             Text(if (playerPreferences.smartProtectionCustomImagePath.isBlank()) "Choose image" else "Replace image")
                             }
-                            TextButton(onClick = {
+                            GalleryTextButton(onClick = {
                                 onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImagePath = "",
                                     smartProtectionCensorStyle = "SOLID"))
                             }, enabled = playerPreferences.smartProtectionCustomImagePath.isNotBlank()) { Text("Reset") }
@@ -6669,6 +6603,67 @@ private fun GallerySettingsDialog(
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageOpacity = value.roundToInt().coerceIn(0, 100)))
                         }, valueRange = 0f..100f)
                         }
+                        SettingsGroupCard {
+                            SettingsRow("Body parts & faces",
+                                "${playerPreferences.puryFiLabels().size} of ${PuryFiCategories.ALL.size} body parts censored \u00b7 ${if (playerPreferences.protectFace) "faces on" else "faces off"}") {
+                                showBodyPartsSheet = true
+                            }
+                        }
+                        if (showBodyPartsSheet) ModalBottomSheet(
+                            onDismissRequest = { showBodyPartsSheet = false },
+                            containerColor = MaterialTheme.colorScheme.surface,
+                        ) {
+                            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+                        SettingsSectionTitle("Body parts", "Pick exactly which PuryFi body-part categories are detected and censored.")
+                        Text("Exposed (naked)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
+                        PuryFiCategories.EXPOSED.forEach { category ->
+                            val checked = category.label in playerPreferences.puryFiLabels()
+                            SettingsSwitchCard(category.title, "${if (checked) "On · Censor" else "Off · Leave visible"} detections for this category.",
+                                Icons.Default.Shield, checked) { enabled ->
+                                onSavePlayerPreferences(playerPreferences.withPuryFiLabel(category.label, enabled))
+                            }
+                        }
+                        Text("Covered", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
+                        PuryFiCategories.COVERED.forEach { category ->
+                            val checked = category.label in playerPreferences.puryFiLabels()
+                            SettingsSwitchCard(category.title, "${if (checked) "On · Censor" else "Off · Leave visible"} detections for this category.",
+                                Icons.Default.Shield, checked) { enabled ->
+                                onSavePlayerPreferences(playerPreferences.withPuryFiLabel(category.label, enabled))
+                            }
+                        }
+                        SettingsSectionTitle("Face detector", "Body parts always use PuryFi. Choose which model finds faces.")
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("ML_KIT" to "ML Kit (contours)", "PURYFI" to "PuryFi (boxes)").forEach { (mode, title) ->
+                                GalleryChip(selected = playerPreferences.smartProtectionFaceDetector == mode,
+                                    onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionFaceDetector = mode)) },
+                                    label = { Text(title) })
+                            }
+                        }
+                        SettingsSwitchCard("Censor female faces",
+                            "${if (playerPreferences.protectFace && playerPreferences.protectFemaleFace) "On · Censor" else "Off · Leave visible"} female faces from the face detector.",
+                            Icons.Default.Shield, playerPreferences.protectFace && playerPreferences.protectFemaleFace) {
+                            onSavePlayerPreferences(playerPreferences.copy(protectFemaleFace = it,
+                                protectFace = it || (playerPreferences.protectFace && playerPreferences.protectMaleFace)))
+                        }
+                        SettingsSwitchCard("Censor male faces",
+                            "${if (playerPreferences.protectFace && playerPreferences.protectMaleFace) "On · Censor" else "Off · Leave visible"} male faces from the face detector.",
+                            Icons.Default.Shield, playerPreferences.protectFace && playerPreferences.protectMaleFace) {
+                            onSavePlayerPreferences(playerPreferences.copy(protectMaleFace = it,
+                                protectFace = it || (playerPreferences.protectFace && playerPreferences.protectFemaleFace)))
+                        }
+                            }
+                        }
+                        SettingsGroupCard {
+                            CompactSliderRow(label = "Intensity", valueText = "${playerPreferences.smartProtectionCensorIntensity}",
+                                value = playerPreferences.smartProtectionCensorIntensity.toFloat(), valueRange = 1f..200f,
+                                fill = MaterialTheme.colorScheme.primary,
+                                onValueChange = { value -> onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorIntensity = value.roundToInt().coerceIn(1, 200))) })
+                        }
+                        GalleryTextButton(onClick = { showAdvancedProtection = !showAdvancedProtection }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (showAdvancedProtection) "Hide advanced" else "Show advanced",
+                                color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                        }
+                        if (showAdvancedProtection) {
                         SettingsSectionTitle("Detection sensitivity · ${"%.2f".format(playerPreferences.smartProtectionConfidence)}")
                         GallerySlider(value = playerPreferences.smartProtectionConfidence, onValueChange = { value ->
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionConfidence = ((value * 100).roundToInt() / 100f).coerceIn(0.4f, 0.99f)))
@@ -6676,37 +6671,31 @@ private fun GallerySettingsDialog(
                         Text("Minimum score for a detection to be censored. The default 0.60 is a test value, not a tuned result. "
                             + "PuryFi's own model drops anything below 0.40, so lower settings have no effect. Raise it if harmless areas get covered; lower it if real detections are missed.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        HorizontalDivider(Modifier.padding(top = 10.dp))
-                        TextButton(onClick = { showAdvancedAiSettings = !showAdvancedAiSettings },
-                            modifier = Modifier.fillMaxWidth()) {
-                            Text(if (showAdvancedAiSettings) "Advanced AI Settings  /  Hide" else "Advanced AI Settings  /  Show")
-                        }
-                        if (showAdvancedAiSettings) {
-                            SettingsSectionTitle("Frame sampling", "Sampling is aligned to the video timeline. Slow inference skips stale frames instead of building a queue; the same saved cadence is used by regular playback and Shorts.")
-                            Text("Face padding · ${playerPreferences.smartProtectionFacePadding}%", style = MaterialTheme.typography.bodySmall)
-                            GallerySlider(value = playerPreferences.smartProtectionFacePadding.toFloat(), onValueChange = {
-                                onSavePlayerPreferences(playerPreferences.copy(smartProtectionFacePadding = it.roundToInt().coerceIn(0, 50)))
-                            }, valueRange = 0f..50f)
-                            Text("Body padding · ${playerPreferences.smartProtectionBodyPadding}%", style = MaterialTheme.typography.bodySmall)
-                            GallerySlider(value = playerPreferences.smartProtectionBodyPadding.toFloat(), onValueChange = {
-                                onSavePlayerPreferences(playerPreferences.copy(smartProtectionBodyPadding = it.roundToInt().coerceIn(0, 50)))
-                            }, valueRange = 0f..50f)
-                            val samplingOptions = listOf(
-                                -1 to "Adaptive", 50 to "50 ms", 100 to "100 ms", 150 to "150 ms", 200 to "200 ms", 250 to "250 ms",
-                                300 to "300 ms", 400 to "400 ms", 500 to "500 ms", 750 to "750 ms", 1000 to "1 s", 0 to "Every frame"
-                            )
-                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                samplingOptions.forEach { (interval, label) ->
-                                    FilterChip(selected = playerPreferences.smartProtectionSamplingIntervalMs == interval,
-                                        onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionSamplingIntervalMs = interval)) },
-                                        label = { Text(label) })
-                                }
+                        SettingsSectionTitle("Face and body padding", "Expand the detected area around faces and bodies.")
+                        Text("Face padding � ${playerPreferences.smartProtectionFacePadding}%", style = MaterialTheme.typography.bodySmall)
+                        GallerySlider(value = playerPreferences.smartProtectionFacePadding.toFloat(), onValueChange = {
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionFacePadding = it.roundToInt().coerceIn(0, 50)))
+                        }, valueRange = 0f..50f)
+                        Text("Body padding � ${playerPreferences.smartProtectionBodyPadding}%", style = MaterialTheme.typography.bodySmall)
+                        GallerySlider(value = playerPreferences.smartProtectionBodyPadding.toFloat(), onValueChange = {
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionBodyPadding = it.roundToInt().coerceIn(0, 50)))
+                        }, valueRange = 0f..50f)
+                        SettingsSectionTitle("Frame sampling", "How often frames are analysed. Slow inference skips stale frames instead of building a queue.")
+                        val samplingOptions = listOf(
+                            -1 to "Adaptive", 50 to "50 ms", 100 to "100 ms", 150 to "150 ms", 200 to "200 ms", 250 to "250 ms",
+                            300 to "300 ms", 400 to "400 ms", 500 to "500 ms", 750 to "750 ms", 1000 to "1 s", 0 to "Every frame"
+                        )
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            samplingOptions.forEach { (interval, label) ->
+                                GalleryChip(selected = playerPreferences.smartProtectionSamplingIntervalMs == interval,
+                                    onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionSamplingIntervalMs = interval)) },
+                                    label = { Text(label) })
                             }
-                            Text("Adaptive mode reduces capture resolution when inference is slow and adjusts the timeline interval to detector latency. All capture sizes preserve the source frame aspect ratio; YOLO preprocessing letterboxes portrait and landscape frames before inference.",
-                                Modifier.padding(top = 5.dp), style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        Text("Adaptive mode reduces capture resolution when inference is slow and adjusts the timeline interval to detector latency.",
+                            Modifier.padding(top = 5.dp), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                     "protection_lock" -> {
@@ -6737,14 +6726,14 @@ private fun GallerySettingsDialog(
                         SettingsSectionTitle("Feed")
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             listOf(15000L to "15 sec", 30000L to "30 sec", 60000L to "1 min", Long.MAX_VALUE to "Any").forEach { (duration, title) ->
-                                FilterChip(selected = shortsPreferences.maxDurationMs == duration,
+                                GalleryChip(selected = shortsPreferences.maxDurationMs == duration,
                                     onClick = { onSaveShortsPreferences(shortsPreferences.copy(maxDurationMs = duration)) }, label = { Text(title) })
                             }
                         }
                         SettingsSectionTitle("Orientation")
                         Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             listOf("VERTICAL" to "Vertical", "HORIZONTAL" to "Horizontal", "BOTH" to "Both").forEach { (value, title) ->
-                                FilterChip(selected = shortsPreferences.orientation == value,
+                                GalleryChip(selected = shortsPreferences.orientation == value,
                                     onClick = { onSaveShortsPreferences(shortsPreferences.copy(orientation = value)) }, label = { Text(title) })
                             }
                         }
@@ -6752,13 +6741,13 @@ private fun GallerySettingsDialog(
                         val active = resolutionFilterSet(shortsPreferences.resolutionFilters)
                         Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             listOf(ResolutionFilter.HD to "HD", ResolutionFilter.FULL_HD to "Full HD", ResolutionFilter.UHD to "UHD").forEach { (level, title) ->
-                                FilterChip(selected = level in active, onClick = {
+                                GalleryChip(selected = level in active, onClick = {
                                     val next = if (level in active) active - level else active + level
                                     onSaveShortsPreferences(shortsPreferences.copy(resolutionFilters = next.joinToString("|") { it.name }))
                                 }, label = { Text(title) })
                             }
                         }
-                        if (active.isNotEmpty()) TextButton(onClick = { onSaveShortsPreferences(shortsPreferences.copy(resolutionFilters = "")) }) { Text("Clear resolution filters") }
+                        if (active.isNotEmpty()) GalleryTextButton(onClick = { onSaveShortsPreferences(shortsPreferences.copy(resolutionFilters = "")) }) { Text("Clear resolution filters") }
                         SettingsSectionTitle("Playback")
                         SettingsSwitchCard("Exclude watched", "Hide watched videos in a new session.", Icons.Default.PlayArrow, shortsPreferences.excludeWatched) {
                             onSaveShortsPreferences(shortsPreferences.copy(excludeWatched = it)) }
@@ -6766,11 +6755,11 @@ private fun GallerySettingsDialog(
                             onSaveShortsPreferences(shortsPreferences.copy(shuffle = it)) }
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             listOf("FIT" to "Fit", "STRETCH" to "Stretch").forEach { (value, title) ->
-                                FilterChip(selected = shortsPreferences.scaling == value,
+                                GalleryChip(selected = shortsPreferences.scaling == value,
                                     onClick = { onSaveShortsPreferences(shortsPreferences.copy(scaling = value)) }, label = { Text(title) })
                             }
                         }
-                        OutlinedButton(onClick = onOpenShorts, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                        GalleryButton(onClick = onOpenShorts, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
                             Text("Open Shorts folder and tag filters")
                         }
                     }
@@ -6778,16 +6767,16 @@ private fun GallerySettingsDialog(
                         SettingsSectionTitle("Backup and restore", "Back up and restore your tags and all customized app settings and preferences, including appearance, playback, library, filters and other configurations.")
                         Text("Video fingerprints help restored tag assignments follow files that have moved.", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        OutlinedButton(onClick = onExportTags, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Export tag backup") }
-                        OutlinedButton(onClick = onImportTags, modifier = Modifier.fillMaxWidth()) { Text("Restore tag backup") }
+                        GalleryButton(onClick = onExportTags, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Export tag backup") }
+                        GalleryButton(onClick = onImportTags, modifier = Modifier.fillMaxWidth()) { Text("Restore tag backup") }
                     }
                     "duplicates" -> {
                         SettingsSectionTitle("Duplicate cleanup", "Find exact matches, then review before removing files.")
-                        OutlinedButton(onClick = onFindDuplicates, enabled = !isFindingDuplicates, modifier = Modifier.fillMaxWidth()) {
+                        GalleryButton(onClick = onFindDuplicates, enabled = !isFindingDuplicates, modifier = Modifier.fillMaxWidth()) {
                             Text(if (isFindingDuplicates) "Checking duplicates…" else "Review exact duplicates")
                         }
                         SettingsSectionTitle("Hidden videos")
-                        OutlinedButton(onClick = onManageHiddenVideos, modifier = Modifier.fillMaxWidth()) { Text("Manage hidden videos · $hiddenVideoCount") }
+                        GalleryButton(onClick = onManageHiddenVideos, modifier = Modifier.fillMaxWidth()) { Text("Manage hidden videos · $hiddenVideoCount") }
                     }
                     "diagnostics" -> {
                         SettingsSectionTitle("On-device reports", "Crash reports and diagnostic events are stored only in this app's private storage. Nothing is uploaded automatically.")
@@ -6798,23 +6787,23 @@ private fun GallerySettingsDialog(
                         }
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             listOf("ALL" to "All", "CRASH" to "Crashes", "ERROR" to "Errors", "WARNING" to "Warnings", "INFORMATION" to "Info")
-                                .forEach { (value, label) -> FilterChip(selected = diagnosticSeverity == value,
+                                .forEach { (value, label) -> GalleryChip(selected = diagnosticSeverity == value,
                                     onClick = { diagnosticSeverity = value }, label = { Text(label) }) }
                         }
                         OutlinedTextField(value = diagnosticFeatureSearch, onValueChange = { diagnosticFeatureSearch = it },
                             modifier = Modifier.fillMaxWidth().padding(top = 5.dp), singleLine = true,
                             label = { Text("Filter by feature") }, placeholder = { Text("Downloads, Browser, Player…") })
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            TextButton(onClick = {
+                            GalleryTextButton(onClick = {
                                 coroutineScope.launch { diagnosticEvents = withContext(Dispatchers.IO) { AppDiagnostics.load(context) } }
                             }) { Icon(Icons.Default.Refresh, null); Text("Refresh") }
-                            TextButton(onClick = {
+                            GalleryTextButton(onClick = {
                                 runCatching { context.startActivity(Intent.createChooser(AppDiagnostics.exportIntent(context, diagnosticEvents), "Share diagnostic reports")) }
                                     .onFailure { Toast.makeText(context, "Could not open sharing options.", Toast.LENGTH_SHORT).show() }
                             }, enabled = diagnosticEvents.isNotEmpty()) { Text("Export all (${diagnosticEvents.size})") }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            TextButton(onClick = { confirmClearDiagnostics = true }, enabled = diagnosticEvents.isNotEmpty()) {
+                            GalleryTextButton(onClick = { confirmClearDiagnostics = true }, enabled = diagnosticEvents.isNotEmpty()) {
                                 Icon(Icons.Default.DeleteOutline, null); Text("Clear all")
                             }
                         }
@@ -6853,7 +6842,7 @@ private fun GallerySettingsDialog(
                 }
             }
                 if (page != null && page != "tagsNested") Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = { onPageChange(null) }) { Text("Back to settings") }
+                    GalleryTextButton(onClick = { onPageChange(null) }) { Text("Back to settings") }
                 }
             }
     }
@@ -6865,28 +6854,28 @@ private fun GallerySettingsDialog(
             } },
             confirmButton = {
                 Row {
-                    TextButton(onClick = {
+                    GalleryTextButton(onClick = {
                         val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                         clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Gallery diagnostic report", AppDiagnostics.format(event)))
                         Toast.makeText(context, "Report copied.", Toast.LENGTH_SHORT).show()
                     }) { Text("Copy") }
-                    TextButton(onClick = {
+                    GalleryTextButton(onClick = {
                         runCatching { context.startActivity(Intent.createChooser(AppDiagnostics.shareIntent(event), "Share diagnostic report")) }
                             .onFailure { Toast.makeText(context, "Could not open sharing options.", Toast.LENGTH_SHORT).show() }
                     }) { Text("Share") }
-                    TextButton(onClick = { selectedDiagnostic = null }) { Text("Done") }
+                    GalleryTextButton(onClick = { selectedDiagnostic = null }) { Text("Done") }
                 }
             })
     }
     if (confirmClearDiagnostics) AlertDialog(onDismissRequest = { confirmClearDiagnostics = false },
         title = { Text("Clear diagnostic reports?") },
         text = { Text("This permanently deletes saved diagnostic events from this device.") },
-        confirmButton = { TextButton(onClick = {
+        confirmButton = { GalleryTextButton(onClick = {
             confirmClearDiagnostics = false
             coroutineScope.launch(Dispatchers.IO) { AppDiagnostics.clear(context) }
             diagnosticEvents = emptyList()
         }) { Text("Clear") } },
-        dismissButton = { TextButton(onClick = { confirmClearDiagnostics = false }) { Text("Cancel") } })
+        dismissButton = { GalleryTextButton(onClick = { confirmClearDiagnostics = false }) { Text("Cancel") } })
     if (showUnlockConfirmation) {
         AlertDialog(onDismissRequest = { if (!unlockInProgress) { showUnlockConfirmation = false; unlockPassword = "" } },
             title = { Text("Unlock Smart Protection?") },
@@ -6897,14 +6886,14 @@ private fun GallerySettingsDialog(
                     visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
                 smartProtectionLockMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             } },
-            confirmButton = { TextButton(enabled = unlockPassword.isNotEmpty() && !unlockInProgress, onClick = {
+            confirmButton = { GalleryTextButton(enabled = unlockPassword.isNotEmpty() && !unlockInProgress, onClick = {
                 unlockInProgress = true
                 onUnlockProtectionLock(unlockPassword) { unlocked ->
                     unlockInProgress = false
                     if (unlocked) { showUnlockConfirmation = false; unlockPassword = "" }
                 }
             }) { Text(if (unlockInProgress) "Checking..." else "Unlock") } },
-            dismissButton = { TextButton(enabled = !unlockInProgress, onClick = { showUnlockConfirmation = false; unlockPassword = "" }) { Text("Keep locked") } })
+            dismissButton = { GalleryTextButton(enabled = !unlockInProgress, onClick = { showUnlockConfirmation = false; unlockPassword = "" }) { Text("Keep locked") } })
     }
 
 }
@@ -6982,7 +6971,7 @@ private fun LockedProtectionPanel(lock: SmartProtectionLockEntity, message: Stri
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Text("Smart Protection is locked", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(timerText, style = MaterialTheme.typography.bodyMedium)
-            Text("$allCategories � $style", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            Text("$allCategories \u00b7 $style", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             Text("The saved categories, threshold, censor style and image are enforced in the regular player and Shorts. Settings changes cannot replace this protection until it expires or is unlocked.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
