@@ -5836,11 +5836,28 @@ private fun SettingsDivider() {
     HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.30f))
 }
 
+private fun settingsRowIcon(title: String, locked: Boolean): ImageVector = when (title) {
+    "Library & folders" -> Icons.Default.Folder
+    "Tags", "Backup" -> if (title == "Tags") Icons.Default.Label else Icons.Default.Backup
+    "Duplicates" -> Icons.Default.FileCopy
+    "Appearance" -> Icons.Default.Palette
+    "Player" -> Icons.Default.PlayCircle
+    "Smart Protection" -> Icons.Default.Shield
+    "Protection Lock" -> if (locked) HeartLockLockedIcon else HeartLockOpenIcon
+    "Shorts" -> Icons.Default.VideoLibrary
+    "Diagnostics & Crash Reports" -> Icons.Default.BugReport
+    else -> Icons.Default.Settings
+}
+
 @Composable
-private fun SettingsRow(title: String, subtitle: String, onClick: () -> Unit) {
+private fun SettingsRow(title: String, subtitle: String, locked: Boolean = false, onClick: () -> Unit) {
     Surface(onClick = onClick, modifier = Modifier.fillMaxWidth(), color = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onSurface) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(settingsRowIcon(title, locked), contentDescription = null,
+                tint = if (locked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.bodyLarge)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -6272,7 +6289,7 @@ private fun GallerySettingsDialog(
                     SettingsGroupCard {
                         protectionAndShorts.forEachIndexed { index, (title, subtitle) ->
                             if (index > 0) SettingsDivider()
-                            SettingsRow(title, subtitle) { openRoute(title) }
+                            SettingsRow(title, subtitle, locked = title == "Protection Lock" && smartProtectionLock?.active == true) { openRoute(title) }
                         }
                     }
                 }
@@ -7033,7 +7050,7 @@ private fun ProtectionLockedScreen(lock: SmartProtectionLockEntity, message: Str
                     topLeft = Offset(inset, inset), size = arcSize, style = Stroke(width = strokePx, cap = StrokeCap.Round))
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Icon(Icons.Default.Lock, contentDescription = null, tint = colors.primary, modifier = Modifier.size(26.dp))
+                Icon(HeartLockLockedIcon, contentDescription = null, tint = colors.primary, modifier = Modifier.size(30.dp))
                 Text(timeText, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold,
                     color = colors.onSurface)
                 Text("remaining", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
