@@ -6511,6 +6511,7 @@ private fun GallerySettingsDialog(
                             val blurAndPixel = (playerPreferences.smartProtectionBlurIntensity + playerPreferences.smartProtectionPixelIntensity) / 2
                             CompactSliderRow(label = "Blur & pixelation", valueText = "$blurAndPixel",
                                 value = blurAndPixel.toFloat(), valueRange = 1f..200f,
+                                fill = MaterialTheme.colorScheme.primary,
                                 onValueChange = { value ->
                                     val level = value.roundToInt().coerceIn(1, 200)
                                     onSavePlayerPreferences(playerPreferences.copy(
