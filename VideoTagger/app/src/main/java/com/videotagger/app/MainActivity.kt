@@ -6902,6 +6902,31 @@ private fun GallerySettingsDialog(
 }
 
 
+private val LockInputBackground = Color(0xFF191F1B)
+private val LockBorder = Color(0xFF303A32)
+
+private fun lockedProtectionSummary(lock: SmartProtectionLockEntity): String {
+    val configuration = runCatching { JSONObject(lock.configurationJson) }.getOrNull()
+    val categories = listOf(
+        "Anus" to "protectAnus", "Nude breasts" to "protectNudeBreasts", "Nipple" to "protectNipple",
+        "Penis" to "protectPenis", "Vagina" to "protectVagina", "Face" to "protectFace"
+    ).filter { (_, key) -> configuration?.optBoolean(key, false) == true }.joinToString(", ").ifBlank { "Safe fallback" }
+    val puryFiLabels = runCatching {
+        PuryFiCategories.parse(configuration?.optString("smartProtectionPuryFiCategories").orEmpty())
+    }.getOrDefault(emptySet())
+    val puryFiCategories = puryFiLabels.map { it.replace('_', ' ').replaceFirstChar(Char::uppercase) }
+    val faceTypes = buildList {
+        if (configuration?.optBoolean("protectFemaleFace", false) == true) add("Female face")
+        if (configuration?.optBoolean("protectMaleFace", false) == true) add("Male face")
+    }
+    val allCategories = (categories.takeUnless { it == "Safe fallback" }?.split(", ").orEmpty() + puryFiCategories + faceTypes)
+        .distinct().joinToString(", ").ifBlank { "Safe fallback" }
+    val style = when (configuration?.optString("smartProtectionCensorStyle")) {
+        "BLUR" -> "Blur"; "PIXELATE" -> "Pixelation"; "CUSTOM_IMAGE" -> "Custom image"; else -> "Solid"
+    }
+    return "$allCategories \u00b7 $style"
+}
+
 @Composable
 private fun ProtectionLockSetup(
     durationMs: Long, onDurationChange: (Long) -> Unit,
