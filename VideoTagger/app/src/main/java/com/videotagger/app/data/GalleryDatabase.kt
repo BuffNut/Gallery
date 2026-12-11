@@ -149,7 +149,7 @@ data class GalleryPreferencesEntity(
     val thumbnailSizeDp: Int = 96,
     val gridSpacingDp: Int = 6,
     val thumbnailRadiusDp: Int = 12,
-    val accentName: String = "Teal",
+    val accentName: String = "Emerald",
     val amoledBlack: Boolean = false,
     val density: String = "COMFORTABLE"
 )

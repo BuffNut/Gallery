@@ -60,6 +60,9 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -922,13 +925,17 @@ class MainActivity : ComponentActivity() {
                 colorScheme = darkColorScheme(
                     primary = accent, onPrimary = if (accent.luminance() > 0.5f) Color(0xFF0E100F) else Color.White,
                     primaryContainer = lerp(accentSurface, accent, 0.22f), onPrimaryContainer = lerp(accent, Color.White, 0.35f),
-                    secondary = Color(0xFFB7B5C4), onSecondary = Color(0xFF25242B),
-                    secondaryContainer = Color(0xFF29272F), onSecondaryContainer = Color(0xFFE7E3EC),
+                    secondary = Color(0xFFA3ADA5), onSecondary = Color(0xFF101311),
+                    secondaryContainer = Color(0xFF222923), onSecondaryContainer = Color(0xFFF1F4F1),
                     tertiary = Color(0xFFE8C86F), onTertiary = Color(0xFF30280F),
-                    background = if (galleryPreferences.amoledBlack) Color.Black else Color(0xFF101114), onBackground = Color(0xFFECEEF7),
-                    surface = if (galleryPreferences.amoledBlack) Color.Black else Color(0xFF191A1F), onSurface = Color(0xFFECEEF7),
-                    surfaceVariant = if (galleryPreferences.amoledBlack) Color(0xFF111111) else Color(0xFF22242B), onSurfaceVariant = Color(0xFFB7BBC8),
-                    outline = Color(0xFF30323A), error = Color(0xFFF2A5A9),
+                    background = if (galleryPreferences.amoledBlack) Color.Black else Color(0xFF101311), onBackground = Color(0xFFF1F4F1),
+                    surface = if (galleryPreferences.amoledBlack) Color.Black else Color(0xFF191E1B), onSurface = Color(0xFFF1F4F1),
+                    surfaceVariant = if (galleryPreferences.amoledBlack) Color(0xFF111111) else Color(0xFF222923), onSurfaceVariant = Color(0xFFA3ADA5),
+                    surfaceContainerLowest = Color(0xFF0E110F), surfaceContainerLow = Color(0xFF151A17),
+                    surfaceContainer = if (galleryPreferences.amoledBlack) Color(0xFF0B0D0C) else Color(0xFF191E1B),
+                    surfaceContainerHigh = if (galleryPreferences.amoledBlack) Color(0xFF141816) else Color(0xFF222923),
+                    surfaceContainerHighest = Color(0xFF2A332C),
+                    outline = Color(0xFF303A32), outlineVariant = Color(0xFF303A32), error = Color(0xFFF2A5A9),
                     onError = Color(0xFF42191B), surfaceTint = accent
                 ),
                 shapes = MaterialTheme.shapes.copy(
@@ -5869,17 +5876,15 @@ private fun CompactSliderRow(label: String, valueText: String, value: Float, val
 
 /** Predefined accent colors, stored by name. A custom color is stored as "custom:RRGGBB". */
 private val GalleryAccentOptions = listOf(
-    "Teal" to Color(0xFF5FD0BE),
+    "Emerald" to Color(0xFF54B879),
     "Orange" to Color(0xFFF08A3C),
-    "Blue" to Color(0xFF4C8BF5),
     "Yellow" to Color(0xFFE9B949),
-    "Green" to Color(0xFF7DB35A),
+    "Blue" to Color(0xFF4C8BF5),
     "Red" to Color(0xFFE5624F),
     "Rose" to Color(0xFFE783AD),
-    "Cyan" to Color(0xFF4FC3F7),
 )
 private const val CustomAccentPrefix = "custom:"
-private val DefaultAccentColor = Color(0xFF5FD0BE)
+private val DefaultAccentColor = Color(0xFF54B879)
 
 private fun isValidAccentName(name: String): Boolean =
     name in GalleryAccentOptions.map { it.first } ||
@@ -6181,6 +6186,7 @@ private fun GallerySettingsDialog(
                         Modifier.align(Alignment.CenterEnd)) { settingsSearchOpen = !settingsSearchOpen }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.48f))
+            val activeLock = smartProtectionLock?.takeIf { it.active && (page == "protection" || page == "protection_lock") }
             if (page == null) Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
                 if (settingsSearchOpen) OutlinedTextField(value = settingsSearchQuery, onValueChange = { settingsSearchQuery = it },
                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp), singleLine = true,
@@ -6283,6 +6289,9 @@ private fun GallerySettingsDialog(
                     Text("No settings match your search.", Modifier.padding(vertical = 22.dp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+            } else if (activeLock != null) {
+                ProtectionLockedScreen(activeLock, smartProtectionLockMessage,
+                    onUnlock = { showUnlockConfirmation = true }, modifier = Modifier.fillMaxWidth().weight(1f))
             } else Column(Modifier.fillMaxWidth().weight(1f)) {
                 if (page == "protection") SmartProtectionSamplePreview(previewPlayerPreferences)
                 Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
@@ -6696,10 +6705,7 @@ private fun GallerySettingsDialog(
                         }
                     }
                     "protection_lock" -> {
-                        if (smartProtectionLock?.active == true) {
-                            LockedProtectionPanel(smartProtectionLock, smartProtectionLockMessage,
-                                onUnlock = { showUnlockConfirmation = true })
-                        } else {
+                        run {
                             SettingsSectionTitle("Protection Lock", "Freeze the current Smart Protection configuration for a timed session.")
                             ProtectionLockSetup(
                                 durationMs = lockDurationMs, onDurationChange = { lockDurationMs = it },
@@ -6941,11 +6947,11 @@ private fun ProtectionLockSetup(
     }
 }
 
-@Composable
-private fun LockedProtectionPanel(lock: SmartProtectionLockEntity, message: String?, onUnlock: () -> Unit) {
-    val remaining = lock.remainingMs.coerceAtLeast(0L)
-    val timerText = "${if (lock.timerMode == "GLOBAL") "Global timer" else "In-app timer"} - ${"%02d:%02d:%02d".format((remaining + 999L) / 3_600_000L, ((remaining + 999L) / 60_000L) % 60, ((remaining + 999L) / 1000L) % 60)} remaining"
-    val configuration = remember(lock.configurationJson) { runCatching { JSONObject(lock.configurationJson) }.getOrNull() }
+private val LockInputBackground = Color(0xFF191F1B)
+private val LockBorder = Color(0xFF303A32)
+
+private fun lockedProtectionSummary(lock: SmartProtectionLockEntity): String {
+    val configuration = runCatching { JSONObject(lock.configurationJson) }.getOrNull()
     val categories = listOf(
         "Anus" to "protectAnus", "Nude breasts" to "protectNudeBreasts", "Nipple" to "protectNipple",
         "Penis" to "protectPenis", "Vagina" to "protectVagina", "Face" to "protectFace"
@@ -6963,16 +6969,136 @@ private fun LockedProtectionPanel(lock: SmartProtectionLockEntity, message: Stri
     val style = when (configuration?.optString("smartProtectionCensorStyle")) {
         "BLUR" -> "Blur"; "PIXELATE" -> "Pixelation"; "CUSTOM_IMAGE" -> "Custom image"; else -> "Solid"
     }
-    Surface(Modifier.fillMaxWidth().padding(top = 10.dp), shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text("Smart Protection is locked", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text(timerText, style = MaterialTheme.typography.bodyMedium)
-            Text("$allCategories \u00b7 $style", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-            Text("The saved categories, threshold, censor style and image are enforced in the regular player and Shorts. Settings changes cannot replace this protection until it expires or is unlocked.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-            OutlinedButton(onClick = onUnlock, modifier = Modifier.fillMaxWidth()) { Text("Unlock early with password") }
+    return "$allCategories \u00b7 $style"
+}
+
+@Composable
+private fun ProtectionLockSetup(
+    durationMs: Long, onDurationChange: (Long) -> Unit,
+    timerMode: String, onTimerModeChange: (String) -> Unit,
+    password: String, onPasswordChange: (String) -> Unit,
+    confirmation: String, onConfirmationChange: (String) -> Unit,
+    enabled: Boolean, starting: Boolean, onStart: () -> Unit
+) {
+    val durations = listOf(15L to "15 min", 30L to "30 min", 60L to "1 hour", 120L to "2 hours", 240L to "4 hours", 480L to "8 hours", 1440L to "24 hours")
+    val colors = MaterialTheme.colorScheme
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = LockInputBackground, unfocusedContainerColor = LockInputBackground,
+        disabledContainerColor = LockInputBackground,
+        focusedBorderColor = colors.primary, unfocusedBorderColor = LockBorder,
+        focusedLabelColor = colors.primary, unfocusedLabelColor = colors.onSurfaceVariant,
+        focusedTextColor = colors.onSurface, unfocusedTextColor = colors.onSurface,
+        cursorColor = colors.primary, errorBorderColor = colors.error,
+    )
+    val disabledReason = when {
+        !enabled -> "Enable at least one PuryFi or face category before starting a lock."
+        password.isEmpty() -> "Enter a password to unlock Smart Protection."
+        password != confirmation -> "Confirm the same password to enable the lock."
+        else -> null
+    }
+    val canStart = enabled && password.isNotEmpty() && password == confirmation
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SettingsSectionLabel("Duration")
+        durations.chunked(4).forEach { rowItems ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                rowItems.forEach { (minutes, label) ->
+                    val value = minutes * 60_000L
+                    GalleryChip(selected = durationMs == value, onClick = { onDurationChange(value) },
+                        label = { Text(label, maxLines = 1, style = MaterialTheme.typography.labelMedium) },
+                        modifier = Modifier.weight(1f))
+                }
+                repeat(4 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+        SettingsSectionLabel("Timer")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LockTimerModeCard("While app is open", "Counts only while Gallery is open.",
+                selected = timerMode == "IN_APP", modifier = Modifier.weight(1f)) { onTimerModeChange("IN_APP") }
+            LockTimerModeCard("Real time", "Keeps counting when the app is closed.",
+                selected = timerMode == "GLOBAL", modifier = Modifier.weight(1f)) { onTimerModeChange("GLOBAL") }
+        }
+        SettingsSectionLabel("Password")
+        OutlinedTextField(value = password, onValueChange = onPasswordChange, modifier = Modifier.fillMaxWidth(),
+            label = { Text("Unlock password") },
+            supportingText = { Text("Only a salted hash is saved. You need it to unlock early.") },
+            singleLine = true, shape = RoundedCornerShape(14.dp), colors = fieldColors,
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+        OutlinedTextField(value = confirmation, onValueChange = onConfirmationChange, modifier = Modifier.fillMaxWidth(),
+            label = { Text("Confirm password") }, singleLine = true, shape = RoundedCornerShape(14.dp), colors = fieldColors,
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+            isError = confirmation.isNotEmpty() && confirmation != password)
+        disabledReason?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
+        GalleryButton(onClick = onStart, primary = true, enabled = canStart && !starting,
+            modifier = Modifier.fillMaxWidth().alpha(if (canStart && !starting) 1f else 0.45f).padding(top = 4.dp)) {
+            Text(if (starting) "Saving lock..." else "Start lock", style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+@Composable
+private fun LockTimerModeCard(title: String, subtitle: String, selected: Boolean,
+    modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(onClick = onClick, modifier = modifier, shape = RoundedCornerShape(16.dp),
+        color = if (selected) colors.primary.copy(alpha = 0.12f) else LockInputBackground,
+        border = androidx.compose.foundation.BorderStroke(if (selected) 1.5.dp else 1.dp,
+            if (selected) colors.primary else LockBorder)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall,
+                color = if (selected) colors.primary else colors.onSurface)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
+    }
+}
+
+/** Full-screen countdown shown instead of Smart Protection settings while a lock is active. */
+@Composable
+private fun ProtectionLockedScreen(lock: SmartProtectionLockEntity, message: String?, onUnlock: () -> Unit,
+    modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val remaining = lock.remainingMs.coerceAtLeast(0L)
+    val total = lock.durationMs.coerceAtLeast(1L)
+    val progress = (remaining.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+    val seconds = (remaining + 999L) / 1000L
+    val timeText = "%02d:%02d:%02d".format(seconds / 3600L, (seconds / 60L) % 60L, seconds % 60L)
+    val summary = remember(lock.configurationJson) { lockedProtectionSummary(lock) }
+    val modeText = if (lock.timerMode == "GLOBAL") "Real-time timer" else "In-app timer"
+    Column(modifier.verticalScroll(rememberScrollState()).padding(top = 20.dp, bottom = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        Box(Modifier.size(236.dp), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.fillMaxSize()) {
+                val strokePx = 12.dp.toPx()
+                val inset = strokePx / 2f
+                val arcSize = Size(size.width - strokePx, size.height - strokePx)
+                drawArc(color = LockBorder, startAngle = -90f, sweepAngle = 360f, useCenter = false,
+                    topLeft = Offset(inset, inset), size = arcSize, style = Stroke(width = strokePx, cap = StrokeCap.Round))
+                drawArc(color = colors.primary, startAngle = -90f, sweepAngle = 360f * progress, useCenter = false,
+                    topLeft = Offset(inset, inset), size = arcSize, style = Stroke(width = strokePx, cap = StrokeCap.Round))
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Icon(Icons.Default.Lock, contentDescription = null, tint = colors.primary, modifier = Modifier.size(26.dp))
+                Text(timeText, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface)
+                Text("remaining", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Locked", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text("Smart Protection settings are hidden until the timer ends or you unlock early.",
+                style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
+        }
+        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = colors.surfaceContainer,
+            border = androidx.compose.foundation.BorderStroke(1.dp, LockBorder)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(modeText, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                Text(summary, style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
+            }
+        }
+        message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.error, textAlign = TextAlign.Center) }
+        GalleryButton(onClick = onUnlock, primary = true, modifier = Modifier.fillMaxWidth()) {
+            Text("Unlock now", style = MaterialTheme.typography.labelLarge)
         }
     }
 }
@@ -7302,6 +7428,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
     var autoDownloadLiked by remember { mutableStateOf(preferences.getBoolean("auto_like_download", false)) }
     var autoWifiOnly by remember { mutableStateOf(preferences.getBoolean("auto_wifi_only", true)) }
     var autoSkipDuplicates by remember { mutableStateOf(preferences.getBoolean("auto_skip_duplicates", true)) }
+    var toolbarAtTop by remember { mutableStateOf(preferences.getBoolean("toolbar_at_top", false)) }
     var webView by remember { mutableStateOf<WebView?>(null) }
     var downloadButtonPosition by remember {
         mutableStateOf(Offset(preferences.getFloat("download_button_x", 0.90f), preferences.getFloat("download_button_y", 0.88f)))
@@ -7349,6 +7476,30 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
         webView = null
         canGoBack = false
         canGoForward = false
+    }
+    fun closeAllBrowserTabs() {
+        tabs.forEach { tab ->
+            tab.webView?.let { view ->
+                runCatching {
+                    view.stopLoading()
+                    (view.parent as? android.view.ViewGroup)?.removeView(view)
+                    view.destroy()
+                }
+            }
+            tab.webView = null
+            tab.preview?.recycle()
+            tab.preview = null
+        }
+        tabs.clear()
+        val id = nextTabId++
+        tabs.add(GalleryBrowserTab(id, "https://www.google.com"))
+        activeTabId = id
+        address = "https://www.google.com"
+        addressDraft = address
+        webView = null
+        canGoBack = false
+        canGoForward = false
+        showTabSwitcher = false
     }
     LaunchedEffect(openRequest) {
         val target = openRequest ?: return@LaunchedEffect
@@ -7687,11 +7838,91 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
             activity?.window?.let { WindowCompat.setDecorFitsSystemWindows(it, true); WindowInsetsControllerCompat(it, it.decorView).show(WindowInsetsCompat.Type.systemBars()) }
         }
     }
+        val browserToolbar: @Composable () -> Unit = {
+        if (fullscreenVideoView == null) Row(Modifier.fillMaxWidth().then(if (toolbarAtTop) Modifier else Modifier.navigationBarsPadding()).padding(horizontal = 4.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+            if (addressFocused) IconButton(onClick = { focusManager.clearFocus(); addressFocused = false; webView?.clearFocus() }, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Default.ArrowBack, "Finish editing address")
+            } else {
+                IconButton(onClick = { webView?.stopLoading(); onClose() }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Close, "Return to Gallery") }
+                IconButton(onClick = { webView?.goBack() }, enabled = canGoBack, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.ChevronLeft, "Back") }
+                IconButton(onClick = { webView?.goForward() }, enabled = canGoForward, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.ChevronRight, "Forward") }
+            }
+            OutlinedTextField(value = addressDraft, onValueChange = { addressDraft = it }, singleLine = true,
+                modifier = Modifier.weight(1f).height(54.dp).animateContentSize().onFocusChanged { addressFocused = it.isFocused }, placeholder = { Text("Search or enter address", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                leadingIcon = { Icon(if (address.startsWith("https://")) Icons.Default.Lock else Icons.Default.Public,
+                    if (address.startsWith("https://")) "Secure connection" else "Connection", tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(19.dp)) },
+                trailingIcon = { if (addressDraft.isNotEmpty()) IconButton(onClick = { addressDraft = "" }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Clear address", modifier = Modifier.size(18.dp)) } },
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Go),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { navigate(addressDraft) }))
+            IconButton(onClick = { if (webView?.url == null) navigate(addressDraft) else webView?.reload() }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Refresh, "Reload") }
+            Surface(onClick = {
+                tabs.forEach { tab -> runCatching { tab.webView?.let { view ->
+                    if (view.width <= 0 || view.height <= 0) return@let
+                    val width = 320
+                    val height = 180
+                    val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
+                    val canvas = android.graphics.Canvas(bmp)
+                    canvas.scale(width.toFloat() / view.width, height.toFloat() / view.height)
+                    view.draw(canvas)
+                    tab.preview?.recycle()
+                    tab.preview = bmp
+                } } }
+                showTabSwitcher = true
+            }, modifier = Modifier.padding(horizontal = 2.dp).size(width = 34.dp, height = 28.dp),
+                shape = RoundedCornerShape(7.dp), color = Color.Transparent, border = androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant)) {
+                Box(contentAlignment = Alignment.Center) { Text(tabs.size.toString(), style = MaterialTheme.typography.labelMedium) }
+            }
+            Box {
+                var menu by remember { mutableStateOf(false) }
+                IconButton(onClick = { menu = true }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.MoreVert, "Browser menu") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Home") }, onClick = { menu = false; navigate("https://www.google.com") })
+                    DropdownMenuItem(text = { Text("New tab") }, onClick = {
+                        menu = false
+                        addBrowserTab()
+                    })
+                    DropdownMenuItem(text = { Text("Downloads") }, onClick = { menu = false; showDownloads = true })
+                    DropdownMenuItem(text = { Text("Download videos from X Likes") }, onClick = {
+                        menu = false
+                        val view = webView ?: return@DropdownMenuItem
+                        val currentHost = Uri.parse(view.url ?: address).host?.lowercase().orEmpty()
+                        if (currentHost !in setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com")) {
+                            Toast.makeText(context, "Open X and sign in first.", Toast.LENGTH_SHORT).show()
+                        } else view.evaluateJavascript(
+                            "(function(){var a=document.querySelector('[data-testid=AppTabBar_Profile_Link]');return a&&a.getAttribute('href')||''})()"
+                        ) { raw ->
+                            val path = runCatching { org.json.JSONArray("[$raw]").optString(0) }.getOrNull().orEmpty()
+                            val profileUri = runCatching { Uri.parse(if (path.startsWith("http")) path else "https://x.com/$path") }.getOrNull()
+                            val username = profileUri?.pathSegments?.firstOrNull()?.takeIf { it.matches(Regex("[A-Za-z0-9_]{1,15}")) }
+                            if (username == null) Toast.makeText(context, "Couldn't find your X profile. Open your profile, then retry.", Toast.LENGTH_LONG).show()
+                            else view.evaluateJavascript("sessionStorage.setItem('galleryCollectXLikes','1');location.href='https://x.com/'+encodeURIComponent(${org.json.JSONObject.quote(username)})+'/likes';", null)
+                        }
+                    })
+                    DropdownMenuItem(text = { Text(if (desktopSite) "Mobile site" else "Desktop site") }, onClick = {
+                        menu = false
+                        desktopSite = !desktopSite
+                        preferences.edit().putBoolean("desktop_site", desktopSite).apply()
+                        webView?.let { view ->
+                            applyBrowserMode(view, desktopSite)
+                            (view.url ?: address).takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                                ?.let(view::loadUrl)
+                        }
+                    })
+                    DropdownMenuItem(text = { Text("Find in page") }, onClick = { menu = false; showFindInPage = true })
+                    DropdownMenuItem(text = { Text("Browser settings") }, onClick = { menu = false; showBrowserSettings = true })
+                    DropdownMenuItem(text = { Text("Enter immersive mode") }, onClick = { menu = false; onImmersiveChange(true) })
+                    if (immersive) DropdownMenuItem(text = { Text("Exit immersive mode") }, onClick = { menu = false; onImmersiveChange(false) })
+                }
+            }
+        }
+        }
     Column(modifier.background(MaterialTheme.colorScheme.background)) {
         if (fullscreenVideoView == null && progress in 1..99) LinearProgressIndicator(progress = { progress / 100f }, Modifier.fillMaxWidth())
         if (fullscreenVideoView == null && detectedVideoCount + detectedStreamCount > 0) Text("$detectedVideoCount video element${if (detectedVideoCount == 1) "" else "s"} · $detectedStreamCount media request${if (detectedStreamCount == 1) "" else "s"} · streams are not verified yet",
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (toolbarAtTop) browserToolbar()
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
         val density = LocalDensity.current
         val downloadButtonSizePx = with(density) { 58.dp.roundToPx() }
@@ -8003,83 +8234,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 }
             }
         }
-        if (fullscreenVideoView == null) Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 4.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(0.dp)) {
-            if (addressFocused) IconButton(onClick = { focusManager.clearFocus(); addressFocused = false; webView?.clearFocus() }, modifier = Modifier.size(40.dp)) {
-                Icon(Icons.Default.ArrowBack, "Finish editing address")
-            } else {
-                IconButton(onClick = { webView?.stopLoading(); onClose() }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Close, "Return to Gallery") }
-                IconButton(onClick = { webView?.goBack() }, enabled = canGoBack, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.ChevronLeft, "Back") }
-                IconButton(onClick = { webView?.goForward() }, enabled = canGoForward, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.ChevronRight, "Forward") }
-            }
-            OutlinedTextField(value = addressDraft, onValueChange = { addressDraft = it }, singleLine = true,
-                modifier = Modifier.weight(1f).height(54.dp).animateContentSize().onFocusChanged { addressFocused = it.isFocused }, placeholder = { Text("Search or enter address", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                leadingIcon = { Icon(if (address.startsWith("https://")) Icons.Default.Lock else Icons.Default.Public,
-                    if (address.startsWith("https://")) "Secure connection" else "Connection", tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(19.dp)) },
-                trailingIcon = { if (addressDraft.isNotEmpty()) IconButton(onClick = { addressDraft = "" }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Clear address", modifier = Modifier.size(18.dp)) } },
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Go),
-                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { navigate(addressDraft) }))
-            IconButton(onClick = { if (webView?.url == null) navigate(addressDraft) else webView?.reload() }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Refresh, "Reload") }
-            Surface(onClick = {
-                tabs.forEach { tab -> runCatching { tab.webView?.let { view ->
-                    if (view.width <= 0 || view.height <= 0) return@let
-                    val width = 320
-                    val height = 180
-                    val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
-                    val canvas = android.graphics.Canvas(bmp)
-                    canvas.scale(width.toFloat() / view.width, height.toFloat() / view.height)
-                    view.draw(canvas)
-                    tab.preview?.recycle()
-                    tab.preview = bmp
-                } } }
-                showTabSwitcher = true
-            }, modifier = Modifier.padding(horizontal = 2.dp).size(width = 34.dp, height = 28.dp),
-                shape = RoundedCornerShape(7.dp), color = Color.Transparent, border = androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant)) {
-                Box(contentAlignment = Alignment.Center) { Text(tabs.size.toString(), style = MaterialTheme.typography.labelMedium) }
-            }
-            Box {
-                var menu by remember { mutableStateOf(false) }
-                IconButton(onClick = { menu = true }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.MoreVert, "Browser menu") }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("Home") }, onClick = { menu = false; navigate("https://www.google.com") })
-                    DropdownMenuItem(text = { Text("New tab") }, onClick = {
-                        menu = false
-                        addBrowserTab()
-                    })
-                    DropdownMenuItem(text = { Text("Downloads") }, onClick = { menu = false; showDownloads = true })
-                    DropdownMenuItem(text = { Text("Download videos from X Likes") }, onClick = {
-                        menu = false
-                        val view = webView ?: return@DropdownMenuItem
-                        val currentHost = Uri.parse(view.url ?: address).host?.lowercase().orEmpty()
-                        if (currentHost !in setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com")) {
-                            Toast.makeText(context, "Open X and sign in first.", Toast.LENGTH_SHORT).show()
-                        } else view.evaluateJavascript(
-                            "(function(){var a=document.querySelector('[data-testid=AppTabBar_Profile_Link]');return a&&a.getAttribute('href')||''})()"
-                        ) { raw ->
-                            val path = runCatching { org.json.JSONArray("[$raw]").optString(0) }.getOrNull().orEmpty()
-                            val profileUri = runCatching { Uri.parse(if (path.startsWith("http")) path else "https://x.com/$path") }.getOrNull()
-                            val username = profileUri?.pathSegments?.firstOrNull()?.takeIf { it.matches(Regex("[A-Za-z0-9_]{1,15}")) }
-                            if (username == null) Toast.makeText(context, "Couldn't find your X profile. Open your profile, then retry.", Toast.LENGTH_LONG).show()
-                            else view.evaluateJavascript("sessionStorage.setItem('galleryCollectXLikes','1');location.href='https://x.com/'+encodeURIComponent(${org.json.JSONObject.quote(username)})+'/likes';", null)
-                        }
-                    })
-                    DropdownMenuItem(text = { Text(if (desktopSite) "Mobile site" else "Desktop site") }, onClick = {
-                        menu = false
-                        desktopSite = !desktopSite
-                        preferences.edit().putBoolean("desktop_site", desktopSite).apply()
-                        webView?.let { view ->
-                            applyBrowserMode(view, desktopSite)
-                            (view.url ?: address).takeIf { it.startsWith("http://") || it.startsWith("https://") }
-                                ?.let(view::loadUrl)
-                        }
-                    })
-                    DropdownMenuItem(text = { Text("Find in page") }, onClick = { menu = false; showFindInPage = true })
-                    DropdownMenuItem(text = { Text("Browser settings") }, onClick = { menu = false; showBrowserSettings = true })
-                    DropdownMenuItem(text = { Text("Enter immersive mode") }, onClick = { menu = false; onImmersiveChange(true) })
-                    if (immersive) DropdownMenuItem(text = { Text("Exit immersive mode") }, onClick = { menu = false; onImmersiveChange(false) })
-                }
-            }
-        }
+        if (!toolbarAtTop) browserToolbar()
     }
     if (showTabSwitcher) Dialog(onDismissRequest = { showTabSwitcher = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize().padding(top = 28.dp), color = MaterialTheme.colorScheme.background,
@@ -8092,9 +8247,19 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                     }
                     IconButton(onClick = { showTabSwitcher = false }) { Icon(Icons.Default.Close, "Close overview") }
                 }
-                androidx.compose.animation.AnimatedVisibility(showTabSwitcher, enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut()) {
+                SettingsSectionLabel("Toolbar position")
+                AnimatedSegmentedControl(
+                    options = listOf(false to "Bottom", true to "Top"),
+                    selected = toolbarAtTop,
+                    onSelect = {
+                        toolbarAtTop = it
+                        preferences.edit().putBoolean("toolbar_at_top", it).apply()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Box(Modifier.weight(1f).fillMaxWidth()) {
                     androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-                        columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(155.dp),
+                        columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
                         modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(tabs.toList(), key = { it.id }) { tab ->
@@ -8106,7 +8271,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                 border = if (tab.id == activeTabId) androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
                                 color = if (tab.id == activeTabId) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
                                 Column {
-                                    Box(Modifier.fillMaxWidth().height(170.dp).background(Color(0xFF17181E)), contentAlignment = Alignment.Center) {
+                                    Box(Modifier.fillMaxWidth().height(170.dp).background(Color(0xFF191E1B)), contentAlignment = Alignment.Center) {
                                         tab.preview?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                                             ?: Icon(Icons.Default.Public, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                         IconButton(onClick = {
@@ -8134,6 +8299,9 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                             }
                         }
                     }
+                }
+                GalleryButton(onClick = { closeAllBrowserTabs() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    Text("Close all tabs")
                 }
             }
         }
