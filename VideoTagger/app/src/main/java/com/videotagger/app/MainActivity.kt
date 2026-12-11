@@ -6459,11 +6459,6 @@ private fun GallerySettingsDialog(
                             playerPreferences.smartProtectionEnabled) {
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionEnabled = it))
                         }
-                        SettingsSwitchCard("Protect faces", "Censor female and male faces found by the face detector.", Icons.Default.Shield,
-                            playerPreferences.protectFace) { enabled ->
-                            onSavePlayerPreferences(playerPreferences.copy(protectFace = enabled,
-                                protectFemaleFace = enabled, protectMaleFace = enabled))
-                        }
                         SettingsSwitchCard("Censor border",
                             "Outline face regions, or the visible edge of a custom censor image.",
                             Icons.Default.Shield, playerPreferences.smartProtectionBorderEnabled) {
@@ -6512,15 +6507,15 @@ private fun GallerySettingsDialog(
                             }
                         }
                         SettingsGroupCard {
-                            CompactSliderRow(label = "Blur", valueText = "${playerPreferences.smartProtectionBlurIntensity}",
-                                value = playerPreferences.smartProtectionBlurIntensity.toFloat(), valueRange = 1f..200f,
-                                fill = Color(0xFF4C8BF5),
-                                onValueChange = { value -> onSavePlayerPreferences(playerPreferences.copy(smartProtectionBlurIntensity = value.roundToInt().coerceIn(1, 200))) })
-                            SettingsDivider()
-                            CompactSliderRow(label = "Pixelation", valueText = "${playerPreferences.smartProtectionPixelIntensity}",
-                                value = playerPreferences.smartProtectionPixelIntensity.toFloat(), valueRange = 1f..200f,
-                                fill = Color(0xFFE9B949),
-                                onValueChange = { value -> onSavePlayerPreferences(playerPreferences.copy(smartProtectionPixelIntensity = value.roundToInt().coerceIn(1, 200))) })
+                            // One slider drives both blur and pixelation strength; each keeps its own saved value.
+                            val blurAndPixel = (playerPreferences.smartProtectionBlurIntensity + playerPreferences.smartProtectionPixelIntensity) / 2
+                            CompactSliderRow(label = "Blur & pixelation", valueText = "$blurAndPixel",
+                                value = blurAndPixel.toFloat(), valueRange = 1f..200f,
+                                onValueChange = { value ->
+                                    val level = value.roundToInt().coerceIn(1, 200)
+                                    onSavePlayerPreferences(playerPreferences.copy(
+                                        smartProtectionBlurIntensity = level, smartProtectionPixelIntensity = level))
+                                })
                         }
                         if (playerPreferences.smartProtectionCensorStyle == "CUSTOM_IMAGE") {
                         SettingsSectionTitle("Custom image censor", "Use a transparent sticker or image over each detected region. Images are copied into private app storage and remain on this device.")
