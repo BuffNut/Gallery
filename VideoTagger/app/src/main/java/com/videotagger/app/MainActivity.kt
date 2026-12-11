@@ -3787,6 +3787,7 @@ private fun VideoThumbnail(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun GallerySlider(
     value: Float,
@@ -9248,7 +9249,7 @@ private fun ShortsFeed(
                     ShortsGlassButton(Icons.Default.Add, if (queued) "Queued" else "Add to queue", enabled = !queued) {
                         onSetPendingQueue((pendingQueue + current).distinctBy { it.uri.toString() })
                     }
-                    ShortsGlassButton(if (shortsExpanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+                    ShortsGlassButton(if (shortsExpanded) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
                         if (shortsExpanded) "Hide player controls" else "Show player controls") {
                         shortsExpanded = !shortsExpanded
                     }
