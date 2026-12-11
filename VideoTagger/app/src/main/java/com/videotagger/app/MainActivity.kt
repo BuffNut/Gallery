@@ -5838,14 +5838,14 @@ private fun SettingsDivider() {
 
 private fun settingsRowIcon(title: String, locked: Boolean): ImageVector = when (title) {
     "Library & folders" -> Icons.Default.Folder
-    "Tags", "Backup" -> if (title == "Tags") Icons.Default.Label else Icons.Default.Backup
-    "Duplicates" -> Icons.Default.FileCopy
-    "Appearance" -> Icons.Default.Palette
-    "Player" -> Icons.Default.PlayCircle
+    "Tags" -> Icons.Default.Label
+    "Duplicates" -> Icons.Default.Search
+    "Appearance" -> Icons.Default.Tune
+    "Player" -> Icons.Default.PlayArrow
     "Smart Protection" -> Icons.Default.Shield
     "Protection Lock" -> if (locked) HeartLockLockedIcon else HeartLockOpenIcon
-    "Shorts" -> Icons.Default.VideoLibrary
-    "Diagnostics & Crash Reports" -> Icons.Default.BugReport
+    "Shorts" -> Icons.Default.Refresh
+    "Backup" -> Icons.Default.Download
     else -> Icons.Default.Settings
 }
 
