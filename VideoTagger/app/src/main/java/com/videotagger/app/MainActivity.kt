@@ -5907,21 +5907,18 @@ private fun GallerySettingsDialog(
         "protection" to "Smart Protection", "protection_lock" to "Protection Lock",
         "shorts" to "Shorts", "tags" to "Backup", "duplicates" to "Duplicates", "diagnostics" to "Diagnostics & Crash Reports")
     BackHandler(enabled = page != null) { onPageChange(null) }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxWidth().fillMaxHeight(0.92f).padding(horizontal = 14.dp).widthIn(max = 560.dp),
-            shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface,
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.38f))) {
+    BackHandler(enabled = page == null) { onDismiss() }
+    Surface(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
                 Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (page != null) IconButton(onClick = { onPageChange(null) }, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Default.ArrowBack, "Back to settings")
+                    IconButton(onClick = { if (page != null) onPageChange(null) else onDismiss() }, modifier = Modifier.size(38.dp)) {
+                        Icon(Icons.Default.ArrowBack, if (page != null) "Back to settings" else "Back")
                     }
                     Column(Modifier.weight(1f)) {
                         Text(page?.let { pageTitles[it] } ?: "Settings", style = MaterialTheme.typography.titleLarge)
                         if (page == null) Text("Make Gallery yours", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "Close settings") }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.48f))
             if (page == null) Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
@@ -6539,13 +6536,10 @@ private fun GallerySettingsDialog(
                 }
                 }
             }
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = { if (page != null) onPageChange(null) else onDismiss() }) {
-                        Text(if (page != null) "Back to settings" else "Done")
-                    }
+                if (page != null) Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { onPageChange(null) }) { Text("Back to settings") }
                 }
             }
-        }
     }
     selectedDiagnostic?.let { event ->
         AlertDialog(onDismissRequest = { selectedDiagnostic = null },
@@ -7707,7 +7701,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 }
             }
         }
-        if (fullscreenVideoView == null) Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically,
+        if (fullscreenVideoView == null) Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 4.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(0.dp)) {
             if (addressFocused) IconButton(onClick = { focusManager.clearFocus(); addressFocused = false; webView?.clearFocus() }, modifier = Modifier.size(40.dp)) {
                 Icon(Icons.Default.ArrowBack, "Finish editing address")
@@ -7723,8 +7717,8 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 trailingIcon = { if (addressDraft.isNotEmpty()) IconButton(onClick = { addressDraft = "" }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Clear address", modifier = Modifier.size(18.dp)) } },
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Go),
                 keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { navigate(addressDraft) }))
-            if (!addressFocused) IconButton(onClick = { if (webView?.url == null) navigate(addressDraft) else webView?.reload() }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Refresh, "Reload") }
-            if (!addressFocused) Surface(onClick = {
+            IconButton(onClick = { if (webView?.url == null) navigate(addressDraft) else webView?.reload() }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Refresh, "Reload") }
+            Surface(onClick = {
                 tabs.forEach { tab -> runCatching { tab.webView?.let { view ->
                     if (view.width <= 0 || view.height <= 0) return@let
                     val width = 320
@@ -7741,7 +7735,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                 shape = RoundedCornerShape(7.dp), color = Color.Transparent, border = androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant)) {
                 Box(contentAlignment = Alignment.Center) { Text(tabs.size.toString(), style = MaterialTheme.typography.labelMedium) }
             }
-            if (!addressFocused) Box {
+            Box {
                 var menu by remember { mutableStateOf(false) }
                 IconButton(onClick = { menu = true }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.MoreVert, "Browser menu") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -8540,6 +8534,17 @@ private fun PlayerControlAction(
 }
 
 @Composable
+private fun ShortsGlassButton(icon: ImageVector, description: String, enabled: Boolean = true,
+    tint: Color = Color.White, onClick: () -> Unit) {
+    Surface(onClick = onClick, enabled = enabled, shape = RoundedCornerShape(50), color = Color.Black.copy(alpha = 0.45f),
+        modifier = Modifier.size(46.dp)) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = description, tint = if (enabled) tint else tint.copy(alpha = 0.4f))
+        }
+    }
+}
+
+@Composable
 @OptIn(UnstableApi::class, ExperimentalMaterial3Api::class)
 private fun ShortsFeed(
     sources: List<FolderSource>,
@@ -8948,45 +8953,55 @@ private fun ShortsFeed(
                 }
             }
             if (controlsVisible) {
-                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.22f)))
-                Row(Modifier.fillMaxWidth().align(Alignment.TopCenter)
-                    .background(Color.Black.copy(alpha = 0.30f)).padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White) }
-                    Column(Modifier.weight(1f)) {
-                        Text("Shorts", color = Color.White, style = MaterialTheme.typography.titleMedium)
-                        Text("${activeIndex + 1} of ${shortsQueue.size}", color = Color.White.copy(alpha = 0.75f),
-                            style = MaterialTheme.typography.labelSmall)
-                    }
-                    IconButton(onClick = { shortsSessionTimerVisible = !shortsSessionTimerVisible }) {
-                        Icon(Icons.Default.Timer, contentDescription = if (shortsSessionTimerVisible) "Hide session timer" else "Show session timer",
-                            tint = if (shortsSessionTimerVisible) MaterialTheme.colorScheme.primary else Color.White)
-                    }
-                    IconButton(onClick = {
-                        onSavePlayerPreferences(playerPreferences.copy(smartProtectionEnabled = !playerPreferences.smartProtectionEnabled))
-                    }) { Icon(Icons.Default.Shield,
-                        contentDescription = if (playerPreferences.smartProtectionEnabled) "Disable Smart Protection" else "Enable Smart Protection",
-                        tint = if (playerPreferences.smartProtectionEnabled) MaterialTheme.colorScheme.primary else Color.White) }
-                    IconButton(onClick = { showQuickSettings = true }) { Icon(Icons.Default.Settings, contentDescription = "Shorts settings", tint = Color.White) }
-                }
                 val current = shortsQueue.getOrNull(activeIndex) ?: shortsQueue.first()
-                Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp),
-                    shape = RoundedCornerShape(18.dp), color = Color.Black.copy(alpha = 0.48f)) {
-                    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                        val currentTags = current.tagIds.mapNotNull { id -> tags.firstOrNull { it.id == id }?.name } +
-                            automaticTagLabels(current, galleryPreferences).sorted()
-                        if (playerPreferences.showPlayerFileName) Text(current.name, color = Color.White,
-                            style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (playerPreferences.showPlayerSourceFolder) Text(current.sourceName,
-                            color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (playerPreferences.showPlayerMetadata) Row(
-                            Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (current.width != null && current.height != null) PlayerInfoChip("${max(current.width, current.height)}p")
-                            if (current.size > 0) PlayerInfoChip(formatBytes(current.size))
-                            current.durationMs?.let { PlayerInfoChip(formatTime(it)) }
-                        }
+                val currentTags = current.tagIds.mapNotNull { id -> tags.firstOrNull { it.id == id }?.name } +
+                    automaticTagLabels(current, galleryPreferences).sorted()
+                val videoWidth = current.width
+                val videoHeight = current.height
+                val orientationLabel = when {
+                    videoWidth == null || videoHeight == null -> null
+                    videoHeight > videoWidth -> "Vertical"
+                    videoWidth > videoHeight -> "Horizontal"
+                    else -> "Square"
+                }
+                val resolutionLabel = if (videoWidth != null && videoHeight != null) "${minOf(videoWidth, videoHeight)}p" else null
+                Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ShortsGlassButton(Icons.Default.ArrowBack, "Back", onClick = onClose)
+                    Surface(shape = RoundedCornerShape(50), color = Color.Black.copy(alpha = 0.45f)) {
+                        Text("Shorts  ${activeIndex + 1} of ${shortsQueue.size}", color = Color.White,
+                            style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                    }
+                    Spacer(Modifier.weight(1f))
+                    ShortsGlassButton(Icons.Default.Settings, "Shorts settings", onClick = { showQuickSettings = true })
+                }
+                Column(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp, bottom = 120.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ShortsGlassButton(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        if (isPlaying) "Pause" else "Play") {
+                        if (player.isPlaying) player.pause() else player.play()
+                    }
+                    val queued = pendingQueue.any { it.uri == current.uri }
+                    ShortsGlassButton(Icons.Default.Add, if (queued) "Queued" else "Add to queue", enabled = !queued) {
+                        onSetPendingQueue((pendingQueue + current).distinctBy { it.uri.toString() })
+                    }
+                    ShortsGlassButton(Icons.Default.Shield,
+                        if (playerPreferences.smartProtectionEnabled) "Disable Smart Protection" else "Enable Smart Protection",
+                        tint = if (playerPreferences.smartProtectionEnabled) MaterialTheme.colorScheme.primary else Color.White) {
+                        onSavePlayerPreferences(playerPreferences.copy(smartProtectionEnabled = !playerPreferences.smartProtectionEnabled))
+                    }
+                    ShortsGlassButton(Icons.Default.Timer,
+                        if (shortsSessionTimerVisible) "Hide session timer" else "Show session timer",
+                        tint = if (shortsSessionTimerVisible) MaterialTheme.colorScheme.primary else Color.White) {
+                        shortsSessionTimerVisible = !shortsSessionTimerVisible
+                    }
+                }
+                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 16.dp, end = 84.dp, bottom = 24.dp)) {
+                    if (playerPreferences.showPlayerFileName) Text(current.name, color = Color.White,
+                        style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (playerPreferences.showPlayerMetadata) Text(
+                        listOfNotNull(current.durationMs?.let { formatTime(it) }, orientationLabel, resolutionLabel).joinToString(" · "),
+                        color = Color.White.copy(alpha = 0.88f), style = MaterialTheme.typography.labelMedium)
                         if (playerPreferences.showPlayerTags && currentTags.isNotEmpty()) Row(
                             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 7.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -9006,21 +9021,6 @@ private fun ShortsFeed(
                                 Text(formatTime(current.durationMs ?: 0L), color = Color.White.copy(alpha = 0.80f), style = MaterialTheme.typography.labelSmall)
                             }
                         }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = {
-                                onSetPendingQueue((pendingQueue + current).distinctBy { it.uri.toString() })
-                            }, enabled = pendingQueue.none { it.uri == current.uri }) {
-                                Icon(Icons.Default.Add, contentDescription = null)
-                                Text(if (pendingQueue.any { it.uri == current.uri }) "Queued" else "Add to queue")
-                            }
-                            FilledIconButton(onClick = { if (player.isPlaying) player.pause() else player.play() },
-                                colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary)) {
-                                Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = if (isPlaying) "Pause" else "Play")
-                            }
-                        }
-                    }
                 }
             }
         } else {
@@ -9040,7 +9040,13 @@ private fun ShortsFeed(
             Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Quick settings", style = MaterialTheme.typography.titleLarge)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Quick settings", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                TextButton(onClick = {
+                    settingsDraft = settingsDraft.copy(maxDurationMs = 60000L, orientation = "VERTICAL",
+                        excludeWatched = true, shuffle = false, resolutionFilters = "")
+                }) { Text("Reset") }
+            }
             Text("Duration", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             AnimatedSegmentedControl(
                 options = listOf(15000L to "15 sec", 30000L to "30 sec", 60000L to "1 min", Long.MAX_VALUE to "Any"),
@@ -9065,23 +9071,40 @@ private fun ShortsFeed(
                     }, label = { Text(label) })
                 }
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Shuffle", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                Switch(checked = settingsDraft.shuffle, onCheckedChange = { settingsDraft = settingsDraft.copy(shuffle = it) })
+            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)) {
+                Column(Modifier.padding(vertical = 4.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Shuffle", style = MaterialTheme.typography.bodyLarge)
+                            Text("Play the queue in random order", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = settingsDraft.shuffle, onCheckedChange = { settingsDraft = settingsDraft.copy(shuffle = it) })
+                    }
+                    HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.40f))
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Exclude watched", style = MaterialTheme.typography.bodyLarge)
+                            Text("Hide videos you have already seen", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = settingsDraft.excludeWatched, onCheckedChange = { settingsDraft = settingsDraft.copy(excludeWatched = it) })
+                    }
+                    HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.40f))
+                    Surface(onClick = { showQuickSettings = false; showSettings = true }, modifier = Modifier.fillMaxWidth(),
+                        color = Color.Transparent) {
+                        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Folders and tags", style = MaterialTheme.typography.bodyLarge)
+                                Text("Advanced Shorts filters", style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Exclude watched", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                Switch(checked = settingsDraft.excludeWatched, onCheckedChange = { settingsDraft = settingsDraft.copy(excludeWatched = it) })
-            }
-            Button(
-                onClick = { onSavePreferences(settingsDraft); showQuickSettings = false },
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-                shape = RoundedCornerShape(50),
-            ) { Text("Save") }
-            TextButton(
-                onClick = { showQuickSettings = false; showSettings = true },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("More options") }
         }
     }
     if (showSettings) AlertDialog(
