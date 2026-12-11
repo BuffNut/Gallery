@@ -36,6 +36,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -54,15 +58,20 @@ data class FloatingNavItem(
 private val BarHeight = 68.dp
 private val CapsuleHeight = 52.dp
 private val BarPadding = 8.dp
-/** Width of the active capsule, relative to one slot: keeps a gap to the neighbouring icons. */
-private const val ACTIVE_SLOT_FACTOR = 1.6f
+private val CapsuleIconSize = 20.dp
+private val CapsuleGap = 6.dp
+private val CapsuleSidePadding = 14.dp
+private val InactiveIconSize = 22.dp
+/** Smallest room kept for each inactive item, so its icon is never covered by the capsule. */
+private val MinInactiveSlot = 44.dp
 
 /**
  * Floating, horizontally centred capsule navigation bar.
  *
- * Inactive destinations show only their icon. The active one shows icon and label inside a smaller,
- * vertically centred capsule nested in the bar. Changing [selectedIndex] slides and resizes that
- * capsule with a spring. [selectedIndex] = -1 hides it, for a screen that is not one of the items.
+ * Inactive destinations show only their icon. The active one shows icon and label inside a capsule
+ * sized to that content. The active slot is exactly as wide as its capsule and the other slots share
+ * the rest equally, so the capsule never covers a neighbouring icon. Changing [selectedIndex] slides
+ * and resizes the capsule with a spring. [selectedIndex] = -1 hides it.
  * The bar sits above the system gesture area through [navigationBarsPadding].
  */
 @Composable
@@ -87,26 +96,49 @@ fun FloatingNavBar(
             modifier = Modifier.fillMaxWidth().height(BarHeight),
         ) {
             BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = BarPadding)) {
-                val slot: Dp = maxWidth / items.size
-                val activeWidth: Dp = slot * ACTIVE_SLOT_FACTOR
+                val count = items.size
+                val density = LocalDensity.current
+                val measurer = rememberTextMeasurer()
+                val labelStyle = MaterialTheme.typography.labelLarge
+                val barWidth = maxWidth
                 val shownIndex = selectedIndex.coerceIn(0, items.lastIndex)
 
-                // The capsule is centred on the selected slot and kept inside the bar.
-                val targetLeft: Dp = (slot * (shownIndex + 0.5f) - activeWidth / 2)
-                    .coerceIn(0.dp, maxWidth - activeWidth)
+                // Capsule width per item: icon + gap + label + side padding. Capped so every other item keeps its slot.
+                val maxCapsule: Dp = (barWidth - MinInactiveSlot * (count - 1)).coerceAtLeast(CapsuleIconSize)
+                val capsuleWidths: List<Dp> = items.map { item ->
+                    val textWidth = with(density) { measurer.measure(item.label, labelStyle).size.width.toDp() }
+                    (CapsuleIconSize + CapsuleGap + textWidth + CapsuleSidePadding * 2).coerceAtMost(maxCapsule)
+                }
+
+                // Measured slot positions (px, relative to this bar) so the capsule can follow the selected slot.
+                val slotX = remember(count) { List(count) { mutableFloatStateOf(0f) } }
+                val slotW = remember(count) { List(count) { mutableFloatStateOf(0f) } }
+
                 val motion = spring<Dp>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
-                val left by animateDpAsState(targetLeft, motion, label = "navCapsuleLeft")
-                val capsuleWidth by animateDpAsState(activeWidth, motion, label = "navCapsuleWidth")
+                val selectedCapsule = capsuleWidths[shownIndex]
+                val selectedCapsulePx = with(density) { selectedCapsule.toPx() }
+                val targetLeftPx = slotX[shownIndex].floatValue + (slotW[shownIndex].floatValue - selectedCapsulePx) / 2f
+                val left by animateDpAsState(with(density) { targetLeftPx.toDp() }, motion, label = "navCapsuleLeft")
+                val capsuleWidth by animateDpAsState(selectedCapsule, motion, label = "navCapsuleWidth")
                 val capsuleAlpha by animateFloatAsState(if (selectedIndex >= 0) 1f else 0f, label = "navCapsuleAlpha")
 
                 // Slots: icons only. The selected slot's icon is hidden because the capsule shows it.
                 Row(Modifier.fillMaxSize()) {
                     items.forEachIndexed { index, item ->
                         val isSelected = index == selectedIndex
+                        // Active slot gets the capsule's width; inactive slots split the remaining width equally.
+                        val targetWeight = if (isSelected && barWidth > capsuleWidths[index]) {
+                            (count - 1).toFloat() * (capsuleWidths[index] / (barWidth - capsuleWidths[index]))
+                        } else 1f
+                        val weight by animateFloatAsState(targetWeight, label = "navSlotWeight")
                         Box(
                             Modifier
-                                .weight(1f)
+                                .weight(weight)
                                 .fillMaxHeight()
+                                .onGloballyPositioned { coords ->
+                                    slotX[index].floatValue = coords.positionInParent().x
+                                    slotW[index].floatValue = coords.size.width.toFloat()
+                                }
                                 .semantics {
                                     selected = isSelected
                                     contentDescription = item.label
@@ -124,7 +156,7 @@ fun FloatingNavBar(
                                 contentDescription = null,
                                 tint = if (item.enabled) colors.onSurfaceVariant
                                 else colors.onSurfaceVariant.copy(alpha = 0.38f),
-                                modifier = Modifier.size(22.dp).alpha(if (isSelected) 0f else 1f),
+                                modifier = Modifier.size(InactiveIconSize).alpha(if (isSelected) 0f else 1f),
                             )
                         }
                     }
@@ -151,12 +183,12 @@ fun FloatingNavBar(
                                 imageVector = items[index].icon,
                                 contentDescription = null,
                                 tint = colors.onPrimary,
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(CapsuleIconSize),
                             )
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(CapsuleGap))
                             Text(
                                 text = items[index].label,
-                                style = MaterialTheme.typography.labelLarge,
+                                style = labelStyle,
                                 color = colors.onPrimary,
                                 maxLines = 1,
                             )
