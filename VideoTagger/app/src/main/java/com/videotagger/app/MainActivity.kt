@@ -54,7 +54,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.hsv
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.lerp
@@ -5919,6 +5918,9 @@ private fun AccentSwatchRow(selected: String, onSelect: (String) -> Unit, onCust
     }
 }
 
+private fun hsvColor(hue: Float, saturation: Float, value: Float): Color =
+    Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, saturation, value)))
+
 @Composable
 private fun AccentColorPicker(initial: Color, onChange: (Color) -> Unit) {
     val start = remember(initial) { FloatArray(3).also { android.graphics.Color.colorToHSV(initial.toArgb(), it) } }
@@ -5927,15 +5929,15 @@ private fun AccentColorPicker(initial: Color, onChange: (Color) -> Unit) {
     var value by remember { mutableFloatStateOf(start[2]) }
     var squareSize by remember { mutableStateOf(IntSize.Zero) }
     var hueSize by remember { mutableStateOf(IntSize.Zero) }
-    val color = Color.hsv(hue, sat, value)
+    val color = hsvColor(hue, sat, value)
     fun setSv(p: Offset) {
         sat = (p.x / squareSize.width.coerceAtLeast(1)).coerceIn(0f, 1f)
         value = 1f - (p.y / squareSize.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-        onChange(Color.hsv(hue, sat, value))
+        onChange(hsvColor(hue, sat, value))
     }
     fun setHue(p: Offset) {
         hue = (p.x / hueSize.width.coerceAtLeast(1)).coerceIn(0f, 1f) * 360f
-        onChange(Color.hsv(hue, sat, value))
+        onChange(hsvColor(hue, sat, value))
     }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -5947,7 +5949,7 @@ private fun AccentColorPicker(initial: Color, onChange: (Color) -> Unit) {
             .pointerInput(Unit) { detectDragGestures(onDragStart = { setSv(it) }) { change, _ -> setSv(change.position) } }
             .pointerInput(Unit) { detectTapGestures { setSv(it) } }
         ) {
-            drawRect(Brush.horizontalGradient(listOf(Color.White, Color.hsv(hue, 1f, 1f))))
+            drawRect(Brush.horizontalGradient(listOf(Color.White, hsvColor(hue, 1f, 1f))))
             drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black)))
             drawCircle(Color.White, radius = 9.dp.toPx(),
                 center = Offset(sat * size.width, (1f - value) * size.height), style = Stroke(3.dp.toPx()))
@@ -5957,7 +5959,7 @@ private fun AccentColorPicker(initial: Color, onChange: (Color) -> Unit) {
             .pointerInput(Unit) { detectDragGestures(onDragStart = { setHue(it) }) { change, _ -> setHue(change.position) } }
             .pointerInput(Unit) { detectTapGestures { setHue(it) } }
         ) {
-            drawRect(Brush.horizontalGradient(List(7) { Color.hsv(it * 60f, 1f, 1f) }))
+            drawRect(Brush.horizontalGradient(List(7) { hsvColor(it * 60f, 1f, 1f) }))
             drawCircle(Color.White, radius = 11.dp.toPx(),
                 center = Offset(hue / 360f * size.width, size.height / 2f), style = Stroke(3.dp.toPx()))
         }
