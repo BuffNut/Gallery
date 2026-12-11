@@ -1,0 +1,21 @@
+name: Delete GitHub Actions caches
+
+on:
+  schedule:
+    - cron: "0 3 * * *"   # every day at 03:00 UTC
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  delete-caches:
+    name: Delete all Actions caches
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete every cache in this repository
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: gh cache delete --all --yes || echo "No caches to delete"
