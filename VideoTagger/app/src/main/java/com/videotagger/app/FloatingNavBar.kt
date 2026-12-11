@@ -110,14 +110,15 @@ fun FloatingNavBar(
                     (CapsuleIconSize + CapsuleGap + textWidth + CapsuleSidePadding * 2).coerceAtMost(maxCapsule)
                 }
 
-                // Measured slot positions (px, relative to this bar) so the capsule can follow the selected slot.
-                val slotX = remember(count) { List(count) { mutableFloatStateOf(0f) } }
+                // Measured slot widths (px) so the capsule can follow the selected slot.
                 val slotW = remember(count) { List(count) { mutableFloatStateOf(0f) } }
 
                 val motion = spring<Dp>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
                 val selectedCapsule = capsuleWidths[shownIndex]
                 val selectedCapsulePx = with(density) { selectedCapsule.toPx() }
-                val targetLeftPx = slotX[shownIndex].floatValue + (slotW[shownIndex].floatValue - selectedCapsulePx) / 2f
+                // Slot edges are the sum of the measured widths before them, so no window-relative lookup is needed.
+                val slotLeftPx = (0 until shownIndex).sumOf { slotW[it].floatValue.toDouble() }.toFloat()
+                val targetLeftPx = slotLeftPx + (slotW[shownIndex].floatValue - selectedCapsulePx) / 2f
                 val left by animateDpAsState(with(density) { targetLeftPx.toDp() }, motion, label = "navCapsuleLeft")
                 val capsuleWidth by animateDpAsState(selectedCapsule, motion, label = "navCapsuleWidth")
                 val capsuleAlpha by animateFloatAsState(if (selectedIndex >= 0) 1f else 0f, label = "navCapsuleAlpha")
@@ -136,8 +137,7 @@ fun FloatingNavBar(
                                 .weight(weight)
                                 .fillMaxHeight()
                                 .onGloballyPositioned { coords ->
-                                    slotX[index].floatValue = coords.positionInParent().x
-                                    slotW[index].floatValue = coords.size.width.toFloat()
+                                                    slotW[index].floatValue = coords.size.width.toFloat()
                                 }
                                 .semantics {
                                     selected = isSelected
