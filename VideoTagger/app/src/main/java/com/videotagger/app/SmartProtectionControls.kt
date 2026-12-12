@@ -70,7 +70,7 @@ fun CensorStyleCarousel(
                         .fillMaxWidth()
                         .height(72.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xFF1B2420))
+                        .background(Color(0xFF1C2022))
                 ) {
                     when (style) {
                         "SOLID" -> Box(

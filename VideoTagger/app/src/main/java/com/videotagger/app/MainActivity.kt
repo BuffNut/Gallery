@@ -920,22 +920,28 @@ class MainActivity : ComponentActivity() {
         setContent {
             val enforcedPlayerPreferences = playerPreferences.withLockedProtection(smartProtectionLock)
             val accent = galleryAccentColor(galleryPreferences.accentName)
-            val accentSurface = if (galleryPreferences.amoledBlack) Color.Black else Color(0xFF191A1F)
+            val accentSurface = if (galleryPreferences.amoledBlack) Color.Black else Color(0xFF1C2022)
             MaterialTheme(
                 colorScheme = darkColorScheme(
-                    primary = accent, onPrimary = if (accent.luminance() > 0.5f) Color(0xFF0E100F) else Color.White,
+                    primary = accent, onPrimary = if (accent.luminance() > 0.5f) Color(0xFF111315) else Color.White,
                     primaryContainer = lerp(accentSurface, accent, 0.22f), onPrimaryContainer = lerp(accent, Color.White, 0.35f),
-                    secondary = Color(0xFFA3ADA5), onSecondary = Color(0xFF101311),
-                    secondaryContainer = Color(0xFF222923), onSecondaryContainer = Color(0xFFF1F4F1),
+                    inversePrimary = galleryAccentPressed(galleryPreferences.accentName),
+                    secondary = Color(0xFFA2AAAE), onSecondary = Color(0xFF111315),
+                    secondaryContainer = if (galleryPreferences.amoledBlack) Color(0xFF1C2022) else Color(0xFF252A2D),
+                    onSecondaryContainer = Color(0xFFF1F3F4),
                     tertiary = Color(0xFFE8C86F), onTertiary = Color(0xFF30280F),
-                    background = if (galleryPreferences.amoledBlack) Color.Black else Color(0xFF101311), onBackground = Color(0xFFF1F4F1),
-                    surface = if (galleryPreferences.amoledBlack) Color.Black else Color(0xFF191E1B), onSurface = Color(0xFFF1F4F1),
-                    surfaceVariant = if (galleryPreferences.amoledBlack) Color(0xFF111111) else Color(0xFF222923), onSurfaceVariant = Color(0xFFA3ADA5),
-                    surfaceContainerLowest = Color(0xFF0E110F), surfaceContainerLow = Color(0xFF151A17),
-                    surfaceContainer = if (galleryPreferences.amoledBlack) Color(0xFF0B0D0C) else Color(0xFF191E1B),
-                    surfaceContainerHigh = if (galleryPreferences.amoledBlack) Color(0xFF141816) else Color(0xFF222923),
-                    surfaceContainerHighest = Color(0xFF2A332C),
-                    outline = Color(0xFF303A32), outlineVariant = Color(0xFF303A32), error = Color(0xFFF2A5A9),
+                    background = if (galleryPreferences.amoledBlack) Color.Black else Color(0xFF111315),
+                    onBackground = Color(0xFFF1F3F4),
+                    surface = if (galleryPreferences.amoledBlack) Color(0xFF121517) else Color(0xFF1C2022),
+                    onSurface = Color(0xFFF1F3F4),
+                    surfaceVariant = if (galleryPreferences.amoledBlack) Color(0xFF1C2022) else Color(0xFF252A2D),
+                    onSurfaceVariant = Color(0xFFA2AAAE),
+                    surfaceContainerLowest = if (galleryPreferences.amoledBlack) Color.Black else Color(0xFF0E1012),
+                    surfaceContainerLow = if (galleryPreferences.amoledBlack) Color(0xFF0A0B0C) else Color(0xFF161A1C),
+                    surfaceContainer = if (galleryPreferences.amoledBlack) Color(0xFF121517) else Color(0xFF1C2022),
+                    surfaceContainerHigh = if (galleryPreferences.amoledBlack) Color(0xFF1C2022) else Color(0xFF252A2D),
+                    surfaceContainerHighest = if (galleryPreferences.amoledBlack) Color(0xFF252A2D) else Color(0xFF2C3336),
+                    outline = Color(0xFF343A3D), outlineVariant = Color(0xFF343A3D), error = Color(0xFFF2A5A9),
                     onError = Color(0xFF42191B), surfaceTint = accent
                 ),
                 shapes = MaterialTheme.shapes.copy(
@@ -5893,15 +5899,14 @@ private fun CompactSliderRow(label: String, valueText: String, value: Float, val
 
 /** Predefined accent colors, stored by name. A custom color is stored as "custom:RRGGBB". */
 private val GalleryAccentOptions = listOf(
-    "Emerald" to Color(0xFF54B879),
+    "Steel" to Color(0xFF6F91B8),
     "Orange" to Color(0xFFF08A3C),
     "Yellow" to Color(0xFFE9B949),
-    "Blue" to Color(0xFF4C8BF5),
     "Red" to Color(0xFFE5624F),
     "Rose" to Color(0xFFE783AD),
 )
 private const val CustomAccentPrefix = "custom:"
-private val DefaultAccentColor = Color(0xFF54B879)
+private val DefaultAccentColor = Color(0xFF6F91B8)
 
 private fun isValidAccentName(name: String): Boolean =
     name in GalleryAccentOptions.map { it.first } ||
@@ -5912,6 +5917,10 @@ private fun galleryAccentColor(name: String): Color {
     val hex = if (name.startsWith(CustomAccentPrefix)) name.removePrefix(CustomAccentPrefix).toIntOrNull(16) else null
     return if (hex != null) Color(0xFF000000.toInt() or (hex and 0xFFFFFF)) else DefaultAccentColor
 }
+
+/** Pressed/active accent. Steel uses its specified pressed value; other accents are darkened. */
+private fun galleryAccentPressed(name: String): Color =
+    if (name == "Steel") Color(0xFF55799F) else lerp(galleryAccentColor(name), Color.Black, 0.22f)
 
 private fun Color.toCustomAccentName(): String = CustomAccentPrefix + String.format("%06X", toArgb() and 0xFFFFFF)
 
@@ -5933,8 +5942,8 @@ private fun AccentSwatchRow(selected: String, onSelect: (String) -> Unit, onCust
         }
         AccentSwatch(selected = selected.startsWith(CustomAccentPrefix), onClick = onCustom) {
             Box(Modifier.fillMaxSize().background(Brush.sweepGradient(listOf(
-                Color(0xFFF08A3C), Color(0xFFE9B949), Color(0xFF7DB35A), Color(0xFF4FC3F7),
-                Color(0xFF4C8BF5), Color(0xFFE783AD), Color(0xFFE5624F), Color(0xFFF08A3C),
+                Color(0xFFF08A3C), Color(0xFFE9B949), Color(0xFFE5624F), Color(0xFFE783AD),
+                Color(0xFF6F91B8), Color(0xFFF08A3C),
             )), CircleShape))
         }
     }
@@ -6269,7 +6278,7 @@ private fun GallerySettingsDialog(
                         if (shown("Accent", "Accent color")) {
                             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Accent", style = MaterialTheme.typography.bodyLarge)
-                                AccentSwatchRow(selected = galleryPreferences.accentName,
+                                AccentSwatchRow(selected = galleryPreferences.accentName.takeIf { isValidAccentName(it) } ?: "Steel",
                                     onSelect = { name -> onSaveGalleryPreferences(galleryPreferences.copy(accentName = name)) },
                                     onCustom = { pickerColor = galleryAccentColor(galleryPreferences.accentName); showAccentPicker = true })
                             }
@@ -6919,8 +6928,8 @@ private fun GallerySettingsDialog(
 }
 
 
-private val LockInputBackground = Color(0xFF191F1B)
-private val LockBorder = Color(0xFF303A32)
+private val LockInputBackground = Color(0xFF1C2022)
+private val LockBorder = Color(0xFF343A3D)
 
 private fun lockedProtectionSummary(lock: SmartProtectionLockEntity): String {
     val configuration = runCatching { JSONObject(lock.configurationJson) }.getOrNull()
@@ -8127,8 +8136,8 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                     )
                 }.size(58.dp),
                 shape = RoundedCornerShape(percent = 50),
-                containerColor = Color(0xFFFFC629),
-                contentColor = Color(0xFF211900)
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary
             ) { Icon(Icons.Default.Download, contentDescription = "Download detected media", modifier = Modifier.size(26.dp)) }
         }
         if (fullscreenVideoView != null) AndroidView(
@@ -8243,7 +8252,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                 border = if (tab.id == activeTabId) androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
                                 color = if (tab.id == activeTabId) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
                                 Column {
-                                    Box(Modifier.fillMaxWidth().height(170.dp).background(Color(0xFF191E1B)), contentAlignment = Alignment.Center) {
+                                    Box(Modifier.fillMaxWidth().height(170.dp).background(Color(0xFF1C2022)), contentAlignment = Alignment.Center) {
                                         tab.preview?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                                             ?: Icon(Icons.Default.Public, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                         IconButton(onClick = {
@@ -9478,7 +9487,7 @@ private fun ShortsFeed(
                 if (shortsExpanded) {
                     // Expanded: player card (mockup "player immersivo"): meta, seek, transport
                     Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 14.dp, vertical = 24.dp),
-                        shape = RoundedCornerShape(24.dp), color = Color(0xE6141816)) {
+                        shape = RoundedCornerShape(24.dp), color = Color(0xE6141719)) {
                         Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                             if (playerPreferences.showPlayerFileName) Text(current.name, color = Color.White,
                                 style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -9516,7 +9525,7 @@ private fun ShortsFeed(
                                     shape = RoundedCornerShape(50), color = Color(0xFFF2F4F3), modifier = Modifier.size(52.dp)) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                            contentDescription = if (isPlaying) "Pause" else "Play", tint = Color(0xFF0E100F))
+                                            contentDescription = if (isPlaying) "Pause" else "Play", tint = Color(0xFF111315))
                                     }
                                 }
                                 IconButton(onClick = { activeIndex = (activeIndex + 1).coerceAtMost(shortsQueue.lastIndex) }) {
