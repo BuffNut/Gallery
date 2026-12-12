@@ -4178,7 +4178,8 @@ private fun SmartProtectionOverlay(
                         detection.confidence >= (settings.categoryThresholds[detection.label] ?: settings.confidence)
                     }
                     // Boxes lead the face's motion, so the censor covers where it is going, not only where it was.
-                    val currentDetections = tracks.map { leadBox(it.detection, it.velocityX, it.velocityY) }
+                    // Merged again here: a coasting track and a new detection of the same face must not both be drawn.
+                    val currentDetections = mergeDuplicateFaces(tracks.map { leadBox(it.detection, it.velocityX, it.velocityY) })
                     // Tagged with the frame's playback position so the GPU effect shows it on the matching frame.
                     val videoSpace = PuryFiGeometry.mapToVideoFrame(currentDetections, captured.videoAspect,
                         frame.width.toFloat() / frame.height, captured.resizeMode)
@@ -4556,7 +4557,9 @@ private fun updateSmartTracks(tracks: MutableList<SmartTrack>,
             val dt = (nowMs - track.seenAtMs).coerceAtLeast(1L).toFloat()
             track.velocityX = (((best.left + best.right) - (old.left + old.right)) / 2f / dt).coerceIn(-MAX_TRACK_SPEED, MAX_TRACK_SPEED)
             track.velocityY = (((best.top + best.bottom) - (old.top + old.bottom)) / 2f / dt).coerceIn(-MAX_TRACK_SPEED, MAX_TRACK_SPEED)
-            track.detection = best
+            // ML Kit sometimes drops the contour for a frame. Keep the outline of the same face instead of falling back to a box.
+            val carriedMask = if (best.mask == null) track.seen.mask?.takeIf { censorBoxIou(track.seen, best) >= 0.5f } else null
+            track.detection = if (carriedMask != null) best.copy(mask = carriedMask) else best
             track.seen = best
             track.predictedAtMs = nowMs
             track.seenAtMs = nowMs
