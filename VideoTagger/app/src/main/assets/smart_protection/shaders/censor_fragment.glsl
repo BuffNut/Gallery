@@ -26,18 +26,26 @@ uniform vec4 uBoxes[40];
 // Each box: x = 1 for an elliptical (face) region, y = box width/height in video pixels.
 uniform vec4 uBoxInfo[40];
 
+// Gaussian blur on a 5x5 grid of taps spaced across the blur radius. The taps are weighted by a binomial
+// kernel (1 4 6 4 1), so the falloff is smooth and there is no doubled image from far-apart samples.
 vec4 blurVideo(vec2 uv) {
-  vec2 d = uTexelSize * uBlurRadius;
-  vec4 c = texture2D(uVideo, uv) * 0.20;
-  c += texture2D(uVideo, uv + vec2( d.x, 0.0)) * 0.10;
-  c += texture2D(uVideo, uv + vec2(-d.x, 0.0)) * 0.10;
-  c += texture2D(uVideo, uv + vec2(0.0,  d.y)) * 0.10;
-  c += texture2D(uVideo, uv + vec2(0.0, -d.y)) * 0.10;
-  c += texture2D(uVideo, uv + vec2( d.x,  d.y)) * 0.10;
-  c += texture2D(uVideo, uv + vec2(-d.x,  d.y)) * 0.10;
-  c += texture2D(uVideo, uv + vec2( d.x, -d.y)) * 0.10;
-  c += texture2D(uVideo, uv + vec2(-d.x, -d.y)) * 0.10;
-  return c;
+  vec2 spacing = uTexelSize * uBlurRadius * 0.5;
+  const float w0 = 1.0;
+  const float w1 = 4.0;
+  const float w2 = 6.0;
+  float wx[5];
+  wx[0] = w0; wx[1] = w1; wx[2] = w2; wx[3] = w1; wx[4] = w0;
+  vec4 c = vec4(0.0);
+  float total = 0.0;
+  for (int j = 0; j < 5; j++) {
+    for (int i = 0; i < 5; i++) {
+      float w = wx[i] * wx[j];
+      vec2 o = vec2(float(i - 2), float(j - 2)) * spacing;
+      c += texture2D(uVideo, clamp(uv + o, vec2(0.0), vec2(1.0))) * w;
+      total += w;
+    }
+  }
+  return c / total;
 }
 
 // 1 when a sample a border-width away (in video pixels) falls outside the region, i.e. the pixel is inside its
