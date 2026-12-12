@@ -135,6 +135,8 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.*
@@ -5043,6 +5045,9 @@ private fun InAppVideoPlayer(
             }
             PlayerBottomPanel(
                 modifier = Modifier.align(Alignment.BottomStart).onSizeChanged { bottomPanelPx = it.height },
+                onSeekBack = { player.seekTo((player.currentPosition - preferences.doubleTapSeconds * 1000L).coerceAtLeast(0L)) },
+                onSeekForward = { player.seekTo((player.currentPosition + preferences.doubleTapSeconds * 1000L).coerceAtMost(max(player.duration, 0L))) },
+                seekSeconds = preferences.doubleTapSeconds,
                 info = {
                     val currentVideo = queueState.value.getOrNull(currentIndex)
                     if (preferences.showPlayerFileName) Text(currentVideo?.name.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -6736,23 +6741,24 @@ private fun GallerySettingsDialog(
                         OutlinedTextField(value = diagnosticFeatureSearch, onValueChange = { diagnosticFeatureSearch = it },
                             modifier = Modifier.fillMaxWidth().padding(top = 5.dp), singleLine = true,
                             label = { Text("Filter by feature") }, placeholder = { Text("Downloads, Browser, Player…") })
+                        // Export and list share one filter so exported files match the selected categories.
+                        val visibleDiagnostics = diagnosticEvents.filter { event ->
+                            (diagnosticSeverity == "ALL" || event.severity == diagnosticSeverity) &&
+                                (diagnosticFeatureSearch.isBlank() || event.feature.contains(diagnosticFeatureSearch.trim(), ignoreCase = true))
+                        }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             GalleryTextButton(onClick = {
                                 coroutineScope.launch { diagnosticEvents = withContext(Dispatchers.IO) { AppDiagnostics.load(context) } }
                             }) { Icon(Icons.Default.Refresh, null); Text("Refresh") }
                             GalleryTextButton(onClick = {
-                                runCatching { context.startActivity(Intent.createChooser(AppDiagnostics.exportIntent(context, diagnosticEvents), "Share diagnostic reports")) }
+                                runCatching { context.startActivity(Intent.createChooser(AppDiagnostics.exportIntent(context, visibleDiagnostics), "Share diagnostic reports")) }
                                     .onFailure { Toast.makeText(context, "Could not open sharing options.", Toast.LENGTH_SHORT).show() }
-                            }, enabled = diagnosticEvents.isNotEmpty()) { Text("Export all (${diagnosticEvents.size})") }
+                            }, enabled = visibleDiagnostics.isNotEmpty()) { Text("Export shown (${visibleDiagnostics.size})") }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             GalleryTextButton(onClick = { confirmClearDiagnostics = true }, enabled = diagnosticEvents.isNotEmpty()) {
                                 Icon(Icons.Default.DeleteOutline, null); Text("Clear all")
                             }
-                        }
-                        val visibleDiagnostics = diagnosticEvents.filter { event ->
-                            (diagnosticSeverity == "ALL" || event.severity == diagnosticSeverity) &&
-                                (diagnosticFeatureSearch.isBlank() || event.feature.contains(diagnosticFeatureSearch.trim(), ignoreCase = true))
                         }
                         if (visibleDiagnostics.isEmpty()) Text("No reports match this filter.", Modifier.padding(vertical = 18.dp),
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -7053,6 +7059,9 @@ private fun PlayerBottomPanel(
     onPlayPause: () -> Unit,
     onPrevious: (() -> Unit)? = null,
     onNext: (() -> Unit)? = null,
+    onSeekBack: (() -> Unit)? = null,
+    onSeekForward: (() -> Unit)? = null,
+    seekSeconds: Int = 10,
 ) {
     Column(modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.72f)).navigationBarsPadding()
         .padding(top = 10.dp, bottom = 6.dp)) {
@@ -7071,11 +7080,17 @@ private fun PlayerBottomPanel(
             if (onPrevious != null) IconButton(onClick = onPrevious) {
                 Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = Color.White)
             }
+            if (onSeekBack != null) IconButton(onClick = onSeekBack) {
+                Icon(Icons.Default.Replay10, contentDescription = "Back $seekSeconds seconds", tint = Color.White)
+            }
             Surface(onClick = onPlayPause, shape = CircleShape, color = LocalGalleryPalette.current.text, modifier = Modifier.size(52.dp)) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                         contentDescription = if (isPlaying) "Pause" else "Play", tint = LocalGalleryPalette.current.background)
                 }
+            }
+            if (onSeekForward != null) IconButton(onClick = onSeekForward) {
+                Icon(Icons.Default.Forward10, contentDescription = "Forward $seekSeconds seconds", tint = Color.White)
             }
             if (onNext != null) IconButton(onClick = onNext) {
                 Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = Color.White)
@@ -9075,6 +9090,8 @@ private fun ShortsFeed(
     val shortsPanelDp = with(LocalDensity.current) { shortsPanelPx.toDp() }
     var shortsRepeat by remember { mutableStateOf(false) }
     var shortsSpeedIndex by remember { mutableIntStateOf(0) }
+    var shortsFill by remember { mutableStateOf(false) }
+    var shortsLocked by remember { mutableStateOf(false) }
     var customImageRefreshToken by remember { mutableIntStateOf(0) }
     var showExhausted by remember { mutableStateOf(false) }
     var showVolumeWarning by remember { mutableStateOf(false) }
@@ -9127,6 +9144,7 @@ private fun ShortsFeed(
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
+            private var errorRecoveries = 0
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
                 if (playing) latestQueue.value.getOrNull(latestIndex.value)?.let(onMarkWatched)
@@ -9143,6 +9161,7 @@ private fun ShortsFeed(
             override fun onRenderedFirstFrame() {
                 val readyUri = player.currentMediaItem?.localConfiguration?.uri?.toString()
                 val currentUri = latestQueue.value.getOrNull(latestIndex.value)?.uri?.toString()
+                errorRecoveries = 0
                 if (readyUri != null && readyUri == currentUri) {
                     shortsReadyToken = "${latestIndex.value}|$readyUri"
                     pinnedTransitionPreview = false
@@ -9152,6 +9171,15 @@ private fun ShortsFeed(
             override fun onPlayerError(error: PlaybackException) {
                 AppDiagnostics.recordError(context, "Video Player", "Playing Shorts video", "Shorts playback failed", error,
                     contextDetails = "error_code=${error.errorCodeName}; playback_state=${player.playbackState}; position_ms=${player.currentPosition.coerceAtLeast(0L)}")
+                // A frame-processing failure is often a one-off surface hand-off. Re-prepare at the same position a
+                // couple of times instead of leaving the Shorts player stopped on an error.
+                if (error.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED && errorRecoveries < 2) {
+                    errorRecoveries++
+                    val resume = player.currentPosition.coerceAtLeast(0L)
+                    player.prepare()
+                    player.seekTo(resume)
+                    player.play()
+                }
             }
         }
         player.addListener(listener)
@@ -9252,8 +9280,11 @@ private fun ShortsFeed(
                 factory = { viewContext -> (android.view.LayoutInflater.from(viewContext)
                     .inflate(R.layout.player_view_texture, null, false) as PlayerView).apply {
                     useController = false
-                    resizeMode = if (preferences.scaling == "STRETCH") AspectRatioFrameLayout.RESIZE_MODE_FILL
-                        else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    resizeMode = when {
+                        preferences.scaling == "STRETCH" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                        shortsFill -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
                     setPlayer(player)
                     setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                     updateShortsVideoBounds(this)
@@ -9262,10 +9293,16 @@ private fun ShortsFeed(
                 } },
                 update = {
                     it.player = player
-                    it.resizeMode = if (preferences.scaling == "STRETCH") AspectRatioFrameLayout.RESIZE_MODE_FILL
-                        else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    it.resizeMode = when {
+                        preferences.scaling == "STRETCH" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                        shortsFill -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
                     updateShortsVideoBounds(it)
-                }
+                },
+                // Detach the player before the TextureView's surface is destroyed. Tearing the surface down first
+                // leaves the censor GL effect with no valid EGL context (error 0x3006 in the diagnostics).
+                onRelease = { view -> view.player = null }
             )
             SmartProtectionOverlay(
                 gpuState = smartProtectionGpuState,
@@ -9413,7 +9450,11 @@ private fun ShortsFeed(
                     Text(formatSessionTime(shortsSessionElapsedMs), color = Color.White, style = MaterialTheme.typography.labelLarge)
                 }
             }
-            if (controlsVisible || shortsExpanded) {
+            if (shortsLocked) {
+                Box(Modifier.align(Alignment.TopEnd).padding(14.dp)) {
+                    ShortsGlassButton(Icons.Default.LockOpen, "Unlock controls", onClick = { shortsLocked = false })
+                }
+            } else if (controlsVisible || shortsExpanded) {
                 val current = shortsQueue.getOrNull(activeIndex) ?: shortsQueue.first()
                 val currentTags = current.tagIds.mapNotNull { id -> tags.firstOrNull { it.id == id }?.name } +
                     automaticTagLabels(current, galleryPreferences).sorted()
@@ -9447,6 +9488,9 @@ private fun ShortsFeed(
                 Column(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp, bottom = shortsPanelDp + 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (shortsExpanded) {
+                        ShortsGlassButton(Icons.Default.GridView, if (shortsFill) "Fill screen" else "Fit to screen",
+                            tint = if (shortsFill) MaterialTheme.colorScheme.primary else Color.White) { shortsFill = !shortsFill }
+                        ShortsGlassButton(Icons.Default.Lock, "Lock controls") { shortsLocked = true; shortsExpanded = false }
                         ShortsGlassButton(Icons.Default.Repeat, if (shortsRepeat) "Repeat on" else "Repeat off",
                             tint = if (shortsRepeat) MaterialTheme.colorScheme.primary else Color.White) {
                             shortsRepeat = !shortsRepeat
@@ -9467,8 +9511,11 @@ private fun ShortsFeed(
                             shortsSessionTimerVisible = !shortsSessionTimerVisible
                         }
                     }
-                    ShortsGlassButton(Icons.Default.Add, if (queued) "Queued" else "Add to queue", enabled = !queued) {
-                        onSetPendingQueue((pendingQueue + current).distinctBy { it.uri.toString() })
+                    ShortsGlassButton(if (queued) Icons.Default.Check else Icons.Default.Add,
+                        if (queued) "Remove from queue" else "Add to queue",
+                        tint = if (queued) MaterialTheme.colorScheme.primary else Color.White) {
+                        onSetPendingQueue(if (queued) pendingQueue.filterNot { it.uri == current.uri }
+                            else (pendingQueue + current).distinctBy { it.uri.toString() })
                     }
                     ShortsGlassButton(if (shortsExpanded) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
                         if (shortsExpanded) "Hide player controls" else "Show player controls") {
@@ -9505,6 +9552,9 @@ private fun ShortsFeed(
                     onPlayPause = { if (player.isPlaying) player.pause() else player.play() },
                     onPrevious = { activeIndex = (activeIndex - 1).coerceAtLeast(0) },
                     onNext = { activeIndex = (activeIndex + 1).coerceAtMost(shortsQueue.lastIndex) },
+                    onSeekBack = { player.seekTo((player.currentPosition - playerPreferences.doubleTapSeconds * 1000L).coerceAtLeast(0L)) },
+                    onSeekForward = { player.seekTo((player.currentPosition + playerPreferences.doubleTapSeconds * 1000L).coerceAtMost(max(player.duration, 0L))) },
+                    seekSeconds = playerPreferences.doubleTapSeconds,
                 )
             }
         } else {
