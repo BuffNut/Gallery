@@ -166,6 +166,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.viewinterop.AndroidView
@@ -6881,6 +6882,11 @@ private fun ProtectionLockSetup(
         focusedTextColor = colors.onSurface, unfocusedTextColor = colors.onSurface,
         cursorColor = colors.primary, errorBorderColor = colors.error,
     )
+    var customSelected by remember { mutableStateOf(durations.none { it.first * 60_000L == durationMs }) }
+    var customText by remember { mutableStateOf(if (customSelected) (durationMs / 60_000L).toString() else "") }
+    val customMinutes = customText.toLongOrNull()
+    val customValid = customMinutes != null && customMinutes in 1L..1440L
+    val canStart = enabled && password.isNotEmpty() && password == confirmation && (!customSelected || customValid)
     val disabledReason = when {
         !enabled -> "Enable at least one PuryFi or face category before starting a lock."
         customSelected && !customValid -> "Enter a custom duration between 1 and 1440 minutes."
@@ -6888,11 +6894,6 @@ private fun ProtectionLockSetup(
         password != confirmation -> "Confirm the same password to enable the lock."
         else -> null
     }
-    var customSelected by remember { mutableStateOf(durations.none { it.first * 60_000L == durationMs }) }
-    var customText by remember { mutableStateOf(if (customSelected) (durationMs / 60_000L).toString() else "") }
-    val customMinutes = customText.toLongOrNull()
-    val customValid = customMinutes != null && customMinutes in 1L..1440L
-    val canStart = enabled && password.isNotEmpty() && password == confirmation && (!customSelected || customValid)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SettingsSectionLabel("Duration")
         val chips: List<Pair<Long?, String>> = durations.map { (minutes, label) -> minutes to label } + (null to "Custom")
