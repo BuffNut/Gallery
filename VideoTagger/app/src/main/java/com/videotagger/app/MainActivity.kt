@@ -5045,6 +5045,8 @@ private fun InAppVideoPlayer(
             }
             PlayerBottomPanel(
                 modifier = Modifier.align(Alignment.BottomStart).onSizeChanged { bottomPanelPx = it.height },
+                onPrevious = { if (currentIndex > 0) loadVideo(currentIndex - 1) },
+                onNext = { if (currentIndex < queueState.value.lastIndex) loadVideo(currentIndex + 1) },
                 onSeekBack = { player.seekTo((player.currentPosition - preferences.doubleTapSeconds * 1000L).coerceAtLeast(0L)) },
                 onSeekForward = { player.seekTo((player.currentPosition + preferences.doubleTapSeconds * 1000L).coerceAtMost(max(player.duration, 0L))) },
                 seekSeconds = preferences.doubleTapSeconds,
@@ -7075,10 +7077,10 @@ private fun PlayerBottomPanel(
                 Text(formatTime(duration), color = Color.White, style = MaterialTheme.typography.labelMedium)
             }
         }
-        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically) {
             if (onPrevious != null) IconButton(onClick = onPrevious) {
-                Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = Color.White)
+                Icon(Icons.Default.SkipPrevious, contentDescription = "Previous video", tint = Color.White)
             }
             if (onSeekBack != null) IconButton(onClick = onSeekBack) {
                 Icon(Icons.Default.Replay10, contentDescription = "Back $seekSeconds seconds", tint = Color.White)
@@ -7093,7 +7095,7 @@ private fun PlayerBottomPanel(
                 Icon(Icons.Default.Forward10, contentDescription = "Forward $seekSeconds seconds", tint = Color.White)
             }
             if (onNext != null) IconButton(onClick = onNext) {
-                Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = Color.White)
+                Icon(Icons.Default.SkipNext, contentDescription = "Next video", tint = Color.White)
             }
         }
     }
@@ -9566,6 +9568,12 @@ private fun ShortsFeed(
         }
     }
 
+    // The quick sheet edits a draft and has no Save button, so commit each change as it is made.
+    if (showQuickSettings) {
+        LaunchedEffect(settingsDraft) {
+            if (settingsDraft != preferences) onSavePreferences(settingsDraft)
+        }
+    }
     if (showQuickSettings) ModalBottomSheet(
         onDismissRequest = { showQuickSettings = false },
         containerColor = MaterialTheme.colorScheme.surface,
