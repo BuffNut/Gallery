@@ -1607,6 +1607,7 @@ class MainActivity : ComponentActivity() {
             .put("smartProtectionBorderWidth", player.smartProtectionBorderWidth)
             .put("smartProtectionCustomImageFit", player.smartProtectionCustomImageFit)
             .put("smartProtectionCustomImageAutoRotate", player.smartProtectionCustomImageAutoRotate)
+            .put("smartProtectionPerformanceOverlay", player.smartProtectionPerformanceOverlay)
                 .put("smartProtectionCustomImageMode", player.smartProtectionCustomImageMode)
                 .put("smartProtectionCustomImageRotation", player.smartProtectionCustomImageRotation)
                 .put("smartProtectionCustomImageIntervalSeconds", player.smartProtectionCustomImageIntervalSeconds)
@@ -1718,6 +1719,7 @@ class MainActivity : ComponentActivity() {
             smartProtectionBorderWidth = json.int("smartProtectionBorderWidth", oldPlayer.smartProtectionBorderWidth).coerceIn(1, 24),
             smartProtectionCustomImageFit = json.string("smartProtectionCustomImageFit", oldPlayer.smartProtectionCustomImageFit),
             smartProtectionCustomImageAutoRotate = json.bool("smartProtectionCustomImageAutoRotate", oldPlayer.smartProtectionCustomImageAutoRotate),
+            smartProtectionPerformanceOverlay = json.bool("smartProtectionPerformanceOverlay", oldPlayer.smartProtectionPerformanceOverlay),
             // SAF grants are device-local and deliberately excluded from backups. Never restore
             // folder mode without a usable persisted folder URI on this installation.
             smartProtectionCustomImageMode = json.string("smartProtectionCustomImageMode", oldPlayer.smartProtectionCustomImageMode)
@@ -3999,7 +4001,8 @@ private fun SmartProtectionOverlay(
     customImageFit: String = "FIT",
     customImageAutoRotate: Boolean = true,
     videoKey: String,
-    showStatus: Boolean
+    showStatus: Boolean,
+    performanceBottomPadding: Dp = 64.dp,
 ) {
     val context = LocalContext.current
     val detector = remember(context) { SmartProtectionDetector.shared(context) }
@@ -4317,7 +4320,7 @@ private fun SmartProtectionOverlay(
                     else -> "Analyzing video locally…"
                 }
                 if (message != null) Surface(
-                    Modifier.align(Alignment.TopCenter).padding(top = 54.dp),
+                    Modifier.align(Alignment.BottomEnd).padding(end = 64.dp, bottom = performanceBottomPadding),
                     shape = RoundedCornerShape(14.dp), color = Color.Black.copy(alpha = 0.75f)
                 ) { Text(message, Modifier.padding(horizontal = 12.dp, vertical = 7.dp), color = Color.White, style = MaterialTheme.typography.labelSmall) }
             }
@@ -4586,6 +4589,8 @@ private fun InAppVideoPlayer(
     var videoZoom by remember(currentIndex) { mutableFloatStateOf(1f) }
     var videoPan by remember(currentIndex) { mutableStateOf(Offset.Zero) }
     var controlsVisible by remember { mutableStateOf(true) }
+    var bottomPanelPx by remember { mutableIntStateOf(0) }
+    val bottomPanelDp = with(LocalDensity.current) { bottomPanelPx.toDp() }
     val sessionStartedAt = remember { SystemClock.elapsedRealtime() }
     var sessionElapsedMs by remember { mutableLongStateOf(0L) }
     var sessionTimerVisible by remember { mutableStateOf(false) }
@@ -4880,7 +4885,7 @@ private fun InAppVideoPlayer(
             customImageAutoRotate = preferences.smartProtectionCustomImageAutoRotate,
             customImageRefreshToken = customImageRefreshToken,
             videoKey = queueState.value.getOrNull(currentIndex)?.uri?.toString().orEmpty(),
-            showStatus = controlsVisible && !controlsLocked
+            showStatus = preferences.smartProtectionPerformanceOverlay, performanceBottomPadding = bottomPanelDp + 8.dp
         )
         val transitionPreview = playerTransitionPreviewIndex.takeIf { it in queueState.value.indices }
         if (transitionPreview != null && (playerDragOffset != 0f || pinnedPlayerPreview && !playerFrameReady)) {
@@ -5035,50 +5040,46 @@ private fun InAppVideoPlayer(
                 }) { Icon(Icons.Default.Shield, contentDescription = if (preferences.smartProtectionEnabled) "Disable Smart Protection" else "Enable Smart Protection",
                     tint = if (preferences.smartProtectionEnabled) MaterialTheme.colorScheme.primary else Color.White) }
             }
-            Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().navigationBarsPadding()
-                .padding(end = 64.dp)
-                .background(Color.Black.copy(alpha = 0.72f)).padding(horizontal = 16.dp, vertical = 10.dp)) {
-                val currentVideo = queueState.value.getOrNull(currentIndex)
-                if (preferences.showPlayerFileName) Text(currentVideo?.name.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleMedium, color = Color.White)
-                if (preferences.showPlayerSourceFolder) currentVideo?.let {
-                    Text(it.sourceName, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.74f))
-                }
-                if (preferences.showPlayerTags) currentVideo?.let { VideoTagLabels(it.copy(tagIds = playerTagIds), tags) }
-                if (preferences.showPlayerMetadata) {
-                    Spacer(Modifier.height(7.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        currentVideo?.let { video ->
-                            if (video.width != null && video.height != null) PlayerInfoChip("${max(video.width, video.height)}p")
-                            if (video.size > 0) PlayerInfoChip(formatBytes(video.size))
-                            video.durationMs?.let { PlayerInfoChip(formatTime(it)) }
-                            video.videoCodec?.let { PlayerInfoChip(it) }
-                            video.frameRate?.let { PlayerInfoChip("%.0f fps".format(it)) }
-                            video.bitrate?.let { PlayerInfoChip("${formatBytes(it.toLong())}/s") }
-                            video.audioCodec?.let { PlayerInfoChip(it) }
-                            video.audioBitrate?.let { PlayerInfoChip("${formatBytes(it.toLong())}/s audio") }
-                            video.mimeType?.let { PlayerInfoChip(it.substringAfter('/').uppercase()) }
+            PlayerBottomPanel(
+                modifier = Modifier.align(Alignment.BottomStart).onSizeChanged { bottomPanelPx = it.height },
+                info = {
+                    val currentVideo = queueState.value.getOrNull(currentIndex)
+                    if (preferences.showPlayerFileName) Text(currentVideo?.name.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleMedium, color = Color.White)
+                    if (preferences.showPlayerSourceFolder) currentVideo?.let {
+                        Text(it.sourceName, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.74f))
+                    }
+                    if (preferences.showPlayerTags) currentVideo?.let { VideoTagLabels(it.copy(tagIds = playerTagIds), tags) }
+                    if (preferences.showPlayerMetadata) {
+                        Spacer(Modifier.height(7.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            currentVideo?.let { video ->
+                                if (video.width != null && video.height != null) PlayerInfoChip("${max(video.width, video.height)}p")
+                                if (video.size > 0) PlayerInfoChip(formatBytes(video.size))
+                                video.durationMs?.let { PlayerInfoChip(formatTime(it)) }
+                                video.videoCodec?.let { PlayerInfoChip(it) }
+                                video.frameRate?.let { PlayerInfoChip("%.0f fps".format(it)) }
+                                video.bitrate?.let { PlayerInfoChip("${formatBytes(it.toLong())}/s") }
+                                video.audioCodec?.let { PlayerInfoChip(it) }
+                                video.audioBitrate?.let { PlayerInfoChip("${formatBytes(it.toLong())}/s audio") }
+                                video.mimeType?.let { PlayerInfoChip(it.substringAfter('/').uppercase()) }
+                            }
                         }
                     }
-                }
-                if (preferences.showPlayerProgress) {
-                    Slider(value = seekValue.coerceIn(0f, 1f), onValueChange = { seekValue = it; isSeeking = true },
-                        onValueChangeFinished = { if (duration > 0) player.seekTo((seekValue * duration).toLong()); isSeeking = false },
-                        colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary,
-                            activeTrackColor = MaterialTheme.colorScheme.primary, inactiveTrackColor = Color.White.copy(alpha = 0.32f)))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(formatTime(if (isSeeking) (seekValue * duration).toLong() else position), color = Color.White,
-                            style = MaterialTheme.typography.labelMedium)
-                        Text(formatTime(duration), color = Color.White, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-            }
+                },
+                showProgress = preferences.showPlayerProgress,
+                progress = seekValue, position = position, duration = duration, seeking = isSeeking,
+                onSeekPreview = { seekValue = it; isSeeking = true },
+                onSeekFinished = { if (duration > 0) player.seekTo((seekValue * duration).toLong()); isSeeking = false },
+                isPlaying = isPlaying,
+                onPlayPause = { if (player.isPlaying) player.pause() else player.play() },
+            )
             Column(
                 Modifier.align(Alignment.CenterEnd)
-                    .heightIn(max = (configuration.screenHeightDp - 24).coerceAtLeast(1).dp)
+                    .heightIn(max = (configuration.screenHeightDp.dp - bottomPanelDp - 24.dp).coerceAtLeast(120.dp))
                     .verticalScroll(rememberScrollState())
-                    .padding(start = 0.dp, top = 8.dp, end = 8.dp, bottom = 8.dp),
+                    .padding(start = 0.dp, top = 8.dp, end = 8.dp, bottom = bottomPanelDp + 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
@@ -5107,9 +5108,6 @@ private fun InAppVideoPlayer(
                 PlayerControlAction(PlayerCustomControl.PREVIOUS, "ALWAYS", preferences, "Previous", Icons.Default.SkipPrevious) {
                     if (currentIndex > 0) loadVideo(currentIndex - 1)
                 }
-                PlayerRailAction(if (isPlaying) "Pause" else "Play", onClick = {
-                    if (player.isPlaying) player.pause() else player.play()
-                }) { Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, null) }
                 PlayerControlAction(PlayerCustomControl.NEXT, "ALWAYS", preferences, "Next", Icons.Default.SkipNext) {
                     if (currentIndex < queueState.value.lastIndex) loadVideo(currentIndex + 1)
                 }
@@ -6607,6 +6605,10 @@ private fun GallerySettingsDialog(
                                 color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
                         }
                         if (showAdvancedProtection) {
+                        SettingsSwitchCard("Performance overlay", "Show detection timing and region count in the bottom-right corner while watching.",
+                            Icons.Default.Tune, playerPreferences.smartProtectionPerformanceOverlay) {
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionPerformanceOverlay = it))
+                        }
                         SettingsSectionTitle("Detection sensitivity · ${"%.2f".format(playerPreferences.smartProtectionConfidence)}")
                         GallerySlider(value = playerPreferences.smartProtectionConfidence, onValueChange = { value ->
                             onSavePlayerPreferences(playerPreferences.copy(smartProtectionConfidence = ((value * 100).roundToInt() / 100f).coerceIn(0.4f, 0.99f)))
@@ -7028,6 +7030,56 @@ private fun PreferenceSwitch(label: String, checked: Boolean, onCheckedChange: (
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+/**
+ * Bottom panel shared by the video player and the Shorts player: info above, a full-width progress bar with
+ * the times, and a fixed Pause button. It is anchored to the bottom, so expanding the info never moves the bar.
+ */
+@Composable
+private fun PlayerBottomPanel(
+    modifier: Modifier = Modifier,
+    info: @Composable ColumnScope.() -> Unit,
+    showProgress: Boolean,
+    progress: Float,
+    position: Long,
+    duration: Long,
+    seeking: Boolean,
+    onSeekPreview: (Float) -> Unit,
+    onSeekFinished: () -> Unit,
+    isPlaying: Boolean,
+    onPlayPause: () -> Unit,
+    onPrevious: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null,
+) {
+    Column(modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.72f)).navigationBarsPadding()
+        .padding(top = 10.dp, bottom = 6.dp)) {
+        Column(Modifier.padding(horizontal = 16.dp), content = info)
+        if (showProgress) {
+            GallerySlider(value = progress.coerceIn(0f, 1f), onValueChange = onSeekPreview,
+                onValueChangeFinished = onSeekFinished, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(formatTime(if (seeking) (progress * duration).toLong() else position), color = Color.White,
+                    style = MaterialTheme.typography.labelMedium)
+                Text(formatTime(duration), color = Color.White, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (onPrevious != null) IconButton(onClick = onPrevious) {
+                Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = Color.White)
+            }
+            Surface(onClick = onPlayPause, shape = CircleShape, color = LocalGalleryPalette.current.text, modifier = Modifier.size(52.dp)) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause" else "Play", tint = LocalGalleryPalette.current.background)
+                }
+            }
+            if (onNext != null) IconButton(onClick = onNext) {
+                Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = Color.White)
+            }
+        }
     }
 }
 
@@ -9018,6 +9070,8 @@ private fun ShortsFeed(
     var showSettings by remember { mutableStateOf(false) }
     var showQuickSettings by remember { mutableStateOf(false) }
     var shortsExpanded by remember { mutableStateOf(false) }
+    var shortsPanelPx by remember { mutableIntStateOf(0) }
+    val shortsPanelDp = with(LocalDensity.current) { shortsPanelPx.toDp() }
     var shortsRepeat by remember { mutableStateOf(false) }
     var shortsSpeedIndex by remember { mutableIntStateOf(0) }
     var customImageRefreshToken by remember { mutableIntStateOf(0) }
@@ -9243,7 +9297,7 @@ private fun ShortsFeed(
                 customImageAutoRotate = playerPreferences.smartProtectionCustomImageAutoRotate,
                 customImageRefreshToken = customImageRefreshToken,
                 videoKey = shortsQueue.getOrNull(activeIndex)?.uri?.toString().orEmpty(),
-                showStatus = controlsVisible
+                showStatus = playerPreferences.smartProtectionPerformanceOverlay, performanceBottomPadding = shortsPanelDp + 8.dp
             )
             val dragPreviewIndex = when {
                 pinnedTransitionPreview -> transitionPreviewIndex
@@ -9389,7 +9443,7 @@ private fun ShortsFeed(
 
                 // Right column. Collapsed: play, queue, expand. Expanded (mockup: 250 dp above the bottom): repeat, speed,
                 // Smart Protection, timer, queue, collapse.
-                Column(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp, bottom = if (shortsExpanded) 250.dp else 120.dp),
+                Column(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp, bottom = shortsPanelDp + 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (shortsExpanded) {
                         ShortsGlassButton(Icons.Default.Repeat, if (shortsRepeat) "Repeat on" else "Repeat off",
@@ -9411,11 +9465,6 @@ private fun ShortsFeed(
                             tint = if (shortsSessionTimerVisible) MaterialTheme.colorScheme.primary else Color.White) {
                             shortsSessionTimerVisible = !shortsSessionTimerVisible
                         }
-                    } else {
-                        ShortsGlassButton(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            if (isPlaying) "Pause" else "Play") {
-                            if (player.isPlaying) player.pause() else player.play()
-                        }
                     }
                     ShortsGlassButton(Icons.Default.Add, if (queued) "Queued" else "Add to queue", enabled = !queued) {
                         onSetPendingQueue((pendingQueue + current).distinctBy { it.uri.toString() })
@@ -9426,75 +9475,36 @@ private fun ShortsFeed(
                     }
                 }
 
-                if (shortsExpanded) {
-                    // Expanded: player card (mockup "player immersivo"): meta, seek, transport
-                    Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 14.dp, vertical = 24.dp),
-                        shape = RoundedCornerShape(24.dp), color = LocalGalleryPalette.current.surface.copy(alpha = 0.9f)) {
-                        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                            if (playerPreferences.showPlayerFileName) Text(current.name, color = Color.White,
-                                style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (playerPreferences.showPlayerMetadata) Text(
-                                listOfNotNull(orientationLabel, resolutionLabel, formatBytes(current.size)).joinToString(" \u00b7 "),
-                                color = Color.White.copy(alpha = 0.80f), style = MaterialTheme.typography.labelMedium)
-                            if (playerPreferences.showPlayerTags && currentTags.isNotEmpty()) Row(
-                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                currentTags.forEach { tag -> PlayerInfoChip("#$tag") }
-                            }
-                            Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(formatSessionTime(shortsSessionElapsedMs), color = Color.White.copy(alpha = 0.80f),
-                                    style = MaterialTheme.typography.labelSmall)
-                                Text(listOfNotNull(resolutionLabel, "${formatTime(shortsPosition)} / ${formatTime(current.durationMs ?: 0L)}")
-                                    .joinToString(" \u00b7 "), color = Color.White.copy(alpha = 0.80f),
-                                    style = MaterialTheme.typography.labelSmall)
-                            }
-                            if (playerPreferences.showPlayerProgress) GallerySlider(
-                                value = shortsProgress,
-                                onValueChange = { shortsProgress = it; isShortSeeking = true },
-                                onValueChangeFinished = {
-                                    val total = player.duration.takeIf { it > 0 } ?: current.durationMs ?: 0L
-                                    if (total > 0) player.seekTo((shortsProgress * total).toLong())
-                                    isShortSeeking = false
-                                },
-                            )
-                            Row(Modifier.fillMaxWidth().padding(top = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(onClick = { activeIndex = (activeIndex - 1).coerceAtLeast(0) }) {
-                                    Icon(Icons.Default.SkipPrevious, contentDescription = "Previous short", tint = Color.White)
-                                }
-                                Surface(onClick = { if (player.isPlaying) player.pause() else player.play() },
-                                    shape = RoundedCornerShape(50), color = LocalGalleryPalette.current.text, modifier = Modifier.size(52.dp)) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                            contentDescription = if (isPlaying) "Pause" else "Play", tint = LocalGalleryPalette.current.background)
-                                    }
-                                }
-                                IconButton(onClick = { activeIndex = (activeIndex + 1).coerceAtMost(shortsQueue.lastIndex) }) {
-                                    Icon(Icons.Default.SkipNext, contentDescription = "Next short", tint = Color.White)
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    // Collapsed (mockup section 4): caption and a thin progress line at the bottom
-                    Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 16.dp, end = 84.dp, bottom = 22.dp)) {
+                PlayerBottomPanel(
+                    modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged { shortsPanelPx = it.height },
+                    info = {
                         if (playerPreferences.showPlayerFileName) Text(current.name, color = Color.White,
                             style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (playerPreferences.showPlayerMetadata) Text(
-                            listOfNotNull(current.durationMs?.let { formatTime(it) }, orientationLabel, resolutionLabel).joinToString(" \u00b7 "),
-                            color = Color.White.copy(alpha = 0.88f), style = MaterialTheme.typography.labelMedium)
+                            listOfNotNull(orientationLabel, resolutionLabel, formatBytes(current.size)).joinToString(" \u00b7 "),
+                            color = Color.White.copy(alpha = 0.80f), style = MaterialTheme.typography.labelMedium)
                         if (playerPreferences.showPlayerTags && currentTags.isNotEmpty()) Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 7.dp),
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             currentTags.forEach { tag -> PlayerInfoChip("#$tag") }
                         }
-                        if (playerPreferences.showPlayerProgress) Box(Modifier.fillMaxWidth().padding(top = 12.dp).height(3.dp)
-                            .clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.35f))) {
-                            Box(Modifier.fillMaxWidth(shortsProgress.coerceIn(0f, 1f)).fillMaxHeight().background(Color.White))
-                        }
-                    }
-                }
+                        if (shortsExpanded) Text(formatSessionTime(shortsSessionElapsedMs), color = Color.White.copy(alpha = 0.80f),
+                            style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
+                    },
+                    showProgress = playerPreferences.showPlayerProgress,
+                    progress = shortsProgress, position = shortsPosition, duration = current.durationMs ?: 0L,
+                    seeking = isShortSeeking,
+                    onSeekPreview = { shortsProgress = it; isShortSeeking = true },
+                    onSeekFinished = {
+                        val total = player.duration.takeIf { it > 0 } ?: current.durationMs ?: 0L
+                        if (total > 0) player.seekTo((shortsProgress * total).toLong())
+                        isShortSeeking = false
+                    },
+                    isPlaying = isPlaying,
+                    onPlayPause = { if (player.isPlaying) player.pause() else player.play() },
+                    onPrevious = { activeIndex = (activeIndex - 1).coerceAtLeast(0) },
+                    onNext = { activeIndex = (activeIndex + 1).coerceAtMost(shortsQueue.lastIndex) },
+                )
             }
         } else {
             Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
