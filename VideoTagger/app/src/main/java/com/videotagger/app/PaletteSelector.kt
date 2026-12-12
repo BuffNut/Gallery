@@ -35,28 +35,28 @@ import androidx.compose.ui.unit.dp
  */
 @Composable
 fun PaletteSelector(selected: String, amoledBlack: Boolean, onSelect: (String) -> Unit, modifier: Modifier = Modifier) {
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         GalleryPalettes.forEach { base ->
             val palette = if (amoledBlack) base.amoled() else base
             val isSelected = base.id == selected
             Surface(
                 onClick = { onSelect(base.id) },
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = palette.surface,
                 border = BorderStroke(if (isSelected) 2.dp else 1.dp, if (isSelected) palette.accent else palette.border),
             ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(base.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
                                 color = palette.text)
                             Text(base.description, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
                         }
-                        if (isSelected) Box(Modifier.size(26.dp).background(palette.accent, CircleShape),
+                        if (isSelected) Box(Modifier.size(22.dp).background(palette.accent, CircleShape),
                             contentAlignment = Alignment.Center) {
                             Icon(Icons.Default.Check, contentDescription = "Selected", tint = palette.onAccent,
-                                modifier = Modifier.size(16.dp))
+                                modifier = Modifier.size(14.dp))
                         }
                     }
                     PalettePreview(palette)
@@ -68,7 +68,7 @@ fun PaletteSelector(selected: String, amoledBlack: Boolean, onSelect: (String) -
 
 @Composable
 private fun PalettePreview(p: GalleryPalette) {
-    Surface(Modifier.fillMaxWidth().height(104.dp), shape = RoundedCornerShape(14.dp), color = p.background,
+    Surface(Modifier.fillMaxWidth().height(60.dp), shape = RoundedCornerShape(12.dp), color = p.background,
         border = BorderStroke(1.dp, p.border)) {
         Row(Modifier.fillMaxSize().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {

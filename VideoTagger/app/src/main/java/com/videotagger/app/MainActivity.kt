@@ -6216,7 +6216,7 @@ private fun GallerySettingsDialog(
             } else Column(Modifier.fillMaxWidth().weight(1f)) {
                 if (page == "protection") SmartProtectionSamplePreview(previewPlayerPreferences)
                 Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    verticalArrangement = if (page == "protection") Arrangement.spacedBy(12.dp) else Arrangement.Top) {
                 when (page) {
                     "library" -> {
                         LibrarySettingsPreview(sampleVideos, galleryPreferences)
