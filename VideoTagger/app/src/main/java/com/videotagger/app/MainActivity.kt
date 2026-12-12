@@ -5825,8 +5825,8 @@ private fun SettingsSectionLabel(text: String) {
 
 @Composable
 private fun SettingsGroupCard(content: @Composable ColumnScope.() -> Unit) {
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))) {
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
         Column(Modifier.padding(vertical = 4.dp), content = content)
     }
 }
@@ -5870,8 +5870,8 @@ private fun SettingsRow(title: String, subtitle: String, locked: Boolean = false
 @Composable
 private fun SettingsSquareButton(icon: ImageVector, description: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Surface(onClick = onClick, modifier = modifier.size(44.dp), shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))) {
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
         Box(contentAlignment = Alignment.Center) {
             Icon(icon, contentDescription = description, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
         }
@@ -6174,9 +6174,9 @@ private fun GallerySettingsDialog(
     BackHandler(enabled = page == null) { onDismiss() }
     Surface(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(bottom = 92.dp),
         color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
-            Column(Modifier.fillMaxSize().background(if (page == "tagsNested") Color.Transparent else MaterialTheme.colorScheme.surface)
+            Column(Modifier.fillMaxSize().background(if (page == "tagsNested") Color.Transparent else MaterialTheme.colorScheme.background)
                 .padding(horizontal = 16.dp, vertical = 12.dp)) {
-                Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).height(52.dp)) {
+                Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).height(52.dp)) {
                     Text(page?.let { pageTitles[it] } ?: "Settings", Modifier.align(Alignment.Center),
                         style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (page == "protection") SettingsSquareButton(Icons.Default.ArrowBack, "Back to settings",
