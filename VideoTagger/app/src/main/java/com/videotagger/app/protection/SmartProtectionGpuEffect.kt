@@ -132,9 +132,10 @@ class SmartProtectionGpuState {
         val bodyGrid = paintGrid(ByteArray(MASK_SIZE * MASK_SIZE * 4), others, accurate, frameWidth, frameHeight)
         val grid = paintGrid(bodyGrid.copyOf(), faces, accurate, frameWidth, frameHeight)
         entryCounter++
-        val faceBoxes = FloatArray(faces.size * 4)
-        val faceInfo = FloatArray(faces.size * 4)
-        faces.forEachIndexed { index, face ->
+        val boxFaces = boxedFaces(faces, accurate)
+        val faceBoxes = FloatArray(boxFaces.size * 4)
+        val faceInfo = FloatArray(boxFaces.size * 4)
+        boxFaces.forEachIndexed { index, face ->
             // The shader consumes texture-space coordinates with origin at bottom-left.
             val boxOffset = index * 4
             faceBoxes[boxOffset] = face.left
@@ -145,10 +146,17 @@ class SmartProtectionGpuState {
             faceInfo[boxOffset + 1] = (((face.right - face.left).coerceAtLeast(0.001f) * frameWidth) /
                 ((face.bottom - face.top).coerceAtLeast(0.001f) * frameHeight)).coerceIn(0.1f, 10f)
         }
-        timeline.addLast(SmartProtectionMaskEntry(positionMs, entryCounter, faces.size, faceBoxes, faceInfo, grid,
+        timeline.addLast(SmartProtectionMaskEntry(positionMs, entryCounter, boxFaces.size, faceBoxes, faceInfo, grid,
             faces = faces, bodyGrid = bodyGrid, frameWidth = frameWidth, frameHeight = frameHeight, accurate = accurate))
         while (timeline.size > MAX_TIMELINE) timeline.removeFirst()
     }
+
+    /**
+     * Faces that get an ellipse box. In accurate mode a face with a contour mask is drawn only as its
+     * segmentation, so it gets no box; faces without a contour keep the box as a fallback.
+     */
+    private fun boxedFaces(faces: List<SmartProtectionDetector.Detection>, accurate: Boolean) =
+        if (accurate) faces.filter { it.mask == null } else faces
 
     /** Paints per-pixel masks for non-face categories into a MASK_SIZE grid (rows bottom-up). */
     private fun paintGrid(pixels: ByteArray, detections: List<SmartProtectionDetector.Detection>, accurate: Boolean,
@@ -255,9 +263,10 @@ class SmartProtectionGpuState {
         paintGrid(grid, moved, a.accurate, a.frameWidth, a.frameHeight)
         rebuildNanos += System.nanoTime() - started
         rebuilds++
-        val faceBoxes = FloatArray(moved.size * 4)
-        val faceInfo = FloatArray(moved.size * 4)
-        moved.forEachIndexed { index, face ->
+        val boxFaces = boxedFaces(moved, a.accurate)
+        val faceBoxes = FloatArray(boxFaces.size * 4)
+        val faceInfo = FloatArray(boxFaces.size * 4)
+        boxFaces.forEachIndexed { index, face ->
             val offset = index * 4
             faceBoxes[offset] = face.left
             faceBoxes[offset + 1] = 1f - face.bottom
@@ -267,7 +276,7 @@ class SmartProtectionGpuState {
             faceInfo[offset + 1] = (((face.right - face.left).coerceAtLeast(0.001f) * a.frameWidth) /
                 ((face.bottom - face.top).coerceAtLeast(0.001f) * a.frameHeight)).coerceIn(0.1f, 10f)
         }
-        val entry = SmartProtectionMaskEntry(a.positionMs, a.id, moved.size, faceBoxes, faceInfo, grid, faces = moved,
+        val entry = SmartProtectionMaskEntry(a.positionMs, a.id, boxFaces.size, faceBoxes, faceInfo, grid, faces = moved,
             bodyGrid = a.bodyGrid, frameWidth = a.frameWidth, frameHeight = a.frameHeight, accurate = a.accurate)
         interpolated = entry
         interpolationKey = key

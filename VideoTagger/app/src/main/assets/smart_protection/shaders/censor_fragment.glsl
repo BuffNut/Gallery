@@ -38,17 +38,16 @@ vec4 blurVideo(vec2 uv) {
   return c;
 }
 
-// The detection grid is MASK_SIZE (256) texels across. Used to find the outer edge of grid-based regions.
-const float GRID_TEXEL = 1.0 / 256.0;
-
-// 1 when a neighbouring grid texel is outside the region, i.e. the pixel sits on the region's edge.
+// 1 when a sample a border-width away (in video pixels) falls outside the region, i.e. the pixel is inside its
+// border. Checks a ring of samples so the border width follows the slider, like the box borders do.
 float gridEdge(vec2 uv) {
-  float edge = 0.0;
-  if (texture2D(uDetectionMap, uv + vec2(GRID_TEXEL, 0.0)).r <= 0.003) edge = 1.0;
-  if (texture2D(uDetectionMap, uv - vec2(GRID_TEXEL, 0.0)).r <= 0.003) edge = 1.0;
-  if (texture2D(uDetectionMap, uv + vec2(0.0, GRID_TEXEL)).r <= 0.003) edge = 1.0;
-  if (texture2D(uDetectionMap, uv - vec2(0.0, GRID_TEXEL)).r <= 0.003) edge = 1.0;
-  return edge;
+  vec2 reach = uTexelSize * max(uBorderPixels, 1.0);
+  for (int i = 0; i < 16; i++) {
+    float angle = float(i) * 0.39269908;
+    vec2 offset = vec2(cos(angle), sin(angle)) * reach;
+    if (texture2D(uDetectionMap, clamp(uv + offset, vec2(0.0), vec2(1.0))).r <= 0.003) return 1.0;
+  }
+  return 0.0;
 }
 
 void main() {
