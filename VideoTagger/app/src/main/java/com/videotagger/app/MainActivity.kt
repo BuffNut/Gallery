@@ -4168,9 +4168,11 @@ private fun SmartProtectionOverlay(
                     if (refinedDetections.isEmpty()) misses++
                     val previous = detections
                     val smoothed = smoothCensorDetections(previous, refinedDetections)
-                    val currentDetections = updateSmartTracks(tracks, smoothed, captured.positionMs) { detection ->
+                    updateSmartTracks(tracks, smoothed, captured.positionMs) { detection ->
                         detection.confidence >= (settings.categoryThresholds[detection.label] ?: settings.confidence)
                     }
+                    // Boxes lead the face's motion, so the censor covers where it is going, not only where it was.
+                    val currentDetections = tracks.map { leadBox(it.detection, it.velocityX, it.velocityY) }
                     // Tagged with the frame's playback position so the GPU effect shows it on the matching frame.
                     val videoSpace = PuryFiGeometry.mapToVideoFrame(currentDetections, captured.videoAspect,
                         frame.width.toFloat() / frame.height, captured.resizeMode)
@@ -4479,6 +4481,9 @@ private fun smoothCensorDetections(
 /** How far below the setting a detection may score and still continue a track that is already censored. */
 private const val TRACK_KEEP_MARGIN = 0.2f
 
+/** How far ahead of its motion a censor box reaches, in milliseconds of travel at the track's velocity. */
+private const val TRACK_LEAD_MS = 150L
+
 /** How long a face track keeps moving on its own after its last detection. Time based, not per check. */
 private const val TRACK_MAX_COAST_MS = 1_000L
 
@@ -4532,6 +4537,18 @@ private fun updateSmartTracks(tracks: MutableList<SmartTrack>,
     tracks.clear()
     tracks += next
     return next.map { it.detection }
+}
+
+/** Stretches the edge of [d] that faces its motion by [TRACK_LEAD_MS] of travel. [vx]/[vy] are per millisecond. */
+private fun leadBox(d: SmartProtectionDetector.Detection, vx: Float, vy: Float): SmartProtectionDetector.Detection {
+    val dx = vx * TRACK_LEAD_MS
+    val dy = vy * TRACK_LEAD_MS
+    return d.copy(
+        left = if (dx < 0f) (d.left + dx).coerceAtLeast(0f) else d.left,
+        right = if (dx > 0f) (d.right + dx).coerceAtMost(1f) else d.right,
+        top = if (dy < 0f) (d.top + dy).coerceAtLeast(0f) else d.top,
+        bottom = if (dy > 0f) (d.bottom + dy).coerceAtMost(1f) else d.bottom
+    )
 }
 
 private fun censorBoxIou(a: SmartProtectionDetector.Detection, b: SmartProtectionDetector.Detection): Float {
