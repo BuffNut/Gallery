@@ -107,7 +107,9 @@ fun SmartProtectionSamplePreview(preferences: PlayerPreferencesEntity, modifier:
             borderPixels = preferences.smartProtectionBorderWidth,
             opacity = preferences.smartProtectionCustomImageOpacity,
             customScale = preferences.smartProtectionCustomImageScale,
-            customPadding = preferences.smartProtectionCustomImagePadding
+            customPadding = preferences.smartProtectionCustomImagePadding,
+            fitMode = preferences.smartProtectionCustomImageFit,
+            autoRotate = preferences.smartProtectionCustomImageAutoRotate
         )
         gpu.setCustomImage(customImage)
         gpu.setDetections(found, preferences.smartProtectionAreaMode == "ACCURATE", bitmap.width, bitmap.height, 0L)

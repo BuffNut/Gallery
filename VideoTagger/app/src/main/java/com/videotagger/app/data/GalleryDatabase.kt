@@ -88,6 +88,9 @@ data class PlayerPreferencesEntity(
     @ColumnInfo(defaultValue = "100") val smartProtectionCustomImageScale: Int = 100,
     @ColumnInfo(defaultValue = "0") val smartProtectionCustomImagePadding: Int = 0,
     @ColumnInfo(defaultValue = "100") val smartProtectionCustomImageOpacity: Int = 100,
+    @ColumnInfo(defaultValue = "''") val smartProtectionCustomImagePaths: String = "",
+    @ColumnInfo(defaultValue = "'FIT'") val smartProtectionCustomImageFit: String = "FIT",
+    @ColumnInfo(defaultValue = "1") val smartProtectionCustomImageAutoRotate: Boolean = true,
     @ColumnInfo(defaultValue = "0") val smartProtectionBorderEnabled: Boolean = false,
     @ColumnInfo(defaultValue = "-1") val smartProtectionBorderColor: Int = -1,
     @ColumnInfo(defaultValue = "4") val smartProtectionBorderWidth: Int = 4,
@@ -424,7 +427,7 @@ interface TagDao {
     entities = [FolderSourceEntity::class, FolderRuleEntity::class, VideoEntity::class, TagEntity::class, VideoTagCrossRef::class, VideoSourceEntity::class,
         PlaybackPositionEntity::class, ShortsWatchedEntity::class, FolderPlaybackSettingsEntity::class,
         PlayerPreferencesEntity::class, SmartProtectionLockEntity::class, ShortsPreferencesEntity::class, ShortsFilterRuleEntity::class, GalleryPreferencesEntity::class],
-    version = 39,
+    version = 40,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -735,6 +738,14 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_39_40 = object : Migration(39, 40) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionCustomImagePaths TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionCustomImageFit TEXT NOT NULL DEFAULT 'FIT'")
+                db.execSQL("ALTER TABLE player_preferences ADD COLUMN smartProtectionCustomImageAutoRotate INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
         @Volatile private var instance: GalleryDatabase? = null
 
         fun get(context: Context): GalleryDatabase = instance ?: synchronized(this) {
@@ -742,7 +753,7 @@ abstract class GalleryDatabase : RoomDatabase() {
                 context.applicationContext,
                 GalleryDatabase::class.java,
                 "gallery-library.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31, MIGRATION_31_32, MIGRATION_32_33, MIGRATION_33_34, MIGRATION_34_35, MIGRATION_35_36, MIGRATION_36_37, MIGRATION_37_38, MIGRATION_38_39).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31, MIGRATION_31_32, MIGRATION_32_33, MIGRATION_33_34, MIGRATION_34_35, MIGRATION_35_36, MIGRATION_36_37, MIGRATION_37_38, MIGRATION_38_39, MIGRATION_39_40).build().also { instance = it }
         }
     }
 }
@@ -753,6 +764,10 @@ fun PlayerPreferencesEntity.activeCensorIntensity(): Int = when (smartProtection
     "PIXELATE" -> smartProtectionPixelIntensity
     else -> smartProtectionCensorIntensity
 }
+
+/** Image files used by the Multiple images censor source, in saved order. */
+fun PlayerPreferencesEntity.customImagePathList(): List<String> =
+    smartProtectionCustomImagePaths.split('\n').filter { it.isNotBlank() }
 
 /** Stores [value] in the intensity field that belongs to the selected censor style. */
 fun PlayerPreferencesEntity.withActiveCensorIntensity(value: Int): PlayerPreferencesEntity {

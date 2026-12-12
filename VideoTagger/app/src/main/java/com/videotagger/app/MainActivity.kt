@@ -185,6 +185,7 @@ import androidx.room.withTransaction
 import com.videotagger.app.data.FolderSourceEntity
 import com.videotagger.app.data.GalleryDatabase
 import com.videotagger.app.data.activeCensorIntensity
+import com.videotagger.app.data.customImagePathList
 import com.videotagger.app.data.withActiveCensorIntensity
 import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
@@ -1624,6 +1625,8 @@ class MainActivity : ComponentActivity() {
             .put("smartProtectionBorderEnabled", player.smartProtectionBorderEnabled)
             .put("smartProtectionBorderColor", player.smartProtectionBorderColor)
             .put("smartProtectionBorderWidth", player.smartProtectionBorderWidth)
+            .put("smartProtectionCustomImageFit", player.smartProtectionCustomImageFit)
+            .put("smartProtectionCustomImageAutoRotate", player.smartProtectionCustomImageAutoRotate)
                 .put("smartProtectionCustomImageMode", player.smartProtectionCustomImageMode)
                 .put("smartProtectionCustomImageRotation", player.smartProtectionCustomImageRotation)
                 .put("smartProtectionCustomImageIntervalSeconds", player.smartProtectionCustomImageIntervalSeconds)
@@ -1733,6 +1736,8 @@ class MainActivity : ComponentActivity() {
             smartProtectionBorderEnabled = json.bool("smartProtectionBorderEnabled", oldPlayer.smartProtectionBorderEnabled),
             smartProtectionBorderColor = json.int("smartProtectionBorderColor", oldPlayer.smartProtectionBorderColor),
             smartProtectionBorderWidth = json.int("smartProtectionBorderWidth", oldPlayer.smartProtectionBorderWidth).coerceIn(1, 24),
+            smartProtectionCustomImageFit = json.string("smartProtectionCustomImageFit", oldPlayer.smartProtectionCustomImageFit),
+            smartProtectionCustomImageAutoRotate = json.bool("smartProtectionCustomImageAutoRotate", oldPlayer.smartProtectionCustomImageAutoRotate),
             // SAF grants are device-local and deliberately excluded from backups. Never restore
             // folder mode without a usable persisted folder URI on this installation.
             smartProtectionCustomImageMode = json.string("smartProtectionCustomImageMode", oldPlayer.smartProtectionCustomImageMode)
@@ -3147,7 +3152,7 @@ private fun LibraryScreen(
             }
         }
 
-        if (currentTab != LibraryTab.SHORTS && currentTab != LibraryTab.BROWSER) FloatingNavBar(
+        if (currentTab != LibraryTab.SHORTS && currentTab != LibraryTab.BROWSER && !(showAppSettings && settingsPage != null)) FloatingNavBar(
             items = listOf(
                 FloatingNavItem("Folders", Icons.Default.Folder),
                 FloatingNavItem("Shorts", Icons.Default.PlayArrow, enabled = videos.isNotEmpty()),
@@ -4010,6 +4015,9 @@ private fun SmartProtectionOverlay(
     customImageRotation: String,
     customImageIntervalSeconds: Int,
     customImageRefreshToken: Int,
+    customImagePaths: String = "",
+    customImageFit: String = "FIT",
+    customImageAutoRotate: Boolean = true,
     videoKey: String,
     showStatus: Boolean
 ) {
@@ -4018,13 +4026,16 @@ private fun SmartProtectionOverlay(
     SideEffect {
         gpuState.setRenderSettings(enabled, censorStyle, censorIntensity, censorColor, reverseMode, customImageOpacity,
             customImageScale, customImagePadding, borderEnabled = borderEnabled, borderColor = borderColor,
-            borderPixels = borderWidth)
+            borderPixels = borderWidth, fitMode = customImageFit, autoRotate = customImageAutoRotate)
     }
     val modelProgress by SmartProtectionModelManager.progress.collectAsState()
     var customCensorBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var folderCensorImages by remember(customImageFolderUri) { mutableStateOf<List<Uri>>(emptyList()) }
-    var selectedFolderCensorImage by remember(customImageFolderUri) { mutableStateOf<Uri?>(null) }
-    var invalidFolderCensorImages by remember(customImageFolderUri) { mutableStateOf<Set<Uri>>(emptySet()) }
+    var folderCensorImages by remember(customImageFolderUri, customImagePaths) { mutableStateOf<List<Uri>>(emptyList()) }
+    var selectedFolderCensorImage by remember(customImageFolderUri, customImagePaths) { mutableStateOf<Uri?>(null) }
+    var invalidFolderCensorImages by remember(customImageFolderUri, customImagePaths) { mutableStateOf<Set<Uri>>(emptySet()) }
+    val multiCensorImages = remember(customImagePaths) { customImagePaths.split('\n').filter { it.isNotBlank() }.map { Uri.fromFile(File(it)) } }
+    val rotatingMode = customImageMode == "FOLDER" || customImageMode == "MULTIPLE"
+    val rotatingImages = if (customImageMode == "MULTIPLE") multiCensorImages else folderCensorImages
     var detections by remember { mutableStateOf<List<SmartProtectionDetector.Detection>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var analyzed by remember { mutableStateOf(false) }
@@ -4036,15 +4047,15 @@ private fun SmartProtectionOverlay(
         invalidFolderCensorImages = emptySet()
         folderCensorImages = withContext(Dispatchers.IO) { scanCustomCensorFolderImages(context, customImageFolderUri) }
     }
-    LaunchedEffect(customImageMode, folderCensorImages, customImageRotation, customImageIntervalSeconds,
+    LaunchedEffect(customImageMode, rotatingImages, customImageRotation, customImageIntervalSeconds,
         if (customImageRotation == "EVERY_VIDEO") videoKey else "playback-session", customImageRefreshToken) {
-        if (customImageMode != "FOLDER" || folderCensorImages.isEmpty()) {
+        if (!rotatingMode || rotatingImages.isEmpty()) {
             selectedFolderCensorImage = null
             return@LaunchedEffect
         }
         fun selectNext() {
             val current = selectedFolderCensorImage
-            val valid = folderCensorImages.filterNot { it in invalidFolderCensorImages }
+            val valid = rotatingImages.filterNot { it in invalidFolderCensorImages }
             val candidates = valid.filterNot { it == current }
             selectedFolderCensorImage = (candidates.ifEmpty { valid }).randomOrNull()
         }
@@ -4057,20 +4068,20 @@ private fun SmartProtectionOverlay(
             "CUSTOM_INTERVAL" -> customImageIntervalSeconds.coerceIn(5, 3600) * 1000L
             else -> null
         }
-        if (intervalMs != null && folderCensorImages.size > 1) while (isActive) {
+        if (intervalMs != null && rotatingImages.size > 1) while (isActive) {
             delay(intervalMs)
             selectNext()
         }
     }
     LaunchedEffect(customImagePath, customImageMode, selectedFolderCensorImage) {
-        val selectedUri = selectedFolderCensorImage.takeIf { customImageMode == "FOLDER" }
+        val selectedUri = selectedFolderCensorImage.takeIf { rotatingMode }
         val decoded = withContext(Dispatchers.IO) {
             selectedUri?.let { decodeCustomCensorBitmap(context, it, 1024) }
                 ?: customImagePath.takeIf { it.isNotBlank() }?.let { decodeCustomCensorBitmap(it, 1024) }
         }
         if (selectedUri != null && decoded == null) {
             invalidFolderCensorImages = invalidFolderCensorImages + selectedUri
-            selectedFolderCensorImage = folderCensorImages.filterNot { it in invalidFolderCensorImages }.randomOrNull()
+            selectedFolderCensorImage = rotatingImages.filterNot { it in invalidFolderCensorImages }.randomOrNull()
         }
         if (isActive) {
             val previous = customCensorBitmap
@@ -4309,13 +4320,13 @@ private fun SmartProtectionOverlay(
         Box(Modifier.fillMaxSize()) {
             if (showStatus) {
                 val message = when {
-                    customImageMode == "FOLDER" && folderCensorImages.isEmpty() && customImagePath.isNotBlank() ->
-                        "Censor image folder unavailable · using saved image"
-                    customImageMode == "FOLDER" && folderCensorImages.isEmpty() ->
-                        "Censor image folder empty or unavailable · using solid mask"
-                    customImageMode == "FOLDER" && selectedFolderCensorImage == null && customImagePath.isNotBlank() ->
+                    rotatingMode && rotatingImages.isEmpty() && customImagePath.isNotBlank() ->
+                        "Censor images unavailable · using saved image"
+                    rotatingMode && rotatingImages.isEmpty() ->
+                        "Censor images empty or unavailable · using solid mask"
+                    rotatingMode && selectedFolderCensorImage == null && customImagePath.isNotBlank() ->
                         "Censor images could not be opened · using saved image"
-                    customImageMode == "FOLDER" && selectedFolderCensorImage == null ->
+                    rotatingMode && selectedFolderCensorImage == null ->
                         "Censor images could not be opened · using solid mask"
                     modelProgress.installing -> "Installing ${modelProgress.modelName} segmentation · ${modelProgress.percent}% · box protection active"
                     modelProgress.error != null -> "Segmentation model install failed · box protection active"
@@ -4884,6 +4895,9 @@ private fun InAppVideoPlayer(
             customImageFolderUri = preferences.smartProtectionCustomImageFolderUri,
             customImageRotation = preferences.smartProtectionCustomImageRotation,
             customImageIntervalSeconds = preferences.smartProtectionCustomImageIntervalSeconds,
+            customImagePaths = preferences.smartProtectionCustomImagePaths,
+            customImageFit = preferences.smartProtectionCustomImageFit,
+            customImageAutoRotate = preferences.smartProtectionCustomImageAutoRotate,
             customImageRefreshToken = customImageRefreshToken,
             videoKey = queueState.value.getOrNull(currentIndex)?.uri?.toString().orEmpty(),
             showStatus = controlsVisible && !controlsLocked
@@ -5770,6 +5784,9 @@ private fun SettingsPlayerLivePreview(videos: List<VideoEntry>, preferences: Pla
                 customImageFolderUri = preferences.smartProtectionCustomImageFolderUri,
                 customImageRotation = preferences.smartProtectionCustomImageRotation,
                 customImageIntervalSeconds = preferences.smartProtectionCustomImageIntervalSeconds,
+                customImagePaths = preferences.smartProtectionCustomImagePaths,
+                customImageFit = preferences.smartProtectionCustomImageFit,
+                customImageAutoRotate = preferences.smartProtectionCustomImageAutoRotate,
                 customImageRefreshToken = 0, videoKey = video.uri.toString(), showStatus = showCensorPreview
             )
             if (!showCensorPreview) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
@@ -6166,29 +6183,42 @@ private fun GallerySettingsDialog(
         }
     }
     DisposableEffect(Unit) { onDispose { customCensorPreview?.recycle() } }
-    val customImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) coroutineScope.launch {
-            val savedPath = withContext(Dispatchers.IO) { persistCustomCensorImage(context, uri) }
-            if (savedPath == null) Toast.makeText(context, "Choose a valid PNG, JPG, or WebP image smaller than 16 MB.", Toast.LENGTH_LONG).show()
+    var showCensorSourceChoice by remember { mutableStateOf(false) }
+    val customImagesPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) coroutineScope.launch {
+            val saved = withContext(Dispatchers.IO) { uris.take(200).mapNotNull { persistCustomCensorImage(context, it) } }
+            if (saved.isEmpty()) Toast.makeText(context, "Choose PNG, JPG, or WebP images smaller than 16 MB.", Toast.LENGTH_LONG).show()
             else {
-                onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImagePath = savedPath,
-                    smartProtectionCustomImageMode = "SINGLE", smartProtectionCensorStyle = "CUSTOM_IMAGE"))
+                val previous = playerPreferences.customImagePathList()
+                onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImagePaths = saved.joinToString("\n"),
+                    smartProtectionCustomImageMode = "MULTIPLE", smartProtectionCensorStyle = "CUSTOM_IMAGE"))
+                withContext(Dispatchers.IO) { previous.filterNot { it in saved }.forEach { File(it).delete() } }
             }
         }
     }
+    if (showCensorSourceChoice) AlertDialog(
+        onDismissRequest = { showCensorSourceChoice = false },
+        title = { Text("Custom image source") },
+        text = { Text("Select several images to rotate through, or choose a folder of images.") },
+        confirmButton = { GalleryTextButton(onClick = { showCensorSourceChoice = false; onChooseProtectionFolder() }) { Text("Choose folder") } },
+        dismissButton = { GalleryTextButton(onClick = {
+            showCensorSourceChoice = false
+            customImagesPicker.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
+        }) { Text("Select images") } }
+    )
     val pageTitles = mapOf("library" to "Library & Folder Appearance", "appearance" to "Appearance", "player" to "Player",
         "protection" to "Smart Protection", "protection_lock" to "Protection Lock",
         "shorts" to "Shorts", "tagsNested" to "Tags", "tags" to "Backup", "duplicates" to "Duplicates", "diagnostics" to "Diagnostics & Crash Reports")
     BackHandler(enabled = page != null) { onPageChange(null) }
     BackHandler(enabled = page == null) { onDismiss() }
-    Surface(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(bottom = 92.dp),
+    Surface(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(bottom = if (page == null) 92.dp else 0.dp),
         color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
             Column(Modifier.fillMaxSize().background(if (page == "tagsNested") Color.Transparent else MaterialTheme.colorScheme.background)
                 .padding(horizontal = 16.dp, vertical = 12.dp)) {
                 Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).height(52.dp)) {
                     Text(page?.let { pageTitles[it] } ?: "Settings", Modifier.align(Alignment.Center),
                         style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (page == "protection") SettingsSquareButton(Icons.Default.ArrowBack, "Back to settings",
+                    if (page != null) SettingsSquareButton(Icons.Default.ArrowBack, "Back",
                         Modifier.align(Alignment.CenterStart)) { onPageChange(null) }
                     if (page == "protection") SettingsSquareButton(Icons.Default.Help, "Smart Protection help",
                         Modifier.align(Alignment.CenterEnd)) { showProtectionHelp = true }
@@ -6320,7 +6350,8 @@ private fun GallerySettingsDialog(
                     onUnlock = { showUnlockConfirmation = true }, modifier = Modifier.fillMaxWidth().weight(1f))
             } else Column(Modifier.fillMaxWidth().weight(1f)) {
                 if (page == "protection") SmartProtectionSamplePreview(previewPlayerPreferences)
-                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 when (page) {
                     "library" -> {
                         LibrarySettingsPreview(sampleVideos, galleryPreferences)
@@ -6521,8 +6552,9 @@ private fun GallerySettingsDialog(
                             solidColor = playerPreferences.smartProtectionCensorColor,
                             onSelect = { style ->
                                 if (style == "CUSTOM_IMAGE" && playerPreferences.smartProtectionCustomImagePath.isBlank() &&
+                                    playerPreferences.smartProtectionCustomImagePaths.isBlank() &&
                                     playerPreferences.smartProtectionCustomImageFolderUri.isBlank())
-                                    customImagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
+                                    showCensorSourceChoice = true
                                 else onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorStyle = style))
                             },
                         )
@@ -6556,12 +6588,12 @@ private fun GallerySettingsDialog(
                         if (playerPreferences.smartProtectionCensorStyle == "CUSTOM_IMAGE") {
                         SettingsSectionTitle("Custom image censor", "Use a transparent sticker or image over each detected region. Images are copied into private app storage and remain on this device.")
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("SINGLE" to "Single image", "FOLDER" to "Image folder").forEach { (mode, label) ->
+                            listOf("MULTIPLE" to "Multiple images", "FOLDER" to "Image folder").forEach { (mode, label) ->
                                 GalleryChip(selected = playerPreferences.smartProtectionCustomImageMode == mode,
                                     onClick = {
                                         if (mode == "FOLDER" && playerPreferences.smartProtectionCustomImageFolderUri.isBlank()) onChooseProtectionFolder()
-                                        else if (mode == "SINGLE" && playerPreferences.smartProtectionCustomImagePath.isBlank())
-                                            customImagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
+                                        else if (mode == "MULTIPLE" && playerPreferences.customImagePathList().isEmpty())
+                                            customImagesPicker.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
                                         else onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageMode = mode,
                                             smartProtectionCensorStyle = "CUSTOM_IMAGE"))
                                     }, label = { Text(label) })
@@ -6580,6 +6612,9 @@ private fun GallerySettingsDialog(
                                     smartProtectionCensorStyle = if (playerPreferences.smartProtectionCustomImagePath.isBlank()) "SOLID" else "CUSTOM_IMAGE")) },
                                     enabled = playerPreferences.smartProtectionCustomImageFolderUri.isNotBlank()) { Text("Remove") }
                             }
+                        }
+                        if (playerPreferences.smartProtectionCustomImageMode == "FOLDER" ||
+                            (playerPreferences.smartProtectionCustomImageMode == "MULTIPLE" && playerPreferences.customImagePathList().size > 1)) {
                             Text("Rotate image", style = MaterialTheme.typography.labelLarge)
                             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 listOf("EVERY_5_SECONDS" to "5s", "EVERY_10_SECONDS" to "10s", "EVERY_30_SECONDS" to "30s",
@@ -6609,14 +6644,30 @@ private fun GallerySettingsDialog(
                             }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            GalleryButton(onClick = { customImagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp")) },
+                            GalleryButton(onClick = { customImagesPicker.launch(arrayOf("image/png", "image/jpeg", "image/webp")) },
                                 modifier = Modifier.weight(1f)) {
-                            Text(if (playerPreferences.smartProtectionCustomImagePath.isBlank()) "Choose image" else "Replace image")
+                            Text(if (playerPreferences.smartProtectionCustomImagePath.isBlank() && playerPreferences.smartProtectionCustomImagePaths.isBlank()) "Choose images" else "Replace images")
                             }
                             GalleryTextButton(onClick = {
                                 onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImagePath = "",
-                                    smartProtectionCensorStyle = "SOLID"))
-                            }, enabled = playerPreferences.smartProtectionCustomImagePath.isNotBlank()) { Text("Reset") }
+                                    smartProtectionCustomImagePaths = "", smartProtectionCensorStyle = "SOLID"))
+                            }, enabled = playerPreferences.smartProtectionCustomImagePath.isNotBlank() ||
+                                playerPreferences.smartProtectionCustomImagePaths.isNotBlank()) { Text("Reset") }
+                        }
+                        Text("Fit", style = MaterialTheme.typography.labelLarge)
+                        Text("Fit keeps the whole picture, Fill crops it to cover the box, and Stretch fills the box exactly.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("FIT" to "Fit", "FILL" to "Fill", "STRETCH" to "Stretch").forEach { (mode, label) ->
+                                GalleryChip(selected = playerPreferences.smartProtectionCustomImageFit == mode,
+                                    onClick = { onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageFit = mode)) },
+                                    label = { Text(label) })
+                            }
+                        }
+                        SettingsSwitchCard("Rotate to match box",
+                            "Turn the picture 90 degrees when that matches the box orientation better.",
+                            Icons.Default.Refresh, playerPreferences.smartProtectionCustomImageAutoRotate) {
+                            onSavePlayerPreferences(playerPreferences.copy(smartProtectionCustomImageAutoRotate = it))
                         }
                         Text("Image scale · ${playerPreferences.smartProtectionCustomImageScale}%", style = MaterialTheme.typography.bodyMedium)
                         Text("Resize the picture relative to each detected box.", style = MaterialTheme.typography.bodySmall,
@@ -6684,12 +6735,6 @@ private fun GallerySettingsDialog(
                                 protectFace = it || (playerPreferences.protectFace && playerPreferences.protectFemaleFace)))
                         }
                             }
-                        }
-                        SettingsGroupCard {
-                            CompactSliderRow(label = "Intensity", valueText = "${playerPreferences.smartProtectionCensorIntensity}",
-                                value = playerPreferences.smartProtectionCensorIntensity.toFloat(), valueRange = 1f..200f,
-                                fill = MaterialTheme.colorScheme.primary,
-                                onValueChange = { value -> onSavePlayerPreferences(playerPreferences.copy(smartProtectionCensorIntensity = value.roundToInt().coerceIn(1, 200))) })
                         }
                         GalleryTextButton(onClick = { showAdvancedProtection = !showAdvancedProtection }, modifier = Modifier.fillMaxWidth()) {
                             Text(if (showAdvancedProtection) "Hide advanced" else "Show advanced",
@@ -6870,9 +6915,6 @@ private fun GallerySettingsDialog(
                 }
                 }
             }
-                if (page != null && page != "tagsNested") Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
-                    GalleryTextButton(onClick = { onPageChange(null) }) { Text("Back to settings") }
-                }
             }
     }
     selectedDiagnostic?.let { event ->
@@ -9329,6 +9371,9 @@ private fun ShortsFeed(
                 customImageFolderUri = playerPreferences.smartProtectionCustomImageFolderUri,
                 customImageRotation = playerPreferences.smartProtectionCustomImageRotation,
                 customImageIntervalSeconds = playerPreferences.smartProtectionCustomImageIntervalSeconds,
+                customImagePaths = playerPreferences.smartProtectionCustomImagePaths,
+                customImageFit = playerPreferences.smartProtectionCustomImageFit,
+                customImageAutoRotate = playerPreferences.smartProtectionCustomImageAutoRotate,
                 customImageRefreshToken = customImageRefreshToken,
                 videoKey = shortsQueue.getOrNull(activeIndex)?.uri?.toString().orEmpty(),
                 showStatus = controlsVisible

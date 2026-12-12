@@ -60,7 +60,7 @@ fun CensorStyleCarousel(
                 Modifier
                     .width(118.dp)
                     .clip(shape)
-                    .border(2.dp, if (isSelected) colors.primary else colors.outlineVariant, shape)
+                    .border(1.dp, if (isSelected) colors.primary else colors.outlineVariant, shape)
                     .background(colors.surfaceVariant.copy(alpha = 0.5f))
                     .clickable(role = Role.RadioButton) { onSelect(style) }
                     .padding(8.dp)
@@ -69,24 +69,23 @@ fun CensorStyleCarousel(
                     Modifier
                         .fillMaxWidth()
                         .height(72.dp)
-                        .clip(RoundedCornerShape(16.dp))
                         .background(Color(0xFF1C2022))
                 ) {
                     when (style) {
                         "SOLID" -> Box(
                             Modifier.fillMaxSize().padding(horizontal = 26.dp, vertical = 14.dp)
-                                .background(Color(solidColor), RoundedCornerShape(6.dp))
+                                .background(Color(solidColor))
                         )
                         "BLUR" -> Box(
                             Modifier.fillMaxSize().padding(horizontal = 26.dp, vertical = 14.dp)
-                                .background(Color.White.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
+                                .background(Color.White.copy(alpha = 0.14f))
                         )
                         "PIXELATE" -> Canvas(Modifier.fillMaxSize().padding(horizontal = 26.dp, vertical = 14.dp)) {
                             drawPixelBlocks()
                         }
                         else -> Box(
                             Modifier.fillMaxSize().padding(horizontal = 26.dp, vertical = 14.dp)
-                                .border(1.5.dp, Color(0xFFCFD9D4), RoundedCornerShape(6.dp)),
+                                .border(1.dp, Color(0xFFCFD9D4)),
                             contentAlignment = androidx.compose.ui.Alignment.Center
                         ) {
                             Icon(Icons.Default.Image, contentDescription = null, tint = Color(0xFFCFD9D4))

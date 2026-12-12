@@ -29,6 +29,8 @@ internal data class SmartProtectionGpuFrame(
     val borderEnabled: Boolean = false,
     val borderColor: Int = -1,
     val borderPixels: Int = 4,
+    val fitMode: Int = 0,
+    val autoRotate: Boolean = true,
     val maskGeneration: Int = 0,
     val maskRgba: ByteArray = ByteArray(SmartProtectionGpuState.MASK_SIZE * SmartProtectionGpuState.MASK_SIZE * 4),
     val imageGeneration: Int = 0,
@@ -108,11 +110,13 @@ class SmartProtectionGpuState {
 
     @Synchronized fun setRenderSettings(enabled: Boolean, style: String, intensity: Int, color: Int,
         reverse: Boolean, opacity: Int, customScale: Int, customPadding: Int,
-        borderEnabled: Boolean = false, borderColor: Int = -1, borderPixels: Int = 4) {
+        borderEnabled: Boolean = false, borderColor: Int = -1, borderPixels: Int = 4,
+        fitMode: String = "FIT", autoRotate: Boolean = true) {
         frame = frame.copy(enabled = enabled, style = style, intensity = intensity.coerceIn(1, 200),
             color = color, reverse = reverse, opacity = opacity.coerceIn(0, 100),
             customScale = customScale.coerceIn(50, 200), customPadding = customPadding.coerceIn(0, 40),
-            borderEnabled = borderEnabled, borderColor = borderColor, borderPixels = borderPixels.coerceIn(1, 24))
+            borderEnabled = borderEnabled, borderColor = borderColor, borderPixels = borderPixels.coerceIn(1, 24),
+            fitMode = when (fitMode) { "FILL" -> 1; "STRETCH" -> 2; else -> 0 }, autoRotate = autoRotate)
     }
 
     /**
@@ -571,6 +575,8 @@ private class SmartProtectionGpuProgram(
             ((argb ushr 16) and 0xff) / 255f, ((argb ushr 8) and 0xff) / 255f,
             (argb and 0xff) / 255f, 1f))
         program.setFloatUniform("uOpacity", snapshot.opacity / 100f)
+        program.setIntUniform("uFitMode", snapshot.fitMode)
+        program.setIntUniform("uAutoRotate", if (snapshot.autoRotate) 1 else 0)
         program.setIntUniform("uEnabled", if (snapshot.enabled) 1 else 0)
         program.setIntUniform("uReverse", if (snapshot.reverse) 1 else 0)
         // The border is drawn around face boxes only, and not in reverse mode, where the boxes are the uncensored area.
