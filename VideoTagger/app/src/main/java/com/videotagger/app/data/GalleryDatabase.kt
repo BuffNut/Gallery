@@ -1,5 +1,6 @@
 package com.videotagger.app.data
 
+import com.videotagger.app.DefaultGalleryPaletteId
 import android.content.Context
 import androidx.room.ColumnInfo
 import androidx.room.Database
@@ -152,7 +153,7 @@ data class GalleryPreferencesEntity(
     val thumbnailSizeDp: Int = 96,
     val gridSpacingDp: Int = 6,
     val thumbnailRadiusDp: Int = 12,
-    val accentName: String = "Steel",
+    val accentName: String = DefaultGalleryPaletteId,
     val amoledBlack: Boolean = false,
     val density: String = "COMFORTABLE"
 )

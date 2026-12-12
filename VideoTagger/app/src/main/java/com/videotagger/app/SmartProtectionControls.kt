@@ -69,7 +69,7 @@ fun CensorStyleCarousel(
                     Modifier
                         .fillMaxWidth()
                         .height(72.dp)
-                        .background(Color(0xFF1C2022))
+                        .background(LocalGalleryPalette.current.card)
                 ) {
                     when (style) {
                         "SOLID" -> Box(
@@ -85,10 +85,10 @@ fun CensorStyleCarousel(
                         }
                         else -> Box(
                             Modifier.fillMaxSize().padding(horizontal = 26.dp, vertical = 14.dp)
-                                .border(1.dp, Color(0xFFCFD9D4)),
+                                .border(1.dp, LocalGalleryPalette.current.textSecondary),
                             contentAlignment = androidx.compose.ui.Alignment.Center
                         ) {
-                            Icon(Icons.Default.Image, contentDescription = null, tint = Color(0xFFCFD9D4))
+                            Icon(Icons.Default.Image, contentDescription = null, tint = LocalGalleryPalette.current.textSecondary)
                         }
                     }
                 }

@@ -920,31 +920,10 @@ class MainActivity : ComponentActivity() {
         browserDownloadReceiverRegistered = true
         setContent {
             val enforcedPlayerPreferences = playerPreferences.withLockedProtection(smartProtectionLock)
-            val accent = galleryAccentColor(galleryPreferences.accentName)
-            val accentSurface = if (galleryPreferences.amoledBlack) Color.Black else Color(0xFF1C2022)
+            val palette = galleryPaletteFor(galleryPreferences.accentName).let { if (galleryPreferences.amoledBlack) it.amoled() else it }
+            CompositionLocalProvider(LocalGalleryPalette provides palette) {
             MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = accent, onPrimary = if (accent.luminance() > 0.5f) Color(0xFF111315) else Color.White,
-                    primaryContainer = lerp(accentSurface, accent, 0.22f), onPrimaryContainer = lerp(accent, Color.White, 0.35f),
-                    inversePrimary = galleryAccentPressed(galleryPreferences.accentName),
-                    secondary = Color(0xFFA2AAAE), onSecondary = Color(0xFF111315),
-                    secondaryContainer = if (galleryPreferences.amoledBlack) Color(0xFF1C2022) else Color(0xFF252A2D),
-                    onSecondaryContainer = Color(0xFFF1F3F4),
-                    tertiary = Color(0xFFE8C86F), onTertiary = Color(0xFF30280F),
-                    background = if (galleryPreferences.amoledBlack) Color.Black else Color(0xFF111315),
-                    onBackground = Color(0xFFF1F3F4),
-                    surface = if (galleryPreferences.amoledBlack) Color(0xFF121517) else Color(0xFF1C2022),
-                    onSurface = Color(0xFFF1F3F4),
-                    surfaceVariant = if (galleryPreferences.amoledBlack) Color(0xFF1C2022) else Color(0xFF252A2D),
-                    onSurfaceVariant = Color(0xFFA2AAAE),
-                    surfaceContainerLowest = if (galleryPreferences.amoledBlack) Color.Black else Color(0xFF0E1012),
-                    surfaceContainerLow = if (galleryPreferences.amoledBlack) Color(0xFF0A0B0C) else Color(0xFF161A1C),
-                    surfaceContainer = if (galleryPreferences.amoledBlack) Color(0xFF121517) else Color(0xFF1C2022),
-                    surfaceContainerHigh = if (galleryPreferences.amoledBlack) Color(0xFF1C2022) else Color(0xFF252A2D),
-                    surfaceContainerHighest = if (galleryPreferences.amoledBlack) Color(0xFF252A2D) else Color(0xFF2C3336),
-                    outline = Color(0xFF343A3D), outlineVariant = Color(0xFF343A3D), error = Color(0xFFF2A5A9),
-                    onError = Color(0xFF42191B), surfaceTint = accent
-                ),
+                colorScheme = palette.colorScheme(),
                 shapes = MaterialTheme.shapes.copy(
                     small = RoundedCornerShape(8.dp),
                     medium = RoundedCornerShape(12.dp),
@@ -1072,6 +1051,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 }
+            }
             }
         }
         }
@@ -1711,7 +1691,7 @@ class MainActivity : ComponentActivity() {
             thumbnailSizeDp = json.int("thumbnailSizeDp", oldGallery.thumbnailSizeDp).coerceIn(64, 250),
             gridSpacingDp = json.int("gridSpacingDp", oldGallery.gridSpacingDp).coerceIn(0, 24),
             thumbnailRadiusDp = json.int("thumbnailRadiusDp", oldGallery.thumbnailRadiusDp).coerceIn(0, 32),
-            accentName = json.string("accentName", oldGallery.accentName).takeIf { isValidAccentName(it) } ?: oldGallery.accentName,
+            accentName = json.string("accentName", oldGallery.accentName).takeIf { isGalleryPaletteId(it) } ?: oldGallery.accentName,
             amoledBlack = json.bool("amoledBlack", oldGallery.amoledBlack),
             density = json.string("density", oldGallery.density).takeIf { it in setOf("COMPACT", "COMFORTABLE", "SPACIOUS") } ?: oldGallery.density
         ) } ?: oldGallery
@@ -3847,7 +3827,7 @@ private fun GallerySlider(
             }
         },
         thumb = {
-            Box(Modifier.size(17.dp).shadow(3.dp, RoundedCornerShape(50)).background(Color(0xFFF2F4F3), RoundedCornerShape(50)))
+            Box(Modifier.size(17.dp).shadow(3.dp, RoundedCornerShape(50)).background(LocalGalleryPalette.current.text, RoundedCornerShape(50)))
         },
     )
 }
@@ -5914,106 +5894,6 @@ private fun CompactSliderRow(label: String, valueText: String, value: Float, val
     }
 }
 
-/** Predefined accent colors, stored by name. A custom color is stored as "custom:RRGGBB". */
-private val GalleryAccentOptions = listOf(
-    "Steel" to Color(0xFF6F91B8),
-    "Orange" to Color(0xFFF08A3C),
-    "Yellow" to Color(0xFFE9B949),
-    "Red" to Color(0xFFE5624F),
-    "Rose" to Color(0xFFE783AD),
-)
-private const val CustomAccentPrefix = "custom:"
-private val DefaultAccentColor = Color(0xFF6F91B8)
-
-private fun isValidAccentName(name: String): Boolean =
-    name in GalleryAccentOptions.map { it.first } ||
-        (name.startsWith(CustomAccentPrefix) && name.removePrefix(CustomAccentPrefix).toIntOrNull(16) != null)
-
-private fun galleryAccentColor(name: String): Color {
-    GalleryAccentOptions.firstOrNull { it.first == name }?.let { return it.second }
-    val hex = if (name.startsWith(CustomAccentPrefix)) name.removePrefix(CustomAccentPrefix).toIntOrNull(16) else null
-    return if (hex != null) Color(0xFF000000.toInt() or (hex and 0xFFFFFF)) else DefaultAccentColor
-}
-
-/** Pressed/active accent. Steel uses its specified pressed value; other accents are darkened. */
-private fun galleryAccentPressed(name: String): Color =
-    if (name == "Steel") Color(0xFF55799F) else lerp(galleryAccentColor(name), Color.Black, 0.22f)
-
-private fun Color.toCustomAccentName(): String = CustomAccentPrefix + String.format("%06X", toArgb() and 0xFFFFFF)
-
-@Composable
-private fun AccentSwatch(selected: Boolean, onClick: () -> Unit, content: @Composable BoxScope.() -> Unit) {
-    val ring = if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent
-    Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onClick)
-        .border(2.dp, ring, CircleShape).padding(5.dp), content = content)
-}
-
-@Composable
-private fun AccentSwatchRow(selected: String, onSelect: (String) -> Unit, onCustom: () -> Unit) {
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        GalleryAccentOptions.forEach { (name, color) ->
-            AccentSwatch(selected = name == selected, onClick = { onSelect(name) }) {
-                Box(Modifier.fillMaxSize().background(color, CircleShape))
-            }
-        }
-        AccentSwatch(selected = selected.startsWith(CustomAccentPrefix), onClick = onCustom) {
-            Box(Modifier.fillMaxSize().background(Brush.sweepGradient(listOf(
-                Color(0xFFF08A3C), Color(0xFFE9B949), Color(0xFFE5624F), Color(0xFFE783AD),
-                Color(0xFF6F91B8), Color(0xFFF08A3C),
-            )), CircleShape))
-        }
-    }
-}
-
-private fun hsvColor(hue: Float, saturation: Float, value: Float): Color =
-    Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, saturation, value)))
-
-@Composable
-private fun AccentColorPicker(initial: Color, onChange: (Color) -> Unit) {
-    val start = remember(initial) { FloatArray(3).also { android.graphics.Color.colorToHSV(initial.toArgb(), it) } }
-    var hue by remember { mutableFloatStateOf(start[0]) }
-    var sat by remember { mutableFloatStateOf(start[1]) }
-    var value by remember { mutableFloatStateOf(start[2]) }
-    var squareSize by remember { mutableStateOf(IntSize.Zero) }
-    var hueSize by remember { mutableStateOf(IntSize.Zero) }
-    val color = hsvColor(hue, sat, value)
-    fun setSv(p: Offset) {
-        sat = (p.x / squareSize.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-        value = 1f - (p.y / squareSize.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-        onChange(hsvColor(hue, sat, value))
-    }
-    fun setHue(p: Offset) {
-        hue = (p.x / hueSize.width.coerceAtLeast(1)).coerceIn(0f, 1f) * 360f
-        onChange(hsvColor(hue, sat, value))
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(Modifier.size(40.dp).clip(CircleShape).background(color))
-            Text("#" + String.format("%06X", color.toArgb() and 0xFFFFFF), style = MaterialTheme.typography.titleMedium)
-        }
-        Canvas(Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(14.dp))
-            .onSizeChanged { squareSize = it }
-            .pointerInput(Unit) { detectDragGestures(onDragStart = { setSv(it) }) { change, _ -> setSv(change.position) } }
-            .pointerInput(Unit) { detectTapGestures { setSv(it) } }
-        ) {
-            drawRect(Brush.horizontalGradient(listOf(Color.White, hsvColor(hue, 1f, 1f))))
-            drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black)))
-            drawCircle(Color.White, radius = 9.dp.toPx(),
-                center = Offset(sat * size.width, (1f - value) * size.height), style = Stroke(3.dp.toPx()))
-        }
-        Canvas(Modifier.fillMaxWidth().height(28.dp).clip(RoundedCornerShape(50))
-            .onSizeChanged { hueSize = it }
-            .pointerInput(Unit) { detectDragGestures(onDragStart = { setHue(it) }) { change, _ -> setHue(change.position) } }
-            .pointerInput(Unit) { detectTapGestures { setHue(it) } }
-        ) {
-            drawRect(Brush.horizontalGradient(List(7) { hsvColor(it * 60f, 1f, 1f) }))
-            drawCircle(Color.White, radius = 11.dp.toPx(),
-                center = Offset(hue / 360f * size.width, size.height / 2f), style = Stroke(3.dp.toPx()))
-        }
-    }
-}
-
 /** One control style for every settings page: pill chips, pill buttons and text buttons (mockup). */
 @Composable
 private fun GalleryChip(selected: Boolean, onClick: () -> Unit, label: @Composable () -> Unit,
@@ -6136,8 +6016,6 @@ private fun GallerySettingsDialog(
     var settingsSearchOpen by remember { mutableStateOf(false) }
     var showAdvancedProtection by remember { mutableStateOf(false) }
     var showProtectionHelp by remember { mutableStateOf(false) }
-    var showAccentPicker by remember { mutableStateOf(false) }
-    var pickerColor by remember { mutableStateOf(DefaultAccentColor) }
     var lockDurationMs by remember { mutableLongStateOf(60 * 60 * 1000L) }
     var lockTimerMode by remember { mutableStateOf("IN_APP") }
     var lockPassword by remember { mutableStateOf("") }
@@ -6222,16 +6100,6 @@ private fun GallerySettingsDialog(
                         Modifier.align(Alignment.CenterStart)) { onPageChange(null) }
                     if (page == "protection") SettingsSquareButton(Icons.Default.Help, "Smart Protection help",
                         Modifier.align(Alignment.CenterEnd)) { showProtectionHelp = true }
-                        if (showAccentPicker) AlertDialog(
-                            onDismissRequest = { showAccentPicker = false },
-                            title = { Text("Custom accent") },
-                            text = { AccentColorPicker(initial = pickerColor, onChange = { pickerColor = it }) },
-                            confirmButton = { GalleryTextButton(onClick = {
-                                onSaveGalleryPreferences(galleryPreferences.copy(accentName = pickerColor.toCustomAccentName()))
-                                showAccentPicker = false
-                            }) { Text("Apply") } },
-                            dismissButton = { GalleryTextButton(onClick = { showAccentPicker = false }) { Text("Cancel") } }
-                        )
                         if (showProtectionHelp) AlertDialog(
             onDismissRequest = { showProtectionHelp = false },
             title = { Text("On-device detector") },
@@ -6279,7 +6147,7 @@ private fun GallerySettingsDialog(
                     "Backup" to "Export and import settings and tags",
                     "Diagnostics & Crash Reports" to "Logs and crash reports",
                 ).filter { shown(it.first, it.second) }
-                val appearanceVisible = shown("Theme", "Dark or AMOLED") || shown("Accent", "Accent color") || shown("Appearance", "Density and interface") || shown("Player", "Playback controls, gestures and volume warning")
+                val appearanceVisible = shown("Theme", "Dark or AMOLED") || shown("Palette", "Color palette theme") || shown("Appearance", "Density and interface") || shown("Player", "Playback controls, gestures and volume warning")
 
                 if (organize.isNotEmpty()) {
                     SettingsSectionLabel("Organize")
@@ -6305,13 +6173,11 @@ private fun GallerySettingsDialog(
                             }
                             SettingsDivider()
                         }
-                        if (shown("Accent", "Accent color")) {
-                            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Accent", style = MaterialTheme.typography.bodyLarge)
-                                AccentSwatchRow(selected = galleryPreferences.accentName.takeIf { isValidAccentName(it) } ?: "Steel",
-                                    onSelect = { name -> onSaveGalleryPreferences(galleryPreferences.copy(accentName = name)) },
-                                    onCustom = { pickerColor = galleryAccentColor(galleryPreferences.accentName); showAccentPicker = true })
-                            }
+                        if (shown("Palette", "Color palette theme")) {
+                            SettingsSectionTitle("Color palette", "Each palette changes the whole app, including surfaces, text, buttons and navigation.")
+                            PaletteSelector(selected = galleryPaletteFor(galleryPreferences.accentName).id,
+                                amoledBlack = galleryPreferences.amoledBlack,
+                                onSelect = { id -> onSaveGalleryPreferences(galleryPreferences.copy(accentName = id)) })
                             SettingsDivider()
                         }
                         if (shown("Appearance", "Density and interface")) {
@@ -6970,8 +6836,8 @@ private fun GallerySettingsDialog(
 }
 
 
-private val LockInputBackground = Color(0xFF1C2022)
-private val LockBorder = Color(0xFF343A3D)
+private val LockInputBackground: Color @Composable get() = LocalGalleryPalette.current.card
+private val LockBorder: Color @Composable get() = LocalGalleryPalette.current.border
 
 private fun lockedProtectionSummary(lock: SmartProtectionLockEntity): String {
     val configuration = runCatching { JSONObject(lock.configurationJson) }.getOrNull()
@@ -7121,11 +6987,12 @@ private fun ProtectionLockedScreen(lock: SmartProtectionLockEntity, message: Str
     Column(modifier.verticalScroll(rememberScrollState()).padding(top = 20.dp, bottom = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp)) {
         Box(Modifier.size(236.dp), contentAlignment = Alignment.Center) {
+            val lockBorderColor = LockBorder
             Canvas(Modifier.fillMaxSize()) {
                 val strokePx = 12.dp.toPx()
                 val inset = strokePx / 2f
                 val arcSize = Size(size.width - strokePx, size.height - strokePx)
-                drawArc(color = LockBorder, startAngle = -90f, sweepAngle = 360f, useCenter = false,
+                drawArc(color = lockBorderColor, startAngle = -90f, sweepAngle = 360f, useCenter = false,
                     topLeft = Offset(inset, inset), size = arcSize, style = Stroke(width = strokePx, cap = StrokeCap.Round))
                 drawArc(color = colors.primary, startAngle = -90f, sweepAngle = 360f * progress, useCenter = false,
                     topLeft = Offset(inset, inset), size = arcSize, style = Stroke(width = strokePx, cap = StrokeCap.Round))
@@ -8324,7 +8191,7 @@ private fun BrowserScreen(modifier: Modifier = Modifier, immersive: Boolean, onI
                                 border = if (tab.id == activeTabId) androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
                                 color = if (tab.id == activeTabId) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
                                 Column {
-                                    Box(Modifier.fillMaxWidth().height(170.dp).background(Color(0xFF1C2022)), contentAlignment = Alignment.Center) {
+                                    Box(Modifier.fillMaxWidth().height(170.dp).background(LocalGalleryPalette.current.card), contentAlignment = Alignment.Center) {
                                         tab.preview?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                                             ?: Icon(Icons.Default.Public, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                         IconButton(onClick = {
@@ -9562,7 +9429,7 @@ private fun ShortsFeed(
                 if (shortsExpanded) {
                     // Expanded: player card (mockup "player immersivo"): meta, seek, transport
                     Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 14.dp, vertical = 24.dp),
-                        shape = RoundedCornerShape(24.dp), color = Color(0xE6141719)) {
+                        shape = RoundedCornerShape(24.dp), color = LocalGalleryPalette.current.surface.copy(alpha = 0.9f)) {
                         Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                             if (playerPreferences.showPlayerFileName) Text(current.name, color = Color.White,
                                 style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -9597,10 +9464,10 @@ private fun ShortsFeed(
                                     Icon(Icons.Default.SkipPrevious, contentDescription = "Previous short", tint = Color.White)
                                 }
                                 Surface(onClick = { if (player.isPlaying) player.pause() else player.play() },
-                                    shape = RoundedCornerShape(50), color = Color(0xFFF2F4F3), modifier = Modifier.size(52.dp)) {
+                                    shape = RoundedCornerShape(50), color = LocalGalleryPalette.current.text, modifier = Modifier.size(52.dp)) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                            contentDescription = if (isPlaying) "Pause" else "Play", tint = Color(0xFF111315))
+                                            contentDescription = if (isPlaying) "Pause" else "Play", tint = LocalGalleryPalette.current.background)
                                     }
                                 }
                                 IconButton(onClick = { activeIndex = (activeIndex + 1).coerceAtMost(shortsQueue.lastIndex) }) {
