@@ -4475,9 +4475,17 @@ private fun mergeDuplicateFaces(detections: List<SmartProtectionDetector.Detecti
         .sortedWith(compareByDescending<SmartProtectionDetector.Detection> { it.mask != null }.thenByDescending { it.confidence })
     val keptFaces = ArrayList<SmartProtectionDetector.Detection>()
     for (face in faces) {
-        if (keptFaces.none { it.label == face.label && censorBoxIou(it, face) > 0.5f }) keptFaces += face
+        if (keptFaces.none { it.label == face.label && overlapOfSmaller(it, face) > 0.6f }) keptFaces += face
     }
     return detections.filterNot { it.label.startsWith("face") } + keptFaces
+}
+
+/** Share of the smaller box that the other box covers. */
+private fun overlapOfSmaller(a: SmartProtectionDetector.Detection, b: SmartProtectionDetector.Detection): Float {
+    val intersection = maxOf(0f, minOf(a.right, b.right) - maxOf(a.left, b.left)) *
+        maxOf(0f, minOf(a.bottom, b.bottom) - maxOf(a.top, b.top))
+    val smaller = minOf((a.right - a.left) * (a.bottom - a.top), (b.right - b.left) * (b.bottom - b.top))
+    return intersection / smaller.coerceAtLeast(1e-8f)
 }
 
 /** After an inference failure, the last censor mask is held this long, then cleared until a new result arrives. */
@@ -4505,7 +4513,13 @@ private const val TRACK_KEEP_MARGIN = 0.2f
 private const val TRACK_LEAD_MS = 150L
 
 /** How long a face track keeps moving on its own after its last detection. Time based, not per check. */
-private const val TRACK_MAX_COAST_MS = 1_000L
+private const val TRACK_MAX_COAST_MS = 400L
+
+/** While a face is lost, its speed halves every this many milliseconds, so the box slows down instead of sliding on. */
+private const val COAST_HALF_LIFE_MS = 150.0
+
+/** Fastest a track may move, in frame widths or heights per millisecond (1.5 widths per second). */
+private const val MAX_TRACK_SPEED = 0.0015f
 
 /** [velocityX]/[velocityY] are per millisecond. [predictedAtMs] is the time [detection] was last moved to; [seenAtMs] the last real match. */
 private class SmartTrack(var detection: SmartProtectionDetector.Detection, var velocityX: Float,
@@ -4540,14 +4554,17 @@ private fun updateSmartTracks(tracks: MutableList<SmartTrack>,
             // Velocity is measured from the last real detection, not from a coasted (predicted) box.
             val old = track.seen
             val dt = (nowMs - track.seenAtMs).coerceAtLeast(1L).toFloat()
-            track.velocityX = ((best.left + best.right) - (old.left + old.right)) / 2f / dt
-            track.velocityY = ((best.top + best.bottom) - (old.top + old.bottom)) / 2f / dt
+            track.velocityX = (((best.left + best.right) - (old.left + old.right)) / 2f / dt).coerceIn(-MAX_TRACK_SPEED, MAX_TRACK_SPEED)
+            track.velocityY = (((best.top + best.bottom) - (old.top + old.bottom)) / 2f / dt).coerceIn(-MAX_TRACK_SPEED, MAX_TRACK_SPEED)
             track.detection = best
             track.seen = best
             track.predictedAtMs = nowMs
             track.seenAtMs = nowMs
             next += track
         } else if (nowMs - track.seenAtMs <= TRACK_MAX_COAST_MS) {
+            val decay = Math.pow(0.5, elapsed / COAST_HALF_LIFE_MS).toFloat()
+            track.velocityX *= decay
+            track.velocityY *= decay
             track.detection = predicted
             track.predictedAtMs = nowMs
             next += track
