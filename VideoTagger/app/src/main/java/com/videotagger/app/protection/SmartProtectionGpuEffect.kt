@@ -54,6 +54,9 @@ internal class SmartProtectionMaskEntry(val positionMs: Long, val id: Int, val c
     val info: FloatArray, val grid: ByteArray, val faces: List<SmartProtectionDetector.Detection> = emptyList(),
     val bodyGrid: ByteArray = grid, val frameWidth: Int = 1, val frameHeight: Int = 1, val accurate: Boolean = false)
 
+/** Dense optical flow of one displayed frame against the frame before: dx, dy per pixel of a [w] x [h] grid. */
+internal class SmartFlowFrame(val positionMs: Long, val w: Int, val h: Int, val field: FloatArray)
+
 class SmartProtectionGpuState {
     private val inputRequests = java.util.concurrent.ConcurrentLinkedQueue<java.util.concurrent.CompletableFuture<Bitmap>>()
 
@@ -208,6 +211,58 @@ class SmartProtectionGpuState {
         if (timeline.isEmpty()) "timeline=empty"
         else "timeline_entries=${timeline.size}; first_pos_ms=${timeline.first().positionMs}; last_pos_ms=${timeline.last().positionMs}"
 
+    private val flowFrames = ArrayDeque<SmartFlowFrame>()
+    private var predictionCounter = 0
+
+    /** Keeps the flow of recent displayed frames, so face boxes can follow the motion after the newest sample. */
+    @Synchronized internal fun addFlowFrame(frame: SmartFlowFrame) {
+        flowFrames.addLast(frame)
+        while (flowFrames.size > MAX_FLOW_FRAMES) flowFrames.removeFirst()
+    }
+
+    /** Moves [faces] by the flow of the frames shown after [fromMs] up to [toMs]. Null if no frame covers the gap. */
+    private fun flowReplay(faces: List<SmartProtectionDetector.Detection>, fromMs: Long, toMs: Long): List<SmartProtectionDetector.Detection>? {
+        var moved = faces
+        var used = false
+        for (frame in flowFrames) {
+            if (frame.positionMs <= fromMs || frame.positionMs > toMs) continue
+            used = true
+            moved = moved.map { moveByFlow(it, frame) }
+        }
+        return if (used) moved else null
+    }
+
+    private fun moveByFlow(d: SmartProtectionDetector.Detection, frame: SmartFlowFrame): SmartProtectionDetector.Detection {
+        val x0 = (d.left * frame.w).toInt().coerceIn(0, frame.w - 1)
+        val x1 = (d.right * frame.w).toInt().coerceIn(x0, frame.w - 1)
+        val y0 = (d.top * frame.h).toInt().coerceIn(0, frame.h - 1)
+        val y1 = (d.bottom * frame.h).toInt().coerceIn(y0, frame.h - 1)
+        var sumX = 0f
+        var sumY = 0f
+        var count = 0
+        for (y in y0..y1) for (x in x0..x1) {
+            val index = (y * frame.w + x) * 2
+            sumX += frame.field[index]
+            sumY += frame.field[index + 1]
+            count++
+        }
+        if (count == 0) return d
+        val dx = sumX / count / frame.w
+        val dy = sumY / count / frame.h
+        val width = d.right - d.left
+        val height = d.bottom - d.top
+        val left = (d.left + dx).coerceIn(0f, 1f - width)
+        val top = (d.top + dy).coerceIn(0f, 1f - height)
+        return d.copy(left = left, top = top, right = left + width, bottom = top + height)
+    }
+
+    private fun nextPredictionId(): Int = -(2 + (predictionCounter++ and 0xFFFFF))
+
+    private fun measuredSample(last: SmartProtectionMaskEntry, faces: List<SmartProtectionDetector.Detection>,
+        atMs: Long): SmartProtectionMaskEntry = SmartProtectionMaskEntry(atMs, nextPredictionId(), 0, FloatArray(0),
+        FloatArray(0), last.grid, faces = faces, bodyGrid = last.bodyGrid, frameWidth = last.frameWidth,
+        frameHeight = last.frameHeight, accurate = last.accurate)
+
     @Synchronized internal fun maskFor(presentationTimeUs: Long): SmartProtectionMaskEntry {
         if (System.currentTimeMillis() >= clearDeadlineMs) return emptyMask
         val ptsMs = presentationTimeUs / 1000L
@@ -219,6 +274,10 @@ class SmartProtectionGpuState {
                 val next = timeline.getOrNull(i + 1)
                 if (next == null) {
                     val prior = timeline.getOrNull(i - 1) ?: return previous
+                    // Follow the measured motion up to EXTRAPOLATE_MAX_MS; without flow, use the velocity guess.
+                    val target = minOf(ptsMs, previous.positionMs + EXTRAPOLATE_MAX_MS)
+                    val measured = flowReplay(previous.faces, previous.positionMs, target)
+                    if (measured != null) return interpolateBetween(previous, measuredSample(previous, measured, target), ptsMs)
                     return interpolateBetween(previous, predictAfter(prior, previous), ptsMs)
                 }
                 return interpolateBetween(previous, next, ptsMs)
@@ -259,7 +318,7 @@ class SmartProtectionGpuState {
                 face.copy(left = left, top = top, right = left + width, bottom = top + height)
             }
         }
-        return SmartProtectionMaskEntry(last.positionMs + EXTRAPOLATE_MAX_MS, -(last.id + 2), 0, FloatArray(0),
+        return SmartProtectionMaskEntry(last.positionMs + EXTRAPOLATE_MAX_MS, nextPredictionId(), 0, FloatArray(0),
             FloatArray(0), last.grid, faces = predicted, bodyGrid = last.bodyGrid, frameWidth = last.frameWidth,
             frameHeight = last.frameHeight, accurate = last.accurate)
     }
@@ -392,6 +451,8 @@ class SmartProtectionGpuState {
 
         /** Extra room on each side of a face box, as a fraction of the face's width and height. */
         private const val MAX_TIMELINE = 8
+        /** Displayed frames of flow kept for replay: about 1.5 s at 30 fps. */
+        private const val MAX_FLOW_FRAMES = 48
         private const val LOOKAHEAD_MS = 100L
         /** How far past the newest sample the face boxes may keep moving on their velocity before holding. */
         private const val EXTRAPOLATE_MAX_MS = 350L
@@ -427,6 +488,74 @@ private class SmartProtectionGpuProgram(
     private var uploadedImageGeneration = -1
     private var uploadedEntry: SmartProtectionMaskEntry? = null
     private var configured = false
+
+    private val flowEstimator = SmartFaceFlow()
+    private var flowDisabled = false
+    private var previousGray: ByteArray? = null
+
+    /** Grey copy of the input frame, [FLOW_WIDTH] px wide, upright, one byte per pixel. */
+    private fun readGray(inputTexId: Int): ByteArray {
+        val width = FLOW_WIDTH
+        val height = kotlin.math.round(FLOW_WIDTH * textureHeight.toFloat() / textureWidth).toInt().coerceAtLeast(1)
+        val previousFramebuffer = IntArray(1).also { GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, it, 0) }[0]
+        val previousViewport = IntArray(4).also { GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, it, 0) }
+        val framebuffer = IntArray(1).also { GLES20.glGenFramebuffers(1, it, 0) }[0]
+        val target = IntArray(1).also { GLES20.glGenTextures(1, it, 0) }[0]
+        try {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, target)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, framebuffer)
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, target, 0)
+            check(GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE) { "flow framebuffer incomplete" }
+            GLES20.glViewport(0, 0, width, height)
+            readbackProgram().use()
+            readbackProgram().setSamplerTexIdUniform("uSource", inputTexId, 0)
+            readbackProgram().bindAttributesAndUniforms()
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            val raw = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder())
+            GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, raw)
+            raw.rewind()
+            val bytes = ByteArray(width * height * 4)
+            raw.get(bytes)
+            val gray = ByteArray(width * height)
+            for (row in 0 until height) {
+                // GL rows start at the bottom; row 0 of the grey copy is the top of the frame.
+                val source = (height - 1 - row) * width
+                for (x in 0 until width) gray[row * width + x] = bytes[(source + x) * 4]
+            }
+            return gray
+        } finally {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, previousFramebuffer)
+            GLES20.glViewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3])
+            GLES20.glDeleteFramebuffers(1, intArrayOf(framebuffer), 0)
+            GLES20.glDeleteTextures(1, intArrayOf(target), 0)
+        }
+    }
+
+    /** Computes this frame's flow against the previous one. Any failure turns motion tracking off for the run. */
+    private fun updateFlow(inputTexId: Int, presentationTimeUs: Long) {
+        if (flowDisabled) return
+        try {
+            val gray = readGray(inputTexId)
+            val before = previousGray
+            previousGray = gray
+            if (before == null) return
+            val height = gray.size / FLOW_WIDTH
+            val field = flowEstimator.estimate(before, gray, FLOW_WIDTH, height)
+            state.addFlowFrame(SmartFlowFrame(presentationTimeUs / 1000L, FLOW_WIDTH, height, field))
+        } catch (failure: Throwable) {
+            flowDisabled = true
+            previousGray = null
+            AppDiagnostics.recordWarning(appContext, "Smart Protection", "Motion tracking",
+                "Frame motion tracking is off for this run; boxes fall back to velocity",
+                failure.message ?: failure.javaClass.simpleName)
+        }
+    }
 
     /** Created on the GL thread the first time a readback is requested; null until then. */
     private var readbackProgramOrNull: GlProgram? = null
@@ -553,6 +682,7 @@ private class SmartProtectionGpuProgram(
                 request.completeExceptionally(failure)
             }
         }
+        updateFlow(inputTexId, presentationTimeUs)
         val snapshot = state.snapshot()
         val entry = state.maskFor(presentationTimeUs)
         state.notePresentation(presentationTimeUs / 1000L)
@@ -695,6 +825,9 @@ private class SmartProtectionGpuProgram(
 
 /** Longest side, in pixels, of the input frame that is read back for detection. */
 private const val READBACK_MAX_DIMENSION = 960f
+
+/** Width of the grey copy that optical flow runs on; the height follows the video's aspect. */
+private const val FLOW_WIDTH = 160
 
 /** Plain copy of a texture, used to downscale the input frame before readback. */
 private const val READBACK_VERTEX_GLSL = """
