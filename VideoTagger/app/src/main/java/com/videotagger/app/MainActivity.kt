@@ -2263,6 +2263,38 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                    // Saves what has been found so far, so videos appear before their metadata is read.
+                    suspend fun persist() {
+                    val entities = found.values.map { video -> VideoEntity(
+                        uri = video.uri.toString(),
+                        sourceUri = video.sourceUri.toString(),
+                        sourceName = video.sourceName,
+                        name = video.name,
+                        modified = video.modified,
+                        size = video.size,
+                        durationMs = video.durationMs,
+                        width = video.width,
+                        height = video.height,
+                        hasAudio = video.hasAudio,
+                        aspectRatio = video.aspectRatio,
+                        automaticTags = video.automaticTags.sorted().joinToString("|"),
+                        parentUri = video.parentUri?.toString(),
+                        contentHash = video.contentHash,
+                        mimeType = video.mimeType,
+                        bitrate = video.bitrate,
+                        frameRate = video.frameRate,
+                        hidden = video.hidden,
+                        videoCodec = video.videoCodec,
+                        audioCodec = video.audioCodec,
+                        audioBitrate = video.audioBitrate
+                    ) }
+                    val changedEntities = entities.filter { row ->
+                        val previous = oldVideos[row.uri]
+                        previous == null || row.copy(available = previous.available) != previous
+                    }
+                    database.videoDao().reconcileScan(changedEntities, entities.map { it.uri })
+                    }
+
                     suspend fun readPendingMetadata(pendingKeys: List<String>, concurrency: Int) {
                         pendingKeys.chunked(concurrency).forEach { batch ->
                             coroutineScope {
@@ -2271,40 +2303,14 @@ class MainActivity : ComponentActivity() {
                                     key to entry.withMetadata(readVideoMetadata(this@MainActivity, entry.uri))
                                 } }.awaitAll().filterNotNull().forEach { (key, entry) -> found[key] = entry }
                             }
+                            persist()
                         }
                     }
+                    persist()
                     readPendingMetadata(pendingMetadata.filter { it.second }.map { it.first }, concurrency = SCAN_METADATA_PARALLELISM)
                     readPendingMetadata(pendingMetadata.filterNot { it.second }.map { it.first }, concurrency = 1)
                     found.values.toList()
                 }
-                val scannedEntities = result.map { video -> VideoEntity(
-                    uri = video.uri.toString(),
-                    sourceUri = video.sourceUri.toString(),
-                    sourceName = video.sourceName,
-                    name = video.name,
-                    modified = video.modified,
-                    size = video.size,
-                    durationMs = video.durationMs,
-                    width = video.width,
-                    height = video.height,
-                    hasAudio = video.hasAudio,
-                    aspectRatio = video.aspectRatio,
-                    automaticTags = video.automaticTags.sorted().joinToString("|"),
-                    parentUri = video.parentUri?.toString(),
-                    contentHash = video.contentHash,
-                    mimeType = video.mimeType,
-                    bitrate = video.bitrate,
-                    frameRate = video.frameRate,
-                    hidden = video.hidden,
-                    videoCodec = video.videoCodec,
-                    audioCodec = video.audioCodec,
-                    audioBitrate = video.audioBitrate
-                ) }
-                val changedEntities = scannedEntities.filter { row ->
-                    val previous = oldVideos[row.uri]
-                    previous == null || row.copy(available = previous.available) != previous
-                }
-                database.videoDao().reconcileScan(changedEntities, scannedEntities.map { it.uri })
                 scannedCount = result.size
             } catch (error: CancellationException) {
                 throw error
@@ -4162,7 +4168,7 @@ private fun SmartProtectionOverlay(
                         else PuryFiGeometry.regionToView(result.detections, region, frame.width, frame.height)
                     val refineStarted = System.nanoTime()
                     // Masks are not shrunk: shrinking uncovered body parts. Only the detector output is used.
-                    val refinedDetections = inView
+                    val refinedDetections = mergeDuplicateFaces(inView)
                     val refineMs = (System.nanoTime() - refineStarted) / 1_000_000L
                     samples++
                     if (refinedDetections.isEmpty()) misses++
@@ -4458,6 +4464,20 @@ private class SmartFramePool(private val maxFree: Int = 3) {
         closed = true
         while (free.isNotEmpty()) free.removeFirst().takeIf { !it.isRecycled }?.recycle()
     }
+}
+
+/**
+ * One box per face. Overlapping face detections (the same face found twice, for example with and without an ML Kit
+ * contour) collapse into one: the detection with a contour mask wins, otherwise the most confident. Other labels are kept.
+ */
+private fun mergeDuplicateFaces(detections: List<SmartProtectionDetector.Detection>): List<SmartProtectionDetector.Detection> {
+    val faces = detections.filter { it.label.startsWith("face") }
+        .sortedWith(compareByDescending<SmartProtectionDetector.Detection> { it.mask != null }.thenByDescending { it.confidence })
+    val keptFaces = ArrayList<SmartProtectionDetector.Detection>()
+    for (face in faces) {
+        if (keptFaces.none { it.label == face.label && censorBoxIou(it, face) > 0.5f }) keptFaces += face
+    }
+    return detections.filterNot { it.label.startsWith("face") } + keptFaces
 }
 
 /** After an inference failure, the last censor mask is held this long, then cleared until a new result arrives. */
