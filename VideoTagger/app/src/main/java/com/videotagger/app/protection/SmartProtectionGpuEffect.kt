@@ -214,9 +214,13 @@ class SmartProtectionGpuState {
         for (i in timeline.indices.reversed()) {
             if (timeline[i].positionMs <= ptsMs) {
                 val previous = timeline[i]
-                // Between two samples, face boxes move linearly toward the next sample. Until the next sample
-                // exists, the last one is held, as before.
-                val next = timeline.getOrNull(i + 1) ?: return previous
+                // Between two samples, face boxes move linearly toward the next sample. After the newest sample,
+                // the boxes keep moving on their last velocity for up to EXTRAPOLATE_MAX_MS, then hold.
+                val next = timeline.getOrNull(i + 1)
+                if (next == null) {
+                    val prior = timeline.getOrNull(i - 1) ?: return previous
+                    return interpolateBetween(previous, predictAfter(prior, previous), ptsMs)
+                }
                 return interpolateBetween(previous, next, ptsMs)
             }
         }
@@ -224,6 +228,40 @@ class SmartProtectionGpuState {
             if (entry.positionMs <= ptsMs + LOOKAHEAD_MS) return entry
         }
         return emptyMask
+    }
+
+    /**
+     * A virtual next sample for the newest one: each face of [last] moved along its velocity measured from [prior],
+     * [EXTRAPOLATE_MAX_MS] ahead. Faces with no match in [prior] are kept where they are. Its negative id keeps the
+     * interpolation cache apart from real samples.
+     */
+    private fun predictAfter(prior: SmartProtectionMaskEntry, last: SmartProtectionMaskEntry): SmartProtectionMaskEntry {
+        val span = (last.positionMs - prior.positionMs).toFloat()
+        val ahead = EXTRAPOLATE_MAX_MS.toFloat()
+        val used = BooleanArray(prior.faces.size)
+        val predicted = last.faces.map { face ->
+            var best = -1
+            var bestIou = 0.1f
+            for (j in prior.faces.indices) {
+                if (used[j]) continue
+                val iou = detectionIou(face, prior.faces[j])
+                if (iou >= bestIou) { bestIou = iou; best = j }
+            }
+            if (best < 0 || span <= 0f) face else {
+                used[best] = true
+                val old = prior.faces[best]
+                val vx = ((face.left + face.right) - (old.left + old.right)) / 2f / span
+                val vy = ((face.top + face.bottom) - (old.top + old.bottom)) / 2f / span
+                val width = face.right - face.left
+                val height = face.bottom - face.top
+                val left = (face.left + vx * ahead).coerceIn(0f, 1f - width)
+                val top = (face.top + vy * ahead).coerceIn(0f, 1f - height)
+                face.copy(left = left, top = top, right = left + width, bottom = top + height)
+            }
+        }
+        return SmartProtectionMaskEntry(last.positionMs + EXTRAPOLATE_MAX_MS, -(last.id + 2), 0, FloatArray(0),
+            FloatArray(0), last.grid, faces = predicted, bodyGrid = last.bodyGrid, frameWidth = last.frameWidth,
+            frameHeight = last.frameHeight, accurate = last.accurate)
     }
 
     /**
@@ -355,6 +393,8 @@ class SmartProtectionGpuState {
         /** Extra room on each side of a face box, as a fraction of the face's width and height. */
         private const val MAX_TIMELINE = 8
         private const val LOOKAHEAD_MS = 100L
+        /** How far past the newest sample the face boxes may keep moving on their velocity before holding. */
+        private const val EXTRAPOLATE_MAX_MS = 350L
         private const val MAX_IMAGE_DIMENSION = 1024
     }
 }

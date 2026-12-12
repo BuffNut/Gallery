@@ -4168,7 +4168,7 @@ private fun SmartProtectionOverlay(
                     if (refinedDetections.isEmpty()) misses++
                     val previous = detections
                     val smoothed = smoothCensorDetections(previous, refinedDetections)
-                    val currentDetections = updateSmartTracks(tracks, smoothed) { detection ->
+                    val currentDetections = updateSmartTracks(tracks, smoothed, captured.positionMs) { detection ->
                         detection.confidence >= (settings.categoryThresholds[detection.label] ?: settings.confidence)
                     }
                     // Tagged with the frame's playback position so the GPU effect shows it on the matching frame.
@@ -4251,7 +4251,7 @@ private fun SmartProtectionOverlay(
                     val frameHeight = (surface.height * ratio).roundToInt().coerceAtLeast(1)
                     val intervalMs = when {
                         settings.samplingIntervalMs == 0 -> 0L
-                        adaptive -> inferenceTimeMs.coerceIn(250L, 1_000L)
+                        adaptive -> inferenceTimeMs.coerceIn(100L, 1_000L)
                         else -> settings.samplingIntervalMs.coerceIn(50, 1_000).toLong()
                     }
                     val due = lastAnalyzedPositionMs == Long.MIN_VALUE || seekDiscontinuity ||
@@ -4467,7 +4467,7 @@ private fun smoothCensorDetections(
 ): List<SmartProtectionDetector.Detection> = current.map { detection ->
     val match = previous.asSequence().filter { it.label == detection.label }
         .maxByOrNull { old -> censorBoxIou(old, detection) }
-        ?.takeIf { censorBoxIou(it, detection) >= 0.12f }
+        ?.takeIf { censorBoxIou(it, detection) >= 0.5f }
     if (match == null || detection.mask != null) detection else detection.copy(
         left = detection.left * 0.72f + match.left * 0.28f,
         top = detection.top * 0.72f + match.top * 0.28f,
@@ -4476,14 +4476,15 @@ private fun smoothCensorDetections(
     )
 }
 
-/** Most checks a face may go unmatched before its track is dropped. */
-private const val MAX_BRIDGED_CHECKS = 3
-
 /** How far below the setting a detection may score and still continue a track that is already censored. */
 private const val TRACK_KEEP_MARGIN = 0.2f
 
+/** How long a face track keeps moving on its own after its last detection. Time based, not per check. */
+private const val TRACK_MAX_COAST_MS = 1_000L
+
+/** [velocityX]/[velocityY] are per millisecond. [predictedAtMs] is the time [detection] was last moved to; [seenAtMs] the last real match. */
 private class SmartTrack(var detection: SmartProtectionDetector.Detection, var velocityX: Float,
-    var velocityY: Float, var unmatchedChecks: Int)
+    var velocityY: Float, var predictedAtMs: Long, var seenAtMs: Long, var seen: SmartProtectionDetector.Detection)
 
 private fun moveDetection(d: SmartProtectionDetector.Detection, dx: Float, dy: Float): SmartProtectionDetector.Detection {
     val width = d.right - d.left
@@ -4494,32 +4495,40 @@ private fun moveDetection(d: SmartProtectionDetector.Detection, dx: Float, dy: F
 }
 
 /**
- * Keeps a track per face across checks. A matched detection updates its track, including a weaker one below the
- * setting. An unmatched track keeps moving along its last velocity for up to MAX_BRIDGED_CHECKS checks, so one
- * missed check doesn't clear the blur. A new track starts only from a detection that passes [startsTrack].
+ * Keeps a track per face. Each new detection is matched against the track's predicted position, which moves the
+ * last box along its velocity to [nowMs]. A matched detection updates the track and its velocity. An unmatched track
+ * keeps moving on its velocity until [TRACK_MAX_COAST_MS] has passed since its last match. A new track starts only from
+ * a detection that passes [startsTrack].
  */
 private fun updateSmartTracks(tracks: MutableList<SmartTrack>,
     detections: List<SmartProtectionDetector.Detection>,
+    nowMs: Long,
     startsTrack: (SmartProtectionDetector.Detection) -> Boolean): List<SmartProtectionDetector.Detection> {
     val unmatched = detections.toMutableList()
     val next = ArrayList<SmartTrack>(detections.size + tracks.size)
     for (track in tracks) {
-        val old = track.detection
-        val best = unmatched.filter { it.label == old.label }.maxByOrNull { censorBoxIou(old, it) }
-        if (best != null && censorBoxIou(old, best) >= 0.1f) {
+        val elapsed = (nowMs - track.predictedAtMs).coerceIn(0L, TRACK_MAX_COAST_MS).toFloat()
+        val predicted = moveDetection(track.detection, track.velocityX * elapsed, track.velocityY * elapsed)
+        val best = unmatched.filter { it.label == predicted.label }.maxByOrNull { censorBoxIou(predicted, it) }
+        if (best != null && censorBoxIou(predicted, best) >= 0.1f) {
             unmatched.remove(best)
-            track.velocityX = (best.left + best.right) / 2f - (old.left + old.right) / 2f
-            track.velocityY = (best.top + best.bottom) / 2f - (old.top + old.bottom) / 2f
+            // Velocity is measured from the last real detection, not from a coasted (predicted) box.
+            val old = track.seen
+            val dt = (nowMs - track.seenAtMs).coerceAtLeast(1L).toFloat()
+            track.velocityX = ((best.left + best.right) - (old.left + old.right)) / 2f / dt
+            track.velocityY = ((best.top + best.bottom) - (old.top + old.bottom)) / 2f / dt
             track.detection = best
-            track.unmatchedChecks = 0
+            track.seen = best
+            track.predictedAtMs = nowMs
+            track.seenAtMs = nowMs
             next += track
-        } else if (track.unmatchedChecks < MAX_BRIDGED_CHECKS) {
-            track.unmatchedChecks++
-            track.detection = moveDetection(old, track.velocityX, track.velocityY)
+        } else if (nowMs - track.seenAtMs <= TRACK_MAX_COAST_MS) {
+            track.detection = predicted
+            track.predictedAtMs = nowMs
             next += track
         }
     }
-    for (detection in unmatched) if (startsTrack(detection)) next += SmartTrack(detection, 0f, 0f, 0)
+    for (detection in unmatched) if (startsTrack(detection)) next += SmartTrack(detection, 0f, 0f, nowMs, nowMs, detection)
     tracks.clear()
     tracks += next
     return next.map { it.detection }
