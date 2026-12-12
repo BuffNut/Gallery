@@ -40,7 +40,7 @@ object SmartProtectionTuning {
     /** Padding added to each body-part box on every side, as a fraction of the box size. Set from the settings slider. */
     @Volatile var bodyPaddingFraction: Float = 0f
     /** "AUTO" uses the best available provider; "CPU" forces the CPU provider, for benchmarking. */
-    @Volatile var puryFiProvider: String = "CPU"
+    @Volatile var puryFiProvider: String = "XNNPACK"
     /** Intra-op threads for the CPU provider. */
     @Volatile var cpuThreads: Int = 4
     /** Body-part detector. PuryFi replaces EraX in this branch; EraX stays selectable for comparison. */

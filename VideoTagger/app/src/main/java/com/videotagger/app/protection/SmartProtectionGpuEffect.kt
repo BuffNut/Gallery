@@ -258,6 +258,61 @@ class SmartProtectionGpuState {
 
     private fun nextPredictionId(): Int = -(2 + (predictionCounter++ and 0xFFFFF))
 
+    /**
+     * The body mask of [a], moved to [toMs] by the motion measured since [a]. A coarse grid of points follows the flow of
+     * each displayed frame. Each mask cell is then taken from where the motion says its content came from.
+     */
+    private fun warpBodyGrid(a: SmartProtectionMaskEntry, toMs: Long): ByteArray {
+        val frames = flowFrames.filter { it.positionMs > a.positionMs && it.positionMs <= toMs }
+        if (frames.isEmpty()) return a.bodyGrid
+        val n = WARP_GRID
+        val shiftX = FloatArray(n * n)
+        val shiftY = FloatArray(n * n)
+        for (frame in frames) {
+            for (j in 0 until n) for (i in 0 until n) {
+                val k = j * n + i
+                val u = ((i + 0.5f) / n + shiftX[k]).coerceIn(0f, 1f)
+                val v = ((j + 0.5f) / n + shiftY[k]).coerceIn(0f, 1f)
+                val fx = (u * frame.w).toInt().coerceIn(0, frame.w - 1)
+                val fy = (v * frame.h).toInt().coerceIn(0, frame.h - 1)
+                val index = (fy * frame.w + fx) * 2
+                shiftX[k] += frame.field[index] / frame.w
+                shiftY[k] += frame.field[index + 1] / frame.h
+            }
+        }
+        val size = SmartProtectionGpuState.MASK_SIZE
+        val out = ByteArray(a.bodyGrid.size)
+        for (row in 0 until size) {
+            // Texture rows start at the bottom; detector rows start at the top (see paintGrid).
+            val y = size - 1 - row
+            for (x in 0 until size) {
+                val u = (x + 0.5f) / size
+                val v = (y + 0.5f) / size
+                val gx = (u * n - 0.5f).coerceIn(0f, n - 1f)
+                val gy = (v * n - 0.5f).coerceIn(0f, n - 1f)
+                val x0 = gx.toInt()
+                val y0 = gy.toInt()
+                val x1 = minOf(x0 + 1, n - 1)
+                val y1 = minOf(y0 + 1, n - 1)
+                val tx = gx - x0
+                val ty = gy - y0
+                val k00 = y0 * n + x0
+                val k10 = y0 * n + x1
+                val k01 = y1 * n + x0
+                val k11 = y1 * n + x1
+                val moveX = (shiftX[k00] * (1 - tx) + shiftX[k10] * tx) * (1 - ty) +
+                    (shiftX[k01] * (1 - tx) + shiftX[k11] * tx) * ty
+                val moveY = (shiftY[k00] * (1 - tx) + shiftY[k10] * tx) * (1 - ty) +
+                    (shiftY[k01] * (1 - tx) + shiftY[k11] * tx) * ty
+                // This cell's content came from one motion step back.
+                val sx = ((u - moveX) * size).toInt().coerceIn(0, size - 1)
+                val sy = ((v - moveY) * size).toInt().coerceIn(0, size - 1)
+                System.arraycopy(a.bodyGrid, ((size - 1 - sy) * size + sx) * 4, out, (row * size + x) * 4, 4)
+            }
+        }
+        return out
+    }
+
     private fun measuredSample(last: SmartProtectionMaskEntry, faces: List<SmartProtectionDetector.Detection>,
         atMs: Long): SmartProtectionMaskEntry = SmartProtectionMaskEntry(atMs, nextPredictionId(), 0, FloatArray(0),
         FloatArray(0), last.grid, faces = faces, bodyGrid = last.bodyGrid, frameWidth = last.frameWidth,
@@ -360,7 +415,7 @@ class SmartProtectionGpuState {
         val size = SmartProtectionGpuState.MASK_SIZE * SmartProtectionGpuState.MASK_SIZE * 4
         val grid = scratchGrid?.takeIf { it.size == size } ?: ByteArray(size).also { scratchGrid = it }
         val started = System.nanoTime()
-        System.arraycopy(a.bodyGrid, 0, grid, 0, size)
+        System.arraycopy(warpBodyGrid(a, minOf(ptsMs, a.positionMs + EXTRAPOLATE_MAX_MS)), 0, grid, 0, size)
         paintGrid(grid, moved, a.accurate, a.frameWidth, a.frameHeight)
         rebuildNanos += System.nanoTime() - started
         rebuilds++
@@ -456,6 +511,8 @@ class SmartProtectionGpuState {
         private const val LOOKAHEAD_MS = 100L
         /** How far past the newest sample the face boxes may keep moving on their velocity before holding. */
         private const val EXTRAPOLATE_MAX_MS = 350L
+        /** Coarse grid of points that follow the motion of the body mask, per side. */
+        private const val WARP_GRID = 32
         private const val MAX_IMAGE_DIMENSION = 1024
     }
 }

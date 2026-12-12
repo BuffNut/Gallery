@@ -15,10 +15,29 @@ internal object SmartProtectionSessionFactory {
     fun create(context: Context, modelFile: File, feature: String, forceCpu: Boolean = false): SmartProtectionOrtSession {
         val environment = OrtEnvironment.getEnvironment()
         val available: Set<OrtProvider> = runCatching { OrtEnvironment.getAvailableProviders().toSet() }.getOrDefault(emptySet())
-        val cpuOnly = forceCpu || SmartProtectionTuning.puryFiProvider == "CPU"
+        val cpuOnly = forceCpu || SmartProtectionTuning.puryFiProvider == "CPU" || SmartProtectionTuning.puryFiProvider == "XNNPACK"
         val candidates = if (cpuOnly) emptyList() else buildList {
             if (OrtProvider.QNN in available) add(OrtProvider.QNN)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && OrtProvider.NNAPI in available) add(OrtProvider.NNAPI)
+        }
+
+        // XNNPACK: optimised CPU kernels bundled with ONNX Runtime. Unsupported operators still run on the CPU.
+        if (!forceCpu && SmartProtectionTuning.puryFiProvider == "XNNPACK") {
+            val options = OrtSession.SessionOptions()
+            try {
+                options.setIntraOpNumThreads(SmartProtectionTuning.cpuThreads)
+                options.addXnnpack(emptyMap())
+                val session = environment.createSession(modelFile.absolutePath, options)
+                AppDiagnostics.recordInformation(context, feature, "Initializing inference provider",
+                    "ONNX Runtime is using the XNNPACK CPU kernels", "model_file=${modelFile.name}; threads=${SmartProtectionTuning.cpuThreads}")
+                return SmartProtectionOrtSession(session, "XNNPACK")
+            } catch (error: Exception) {
+                AppDiagnostics.recordWarning(context, feature, "Initializing inference provider",
+                    "XNNPACK could not load the model; using the plain CPU provider",
+                    "model_file=${modelFile.name}; ${error.message.orEmpty()}")
+            } finally {
+                options.close()
+            }
         }
 
         for (provider in candidates) {
