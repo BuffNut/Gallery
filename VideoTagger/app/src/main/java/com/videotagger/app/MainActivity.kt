@@ -6973,23 +6973,53 @@ private fun ProtectionLockSetup(
     )
     val disabledReason = when {
         !enabled -> "Enable at least one PuryFi or face category before starting a lock."
+        customSelected && !customValid -> "Enter a custom duration between 1 and 1440 minutes."
         password.isEmpty() -> "Enter a password to unlock Smart Protection."
         password != confirmation -> "Confirm the same password to enable the lock."
         else -> null
     }
-    val canStart = enabled && password.isNotEmpty() && password == confirmation
+    var customSelected by remember { mutableStateOf(durations.none { it.first * 60_000L == durationMs }) }
+    var customText by remember { mutableStateOf(if (customSelected) (durationMs / 60_000L).toString() else "") }
+    val customMinutes = customText.toLongOrNull()
+    val customValid = customMinutes != null && customMinutes in 1L..1440L
+    val canStart = enabled && password.isNotEmpty() && password == confirmation && (!customSelected || customValid)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SettingsSectionLabel("Duration")
-        durations.chunked(4).forEach { rowItems ->
+        val chips: List<Pair<Long?, String>> = durations.map { (minutes, label) -> minutes to label } + (null to "Custom")
+        chips.chunked(4).forEach { rowItems ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 rowItems.forEach { (minutes, label) ->
-                    val value = minutes * 60_000L
-                    GalleryChip(selected = durationMs == value, onClick = { onDurationChange(value) },
+                    val isCustom = minutes == null
+                    val selected = if (isCustom) customSelected else !customSelected && durationMs == minutes!! * 60_000L
+                    GalleryChip(selected = selected,
+                        onClick = {
+                            if (isCustom) {
+                                customSelected = true
+                                customMinutes?.takeIf { customValid }?.let { onDurationChange(it * 60_000L) }
+                            } else {
+                                customSelected = false
+                                onDurationChange(minutes!! * 60_000L)
+                            }
+                        },
                         label = { Text(label, maxLines = 1, style = MaterialTheme.typography.labelMedium) },
                         modifier = Modifier.weight(1f))
                 }
                 repeat(4 - rowItems.size) { Spacer(Modifier.weight(1f)) }
             }
+        }
+        if (customSelected) {
+            OutlinedTextField(value = customText,
+                onValueChange = { text ->
+                    val digits = text.filter { it.isDigit() }.take(4)
+                    customText = digits
+                    digits.toLongOrNull()?.takeIf { it in 1L..1440L }?.let { onDurationChange(it * 60_000L) }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Custom minutes") },
+                supportingText = { Text("Between 1 and 1440 minutes (24 hours max).") },
+                isError = customText.isNotEmpty() && !customValid,
+                singleLine = true, shape = RoundedCornerShape(14.dp), colors = fieldColors,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
         }
         SettingsSectionLabel("Timer")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
