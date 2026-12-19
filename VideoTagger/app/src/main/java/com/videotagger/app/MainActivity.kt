@@ -5301,7 +5301,7 @@ private fun InAppVideoPlayer(
             onTap = {
                 val count = switchSettings.sources.size
                 if (count == 0) Toast.makeText(context, "Add switch videos in the player settings.", Toast.LENGTH_SHORT).show()
-                else playSwitchSource(if (switchPosition < 0) 0 else (switchPosition + 1) % count)
+                else playSwitchSource(switchSettings.nextIndex(switchPosition))
             },
             onLongPress = { if (switchPosition >= 0) loadVideo(currentIndex) },
             modifier = Modifier.align(switchSettings.buttonAlignment()).padding(12.dp),
@@ -9697,7 +9697,7 @@ private fun ShortsFeed(
                 onTap = {
                     val count = shortsSwitchSettings.sources.size
                     if (count == 0) Toast.makeText(context, "Add switch videos in the in-app player settings.", Toast.LENGTH_SHORT).show()
-                    else shortsSwitchPosition = if (shortsSwitchPosition < 0) 0 else (shortsSwitchPosition + 1) % count
+                    else shortsSwitchPosition = shortsSwitchSettings.nextIndex(shortsSwitchPosition)
                 },
                 onLongPress = { shortsSwitchPosition = -1 },
                 modifier = Modifier.align(shortsSwitchSettings.buttonAlignment()).padding(12.dp),

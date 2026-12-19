@@ -55,7 +55,22 @@ internal data class SwitchSettings(
     val position: String = "LEFT_MIDDLE",
     /** How long the button stays on screen after a tap. */
     val visibleSeconds: Int = 3,
-)
+    /** LINEAR (list order), RANDOM, or SINGLE (always the first item). */
+    val order: String = "LINEAR",
+) {
+    /** The index a tap moves to. [current] is -1 when the original video is playing. */
+    fun nextIndex(current: Int): Int {
+        val count = sources.size
+        if (count == 0) return -1
+        return when (order) {
+            "SINGLE" -> 0
+            "RANDOM" -> if (count == 1) 0 else (0 until count).filter { it != current }.random()
+            else -> if (current < 0) 0 else (current + 1) % count
+        }
+    }
+}
+
+private val SWITCH_ORDERS = listOf("LINEAR" to "In order", "RANDOM" to "Random", "SINGLE" to "Single")
 
 private val SWITCH_VISIBLE_SECONDS = listOf(2, 3, 5, 10)
 private val SWITCH_POSITIONS = listOf("LEFT_MIDDLE" to "Left, middle", "LEFT_HIGH" to "Left, higher")
@@ -86,6 +101,7 @@ internal object SwitchSourceStore {
                 censorStyle = json.optString("censorStyle", "SOLID").takeIf { style -> SWITCH_CENSOR_STYLES.any { it.first == style } } ?: "SOLID",
                 position = json.optString("position", "LEFT_MIDDLE").takeIf { p -> SWITCH_POSITIONS.any { it.first == p } } ?: "LEFT_MIDDLE",
                 visibleSeconds = json.optInt("visibleSeconds", 3).takeIf { it in SWITCH_VISIBLE_SECONDS } ?: 3,
+                order = json.optString("order", "LINEAR").takeIf { o -> SWITCH_ORDERS.any { it.first == o } } ?: "LINEAR",
             )
         }
     } catch (_: Exception) {
@@ -102,6 +118,7 @@ internal object SwitchSourceStore {
                 .put("censorStyle", settings.censorStyle)
                 .put("position", settings.position)
                 .put("visibleSeconds", settings.visibleSeconds)
+                .put("order", settings.order)
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, json.toString()).apply()
         }
     }
@@ -155,6 +172,7 @@ internal fun SwitchSourceEditor(
     var censorStyle by remember { mutableStateOf(initial.censorStyle) }
     var position by remember { mutableStateOf(initial.position) }
     var visibleSeconds by remember { mutableIntStateOf(initial.visibleSeconds) }
+    var order by remember { mutableStateOf(initial.order) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
             uris.forEach { uri ->
@@ -189,6 +207,12 @@ internal fun SwitchSourceEditor(
                     Text("Protect switched video", modifier = Modifier.weight(1f))
                     Switch(checked = protectionEnabled, onCheckedChange = { protectionEnabled = it })
                 }
+                Text("Play order", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SWITCH_ORDERS.forEach { (value, label) ->
+                            TextButton(onClick = { order = value }) { Text(if (value == order) "$label ✓" else label) }
+                        }
+                    }
                 Text("Button position", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         SWITCH_POSITIONS.forEach { (value, label) ->
@@ -216,7 +240,7 @@ internal fun SwitchSourceEditor(
         confirmButton = {
             TextButton(onClick = {
                 onSave(initial.copy(sources = sources, protectionEnabled = protectionEnabled, censorStyle = censorStyle,
-                    position = position, visibleSeconds = visibleSeconds))
+                    position = position, visibleSeconds = visibleSeconds, order = order))
             }) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
