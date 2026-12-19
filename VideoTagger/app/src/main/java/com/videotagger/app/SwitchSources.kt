@@ -56,15 +56,10 @@ internal data class SwitchSettings(
     val visibleSeconds: Int = 3,
 )
 
-private val SWITCH_POSITIONS = listOf("TOP_START" to "Top left", "TOP_END" to "Top right", "BOTTOM_START" to "Bottom left", "BOTTOM_END" to "Bottom right")
 private val SWITCH_VISIBLE_SECONDS = listOf(2, 3, 5, 10)
 
-internal fun SwitchSettings.buttonAlignment(): Alignment = when (position) {
-    "TOP_START" -> Alignment.TopStart
-    "BOTTOM_START" -> Alignment.BottomStart
-    "BOTTOM_END" -> Alignment.BottomEnd
-    else -> Alignment.TopEnd
-}
+/** The middle of the left edge: the only spot free of player buttons in both players. */
+internal fun SwitchSettings.buttonAlignment(): Alignment = Alignment.CenterStart
 
 private val SWITCH_CENSOR_STYLES = listOf("SOLID" to "Solid", "BLUR" to "Blur", "PIXELATE" to "Pixelate")
 
@@ -189,12 +184,6 @@ internal fun SwitchSourceEditor(
                     Text("Protect switched video", modifier = Modifier.weight(1f))
                     Switch(checked = protectionEnabled, onCheckedChange = { protectionEnabled = it })
                 }
-                Text("Button position", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        SWITCH_POSITIONS.forEach { (value, label) ->
-                            TextButton(onClick = { position = value }) { Text(if (value == position) "$label ✓" else label) }
-                        }
-                    }
                 Text("Button stays visible after a tap", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         SWITCH_VISIBLE_SECONDS.forEach { seconds ->
