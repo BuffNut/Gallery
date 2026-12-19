@@ -4691,16 +4691,6 @@ private fun InAppVideoPlayer(
     var showPlayerSettings by remember { mutableStateOf(false) }
     var switchSettings by remember { mutableStateOf(SwitchSourceStore.load(context)) }
     var switchPosition by remember { mutableIntStateOf(-1) }
-    var showSwitchEditor by remember { mutableStateOf(false) }
-    var switchButtonShownAt by remember { mutableLongStateOf(0L) }
-    var switchButtonVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(switchButtonShownAt) {
-        if (switchButtonShownAt > 0L) {
-            switchButtonVisible = true
-            delay(switchSettings.visibleSeconds * 1000L)
-            switchButtonVisible = false
-        }
-    }
     val protectionPreferences = if (switchPosition >= 0) preferences.withSwitchProtection(switchSettings) else preferences
     var customImageRefreshToken by remember { mutableIntStateOf(0) }
     var showPlayerTagPicker by remember { mutableStateOf(false) }
@@ -5075,7 +5065,6 @@ private fun InAppVideoPlayer(
             .pointerInput(currentIndex, preferences, controlsLocked, transitioningVideo) {
                 detectTapGestures(onTap = {
                     if (!controlsLocked) controlsVisible = !controlsVisible
-                    switchButtonShownAt = SystemClock.elapsedRealtime()
                 }, onDoubleTap = { point ->
                     if (!controlsLocked && preferences.doubleTapSeek) {
                         val delta = if (point.x < size.width / 2f) -preferences.doubleTapSeconds * 1000L else preferences.doubleTapSeconds * 1000L
@@ -5295,7 +5284,7 @@ private fun InAppVideoPlayer(
                 Toast.makeText(context, "This switch video could not be opened.", Toast.LENGTH_LONG).show()
             }
         }
-        if (switchButtonVisible) SwitchSourceButton(
+        if (controlsVisible) SwitchSourceButton(
             switched = switchPosition >= 0,
             enabled = switchSettings.sources.isNotEmpty() || switchPosition >= 0,
             onTap = {
@@ -5316,22 +5305,11 @@ private fun InAppVideoPlayer(
             text = { Text(message) },
             confirmButton = { TextButton(onClick = { playbackErrorMessage = null }) { Text("OK") } }
         ) }
-        if (showSwitchEditor) SwitchSourceEditor(
-            initial = switchSettings,
-            onSave = { updated ->
-                switchSettings = updated
-                SwitchSourceStore.save(context, updated)
-                if (switchPosition >= updated.sources.size) switchPosition = -1
-                showSwitchEditor = false
-            },
-            onDismiss = { showSwitchEditor = false },
-        )
         if (showPlayerSettings) AlertDialog(
             onDismissRequest = { showPlayerSettings = false },
             title = { Text("Player and Smart Protection") },
             text = {
                 Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
-                    TextButton(onClick = { showSwitchEditor = true }) { Text("Switch videos") }
                     Text("Smart Protection", style = MaterialTheme.typography.titleSmall)
                     PreferenceSwitch("Protect video frames", preferences.smartProtectionEnabled) {
                         onSavePlayerPreferences(preferences.copy(smartProtectionEnabled = it))
@@ -5972,6 +5950,7 @@ private fun settingsRowIcon(title: String, locked: Boolean): ImageVector = when 
     "Smart Protection" -> Icons.Default.Shield
     "Protection Lock" -> if (locked) HeartLockLockedIcon else HeartLockOpenIcon
     "Shorts" -> Icons.Default.Refresh
+    "Trigger training" -> Icons.Default.PlayArrow
     "Backup" -> Icons.Default.Download
     else -> Icons.Default.Settings
 }
@@ -6208,7 +6187,7 @@ private fun GallerySettingsDialog(
             customImagesPicker.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
         }) { Text("Select images") } }
     )
-    val pageTitles = mapOf("library" to "Library & Folder Appearance", "appearance" to "Appearance", "player" to "Player",
+    val pageTitles = mapOf("library" to "Library & Folder Appearance", "appearance" to "Appearance", "player" to "Player", "trigger_training" to "Trigger training",
         "protection" to "Smart Protection", "protection_lock" to "Protection Lock",
         "shorts" to "Shorts", "tagsNested" to "Tags", "tags" to "Backup", "duplicates" to "Duplicates", "diagnostics" to "Diagnostics & Crash Reports")
     BackHandler(enabled = page != null) { onPageChange(null) }
@@ -6253,6 +6232,7 @@ private fun GallerySettingsDialog(
                         "Protection Lock" -> "protection_lock"
                         "Diagnostics & Crash Reports" -> "diagnostics"
                         "Shorts" -> "shorts"
+                        "Trigger training" -> "trigger_training"
                         "Backup" -> "tags"
                         else -> "duplicates"
                     })
@@ -6266,6 +6246,7 @@ private fun GallerySettingsDialog(
                     "Smart Protection" to "Censor style, colors and intensity",
                     "Protection Lock" to (if (smartProtectionLock?.active == true) "Locked now" else "Lock protection settings with a timer and password"),
                     "Shorts" to "Duration, orientation and resolution",
+                    "Trigger training" to "Switch button: videos, play order, position and protection",
                 ).filter { shown(it.first, it.second) }
                 val dataAndDiagnostics = listOf(
                     "Backup" to "Export and import settings and tags",
@@ -6790,6 +6771,7 @@ private fun GallerySettingsDialog(
                                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp)) }
                         }
                     }
+                    "trigger_training" -> TriggerTrainingSettings()
                     "shorts" -> {
                         SettingsSectionTitle("Feed")
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -9191,15 +9173,6 @@ private fun ShortsFeed(
     val shortsSwitched = shortsSwitchPosition >= 0
     val shortsProtectionPreferences = if (shortsSwitched) playerPreferences.withSwitchProtection(shortsSwitchSettings) else playerPreferences
     LaunchedEffect(activeIndex) { shortsSwitchPosition = -1 }
-    var shortsSwitchShownAt by remember { mutableLongStateOf(0L) }
-    var shortsSwitchVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(shortsSwitchShownAt) {
-        if (shortsSwitchShownAt > 0L) {
-            shortsSwitchVisible = true
-            delay(shortsSwitchSettings.visibleSeconds * 1000L)
-            shortsSwitchVisible = false
-        }
-    }
     val shortsSessionStartedAt = remember { SystemClock.elapsedRealtime() }
     var shortsSessionElapsedMs by remember { mutableLongStateOf(0L) }
     var shortsSessionTimerVisible by remember { mutableStateOf(false) }
@@ -9490,7 +9463,7 @@ private fun ShortsFeed(
                 }
             }
             Box(Modifier.fillMaxSize()
-                .pointerInput(shortsQueue, activeIndex) { detectTapGestures(onTap = { controlsVisible = !controlsVisible; shortsSwitchShownAt = SystemClock.elapsedRealtime() }) }
+                .pointerInput(shortsQueue, activeIndex) { detectTapGestures(onTap = { controlsVisible = !controlsVisible }) }
                 .pointerInput(shortsQueue, activeIndex, transitioningShort, showVolumeWarning) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -9691,7 +9664,7 @@ private fun ShortsFeed(
                     onSeekForward = { player.seekTo((player.currentPosition + playerPreferences.doubleTapSeconds * 1000L).coerceAtMost(max(player.duration, 0L))) },
                     seekSeconds = playerPreferences.doubleTapSeconds,
                 )
-            if (shortsSwitchVisible) SwitchSourceButton(
+            if (controlsVisible) SwitchSourceButton(
                 switched = shortsSwitched,
                 enabled = shortsSwitchSettings.sources.isNotEmpty() || shortsSwitched,
                 onTap = {

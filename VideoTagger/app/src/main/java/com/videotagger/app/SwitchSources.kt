@@ -24,7 +24,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -44,7 +43,7 @@ import org.json.JSONObject
 internal data class SwitchSource(val uri: String)
 
 /**
- * The switch button's own list and protection settings. They are kept apart from the main Smart Protection settings,
+ * The switch button's own list and settings. They are kept apart from the main Smart Protection settings,
  * so a switched video can be protected differently (or not at all).
  */
 internal data class SwitchSettings(
@@ -53,8 +52,6 @@ internal data class SwitchSettings(
     val censorStyle: String = "SOLID",
     /** LEFT_MIDDLE or LEFT_HIGH: both on the left edge, where no player button sits. */
     val position: String = "LEFT_MIDDLE",
-    /** How long the button stays on screen after a tap. */
-    val visibleSeconds: Int = 3,
     /** LINEAR (list order), RANDOM, or SINGLE (always the first item). */
     val order: String = "LINEAR",
 ) {
@@ -71,17 +68,14 @@ internal data class SwitchSettings(
 }
 
 private val SWITCH_ORDERS = listOf("LINEAR" to "In order", "RANDOM" to "Random", "SINGLE" to "Single")
-
-private val SWITCH_VISIBLE_SECONDS = listOf(2, 3, 5, 10)
 private val SWITCH_POSITIONS = listOf("LEFT_MIDDLE" to "Left, middle", "LEFT_HIGH" to "Left, higher")
+private val SWITCH_CENSOR_STYLES = listOf("SOLID" to "Solid", "BLUR" to "Blur", "PIXELATE" to "Pixelate")
 
 /** Positions on the left edge. The right edge holds the control rail and the top and bottom rows hold other buttons. */
 internal fun SwitchSettings.buttonAlignment(): Alignment = when (position) {
     "LEFT_HIGH" -> BiasAlignment(-1f, -0.4f)
     else -> BiasAlignment(-1f, 0f)
 }
-
-private val SWITCH_CENSOR_STYLES = listOf("SOLID" to "Solid", "BLUR" to "Blur", "PIXELATE" to "Pixelate")
 
 /** Stores the switch settings as JSON in its own preferences file. Every access is guarded: a failure means defaults. */
 internal object SwitchSourceStore {
@@ -100,7 +94,6 @@ internal object SwitchSourceStore {
                 protectionEnabled = json.optBoolean("protectionEnabled", false),
                 censorStyle = json.optString("censorStyle", "SOLID").takeIf { style -> SWITCH_CENSOR_STYLES.any { it.first == style } } ?: "SOLID",
                 position = json.optString("position", "LEFT_MIDDLE").takeIf { p -> SWITCH_POSITIONS.any { it.first == p } } ?: "LEFT_MIDDLE",
-                visibleSeconds = json.optInt("visibleSeconds", 3).takeIf { it in SWITCH_VISIBLE_SECONDS } ?: 3,
                 order = json.optString("order", "LINEAR").takeIf { o -> SWITCH_ORDERS.any { it.first == o } } ?: "LINEAR",
             )
         }
@@ -117,7 +110,6 @@ internal object SwitchSourceStore {
                 .put("protectionEnabled", settings.protectionEnabled)
                 .put("censorStyle", settings.censorStyle)
                 .put("position", settings.position)
-                .put("visibleSeconds", settings.visibleSeconds)
                 .put("order", settings.order)
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, json.toString()).apply()
         }
@@ -131,7 +123,7 @@ internal object SwitchSourceStore {
 internal fun PlayerPreferencesEntity.withSwitchProtection(settings: SwitchSettings): PlayerPreferencesEntity =
     copy(smartProtectionEnabled = settings.protectionEnabled, smartProtectionCensorStyle = settings.censorStyle)
 
-/** The semi-transparent button in the top-left corner of a player. A tap moves to the next switch video; a long press returns to the original. */
+/** The semi-transparent button on a player. A tap moves to the next switch video; a long press returns to the original. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SwitchSourceButton(
@@ -159,7 +151,7 @@ internal fun SwitchSourceButton(
 
 private fun switchDisplayName(uri: String): String = Uri.parse(uri).lastPathSegment?.substringAfterLast('/') ?: uri
 
-/** Dialog to choose the switch videos, their order, and the switch's own protection. */
+/** Dialog to choose the switch videos and their order. */
 @Composable
 internal fun SwitchSourceEditor(
     initial: SwitchSettings,
@@ -168,11 +160,6 @@ internal fun SwitchSourceEditor(
 ) {
     val context = LocalContext.current
     var sources by remember { mutableStateOf(initial.sources) }
-    var protectionEnabled by remember { mutableStateOf(initial.protectionEnabled) }
-    var censorStyle by remember { mutableStateOf(initial.censorStyle) }
-    var position by remember { mutableStateOf(initial.position) }
-    var visibleSeconds by remember { mutableIntStateOf(initial.visibleSeconds) }
-    var order by remember { mutableStateOf(initial.order) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
             uris.forEach { uri ->
@@ -203,46 +190,65 @@ internal fun SwitchSourceEditor(
                     }
                 }
                 TextButton(onClick = { picker.launch(arrayOf("video/*")) }) { Text("Add videos") }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Protect switched video", modifier = Modifier.weight(1f))
-                    Switch(checked = protectionEnabled, onCheckedChange = { protectionEnabled = it })
-                }
-                Text("Play order", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        SWITCH_ORDERS.forEach { (value, label) ->
-                            TextButton(onClick = { order = value }) { Text(if (value == order) "$label ✓" else label) }
-                        }
-                    }
-                Text("Button position", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        SWITCH_POSITIONS.forEach { (value, label) ->
-                            TextButton(onClick = { position = value }) { Text(if (value == position) "$label ✓" else label) }
-                        }
-                    }
-                Text("Button stays visible after a tap", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        SWITCH_VISIBLE_SECONDS.forEach { seconds ->
-                            TextButton(onClick = { visibleSeconds = seconds }) { Text(if (seconds == visibleSeconds) "${seconds}s ✓" else "${seconds}s") }
-                        }
-                    }
-                if (protectionEnabled) {
-                    Text("Censor style", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        SWITCH_CENSOR_STYLES.forEach { (style, label) ->
-                            TextButton(onClick = { censorStyle = style }) {
-                                Text(if (style == censorStyle) "$label ✓" else label)
-                            }
-                        }
-                    }
-                }
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                onSave(initial.copy(sources = sources, protectionEnabled = protectionEnabled, censorStyle = censorStyle,
-                    position = position, visibleSeconds = visibleSeconds, order = order))
-            }) { Text("Save") }
+            TextButton(onClick = { onSave(initial.copy(sources = sources)) }) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/**
+ * The "Trigger training" settings page: the switch list, play order, button position, and the switch's own protection.
+ * Each change is saved as it is made.
+ */
+@Composable
+internal fun TriggerTrainingSettings() {
+    val context = LocalContext.current
+    var settings by remember { mutableStateOf(SwitchSourceStore.load(context)) }
+    var showEditor by remember { mutableStateOf(false) }
+    fun update(changed: SwitchSettings) {
+        settings = changed
+        SwitchSourceStore.save(context, changed)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Switch button", style = MaterialTheme.typography.titleSmall)
+        Text("A button on the left edge of the player. Tap the screen to show it, then tap it to switch video. Long-press it to return.",
+            style = MaterialTheme.typography.bodySmall)
+        Text("Videos: ${settings.sources.size}", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 4.dp))
+        TextButton(onClick = { showEditor = true }) { Text("Edit switch videos") }
+        Text("Play order", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            SWITCH_ORDERS.forEach { (value, label) ->
+                TextButton(onClick = { update(settings.copy(order = value)) }) { Text(if (value == settings.order) "$label ✓" else label) }
+            }
+        }
+        Text("Button position", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            SWITCH_POSITIONS.forEach { (value, label) ->
+                TextButton(onClick = { update(settings.copy(position = value)) }) { Text(if (value == settings.position) "$label ✓" else label) }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Protect switched video", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+            Switch(checked = settings.protectionEnabled, onCheckedChange = { update(settings.copy(protectionEnabled = it)) })
+        }
+        if (settings.protectionEnabled) {
+            Text("Censor style", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                SWITCH_CENSOR_STYLES.forEach { (value, label) ->
+                    TextButton(onClick = { update(settings.copy(censorStyle = value)) }) { Text(if (value == settings.censorStyle) "$label ✓" else label) }
+                }
+            }
+        }
+    }
+    if (showEditor) SwitchSourceEditor(
+        initial = settings,
+        onSave = { updated ->
+            update(updated)
+            showEditor = false
+        },
+        onDismiss = { showEditor = false },
     )
 }
