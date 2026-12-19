@@ -4689,6 +4689,10 @@ private fun InAppVideoPlayer(
     val repeatCurrentState = rememberUpdatedState(repeatCurrent)
     var showSpeedMenu by remember { mutableStateOf(false) }
     var showPlayerSettings by remember { mutableStateOf(false) }
+    var switchSettings by remember { mutableStateOf(SwitchSourceStore.load(context)) }
+    var switchPosition by remember { mutableIntStateOf(-1) }
+    var showSwitchEditor by remember { mutableStateOf(false) }
+    val protectionPreferences = if (switchPosition >= 0) preferences.withSwitchProtection(switchSettings) else preferences
     var customImageRefreshToken by remember { mutableIntStateOf(0) }
     var showPlayerTagPicker by remember { mutableStateOf(false) }
     var showPlaybackQueue by remember { mutableStateOf(false) }
@@ -4711,7 +4715,9 @@ private fun InAppVideoPlayer(
 
     fun loadVideo(index: Int) {
         if (index !in queueState.value.indices) return
-        if (player.currentMediaItem != null && currentIndex in queueState.value.indices && player.playbackState != Player.STATE_ENDED) {
+        val leavingSwitch = switchPosition >= 0
+        switchPosition = -1
+        if (!leavingSwitch && player.currentMediaItem != null && currentIndex in queueState.value.indices && player.playbackState != Player.STATE_ENDED) {
             val currentUri = queueState.value[currentIndex].uri.toString()
             val currentPosition = player.currentPosition.coerceAtLeast(0L)
             savedPositions[currentUri] = currentPosition
@@ -4835,7 +4841,7 @@ private fun InAppVideoPlayer(
         player.addListener(listener)
         loadVideo(startIndex)
         onDispose {
-            if (currentIndex in queueState.value.indices) {
+            if (switchPosition < 0 && currentIndex in queueState.value.indices) {
                 val uri = queueState.value[currentIndex].uri.toString()
                 val pos = player.currentPosition.coerceAtLeast(0L)
                 savedPositions[uri] = pos
@@ -4861,7 +4867,7 @@ private fun InAppVideoPlayer(
     }
     LaunchedEffect(player, currentIndex, isPlaying) {
         while (true) {
-            if (isPlaying && currentIndex in queueState.value.indices && player.currentPosition > 0) {
+            if (isPlaying && switchPosition < 0 && currentIndex in queueState.value.indices && player.currentPosition > 0) {
                 val uri = queueState.value[currentIndex].uri.toString()
                 val currentPosition = player.currentPosition.coerceAtLeast(0L)
                 savedPositions[uri] = currentPosition
@@ -4927,34 +4933,59 @@ private fun InAppVideoPlayer(
             gpuState = smartProtectionGpuState,
             texture = playerTextureView,
             playbackPlayer = player,
-            samplingIntervalMs = preferences.smartProtectionSamplingIntervalMs,
+            samplingIntervalMs = protectionPreferences.smartProtectionSamplingIntervalMs,
             resizeMode = if (fillMode) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT,
-            enabled = preferences.smartProtectionEnabled,
-            confidence = preferences.applySmartProtectionTuning(),
-            categoryThresholds = preferences.smartProtectionCategoryThresholds(),
-            enabledCategories = preferences.smartProtectionCategories(),
-            censorStyle = preferences.smartProtectionCensorStyle,
-            areaMode = preferences.smartProtectionAreaMode,
-            censorIntensity = preferences.activeCensorIntensity(),
-            censorColor = preferences.smartProtectionCensorColor,
-            reverseMode = preferences.smartProtectionReverseMode,
-            borderEnabled = preferences.smartProtectionBorderEnabled,
-            borderColor = preferences.smartProtectionBorderColor,
-            borderWidth = preferences.smartProtectionBorderWidth,
-            customImagePath = preferences.smartProtectionCustomImagePath,
-            customImageScale = preferences.smartProtectionCustomImageScale,
-            customImagePadding = preferences.smartProtectionCustomImagePadding,
-            customImageOpacity = preferences.smartProtectionCustomImageOpacity,
-            customImageMode = preferences.smartProtectionCustomImageMode,
-            customImageFolderUri = preferences.smartProtectionCustomImageFolderUri,
-            customImageRotation = preferences.smartProtectionCustomImageRotation,
-            customImageIntervalSeconds = preferences.smartProtectionCustomImageIntervalSeconds,
-            customImagePaths = preferences.smartProtectionCustomImagePaths,
-            customImageFit = preferences.smartProtectionCustomImageFit,
-            customImageAutoRotate = preferences.smartProtectionCustomImageAutoRotate,
+            enabled = protectionPreferences.smartProtectionEnabled,
+            confidence = protectionPreferences.applySmartProtectionTuning(),
+            categoryThresholds = protectionPreferences.smartProtectionCategoryThresholds(),
+            enabledCategories = protectionPreferences.smartProtectionCategories(),
+            censorStyle = protectionPreferences.smartProtectionCensorStyle,
+            areaMode = protectionPreferences.smartProtectionAreaMode,
+            censorIntensity = protectionPreferences.activeCensorIntensity(),
+            censorColor = protectionPreferences.smartProtectionCensorColor,
+            reverseMode = protectionPreferences.smartProtectionReverseMode,
+            borderEnabled = protectionPreferences.smartProtectionBorderEnabled,
+            borderColor = protectionPreferences.smartProtectionBorderColor,
+            borderWidth = protectionPreferences.smartProtectionBorderWidth,
+            customImagePath = protectionPreferences.smartProtectionCustomImagePath,
+            customImageScale = protectionPreferences.smartProtectionCustomImageScale,
+            customImagePadding = protectionPreferences.smartProtectionCustomImagePadding,
+            customImageOpacity = protectionPreferences.smartProtectionCustomImageOpacity,
+            customImageMode = protectionPreferences.smartProtectionCustomImageMode,
+            customImageFolderUri = protectionPreferences.smartProtectionCustomImageFolderUri,
+            customImageRotation = protectionPreferences.smartProtectionCustomImageRotation,
+            customImageIntervalSeconds = protectionPreferences.smartProtectionCustomImageIntervalSeconds,
+            customImagePaths = protectionPreferences.smartProtectionCustomImagePaths,
+            customImageFit = protectionPreferences.smartProtectionCustomImageFit,
+            customImageAutoRotate = protectionPreferences.smartProtectionCustomImageAutoRotate,
             customImageRefreshToken = customImageRefreshToken,
             videoKey = queueState.value.getOrNull(currentIndex)?.uri?.toString().orEmpty(),
-            showStatus = preferences.smartProtectionPerformanceOverlay, performanceBottomPadding = bottomPanelDp + 8.dp
+            showStatus = protectionPreferences.smartProtectionPerformanceOverlay, performanceBottomPadding = bottomPanelDp + 8.dp
+        )
+        fun playSwitchSource(position: Int) {
+            val source = switchSettings.sources.getOrNull(position) ?: return
+            try {
+                switchPosition = position
+                playerFrameReady = false
+                player.setMediaItem(MediaItem.fromUri(source.uri))
+                player.prepare()
+                player.play()
+            } catch (error: Exception) {
+                AppDiagnostics.recordError(context, "Video Player", "Loading switch video", "Switch video could not be opened", error)
+                switchPosition = -1
+                Toast.makeText(context, "This switch video could not be opened.", Toast.LENGTH_LONG).show()
+            }
+        }
+        SwitchSourceButton(
+            switched = switchPosition >= 0,
+            enabled = switchSettings.sources.isNotEmpty() || switchPosition >= 0,
+            onTap = {
+                val count = switchSettings.sources.size
+                if (count == 0) Toast.makeText(context, "Add switch videos in the player settings.", Toast.LENGTH_SHORT).show()
+                else playSwitchSource(if (switchPosition < 0) 0 else (switchPosition + 1) % count)
+            },
+            onLongPress = { if (switchPosition >= 0) loadVideo(currentIndex) },
+            modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
         )
         val transitionPreview = playerTransitionPreviewIndex.takeIf { it in queueState.value.indices }
         if (transitionPreview != null && (playerDragOffset != 0f || pinnedPlayerPreview && !playerFrameReady)) {
@@ -5275,11 +5306,22 @@ private fun InAppVideoPlayer(
             text = { Text(message) },
             confirmButton = { TextButton(onClick = { playbackErrorMessage = null }) { Text("OK") } }
         ) }
+        if (showSwitchEditor) SwitchSourceEditor(
+            initial = switchSettings,
+            onSave = { updated ->
+                switchSettings = updated
+                SwitchSourceStore.save(context, updated)
+                if (switchPosition >= updated.sources.size) switchPosition = -1
+                showSwitchEditor = false
+            },
+            onDismiss = { showSwitchEditor = false },
+        )
         if (showPlayerSettings) AlertDialog(
             onDismissRequest = { showPlayerSettings = false },
             title = { Text("Player and Smart Protection") },
             text = {
                 Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
+                    TextButton(onClick = { showSwitchEditor = true }) { Text("Switch videos") }
                     Text("Smart Protection", style = MaterialTheme.typography.titleSmall)
                     PreferenceSwitch("Protect video frames", preferences.smartProtectionEnabled) {
                         onSavePlayerPreferences(preferences.copy(smartProtectionEnabled = it))
@@ -9134,6 +9176,11 @@ private fun ShortsFeed(
     var shortsReadyToken by remember { mutableStateOf<String?>(null) }
     var shortsViewportHeight by remember { mutableFloatStateOf(1f) }
     var activeIndex by remember { mutableIntStateOf(0) }
+    var shortsSwitchPosition by remember { mutableIntStateOf(-1) }
+    val shortsSwitchSettings = remember { SwitchSourceStore.load(context) }
+    val shortsSwitched = shortsSwitchPosition >= 0
+    val shortsProtectionPreferences = if (shortsSwitched) playerPreferences.withSwitchProtection(shortsSwitchSettings) else playerPreferences
+    LaunchedEffect(activeIndex) { shortsSwitchPosition = -1 }
     val shortsSessionStartedAt = remember { SystemClock.elapsedRealtime() }
     var shortsSessionElapsedMs by remember { mutableLongStateOf(0L) }
     var shortsSessionTimerVisible by remember { mutableStateOf(false) }
@@ -9216,7 +9263,7 @@ private fun ShortsFeed(
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
                 if (playing) latestQueue.value.getOrNull(latestIndex.value)?.let(onMarkWatched)
-                else latestQueue.value.getOrNull(latestIndex.value)?.let { video ->
+                else if (shortsSwitchPosition < 0) latestQueue.value.getOrNull(latestIndex.value)?.let { video ->
                     onSavePosition(video.uri.toString(), player.currentPosition.coerceAtLeast(0L))
                 }
             }
@@ -9252,19 +9299,20 @@ private fun ShortsFeed(
         }
         player.addListener(listener)
         onDispose {
-            latestQueue.value.getOrNull(latestIndex.value)?.let { video ->
+            if (shortsSwitchPosition < 0) latestQueue.value.getOrNull(latestIndex.value)?.let { video ->
                 onSavePosition(video.uri.toString(), player.currentPosition.coerceAtLeast(0L))
             }
             player.removeListener(listener)
         }
     }
-    LaunchedEffect(shortsQueue, activeIndex) {
+    LaunchedEffect(shortsQueue, activeIndex, shortsSwitchPosition) {
         if (shortsQueue.isNotEmpty()) {
             activeIndex = activeIndex.coerceIn(0, shortsQueue.lastIndex)
             val video = shortsQueue[activeIndex]
             shortsReadyToken = null
             try {
-                player.setMediaItem(MediaItem.fromUri(video.uri))
+                val switchedUri = shortsSwitchSettings.sources.getOrNull(shortsSwitchPosition)?.uri
+                player.setMediaItem(MediaItem.fromUri(if (shortsSwitched && switchedUri != null) switchedUri else video.uri.toString()))
                 player.prepare()
             } catch (error: Exception) {
                 AppDiagnostics.recordError(context, "Video Player", "Loading Shorts video", "Shorts playback initialization failed", error,
@@ -9317,7 +9365,7 @@ private fun ShortsFeed(
                     shortsProgress = if (total > 0) (pos.toFloat() / total).coerceIn(0f, 1f) else 0f
                 }
                 val uri = video.uri.toString()
-                if (pos > 0 && (uri != lastSavedUri || kotlin.math.abs(pos - lastSavedPosition) >= 5_000L)) {
+                if (pos > 0 && shortsSwitchPosition < 0 && (uri != lastSavedUri || kotlin.math.abs(pos - lastSavedPosition) >= 5_000L)) {
                     onSavePosition(uri, pos)
                     lastSavedUri = uri
                     lastSavedPosition = pos
@@ -9377,33 +9425,44 @@ private fun ShortsFeed(
                 texture = shortsTextureView,
                 playbackPlayer = player,
                 resizeMode = if (preferences.scaling == "STRETCH") AspectRatioFrameLayout.RESIZE_MODE_FILL else AspectRatioFrameLayout.RESIZE_MODE_FIT,
-                samplingIntervalMs = playerPreferences.smartProtectionSamplingIntervalMs,
-                enabled = playerPreferences.smartProtectionEnabled && isActive,
-                confidence = playerPreferences.applySmartProtectionTuning(),
-                categoryThresholds = playerPreferences.smartProtectionCategoryThresholds(),
-                enabledCategories = playerPreferences.smartProtectionCategories(),
-                censorStyle = playerPreferences.smartProtectionCensorStyle,
-                areaMode = playerPreferences.smartProtectionAreaMode,
-                censorIntensity = playerPreferences.activeCensorIntensity(),
-                censorColor = playerPreferences.smartProtectionCensorColor,
-                reverseMode = playerPreferences.smartProtectionReverseMode,
-                borderEnabled = playerPreferences.smartProtectionBorderEnabled,
-                borderColor = playerPreferences.smartProtectionBorderColor,
-                borderWidth = playerPreferences.smartProtectionBorderWidth,
-                customImagePath = playerPreferences.smartProtectionCustomImagePath,
-                customImageScale = playerPreferences.smartProtectionCustomImageScale,
-                customImagePadding = playerPreferences.smartProtectionCustomImagePadding,
-                customImageOpacity = playerPreferences.smartProtectionCustomImageOpacity,
-                customImageMode = playerPreferences.smartProtectionCustomImageMode,
-                customImageFolderUri = playerPreferences.smartProtectionCustomImageFolderUri,
-                customImageRotation = playerPreferences.smartProtectionCustomImageRotation,
-                customImageIntervalSeconds = playerPreferences.smartProtectionCustomImageIntervalSeconds,
-                customImagePaths = playerPreferences.smartProtectionCustomImagePaths,
-                customImageFit = playerPreferences.smartProtectionCustomImageFit,
-                customImageAutoRotate = playerPreferences.smartProtectionCustomImageAutoRotate,
+                samplingIntervalMs = shortsProtectionPreferences.smartProtectionSamplingIntervalMs,
+                enabled = shortsProtectionPreferences.smartProtectionEnabled && isActive,
+                confidence = shortsProtectionPreferences.applySmartProtectionTuning(),
+                categoryThresholds = shortsProtectionPreferences.smartProtectionCategoryThresholds(),
+                enabledCategories = shortsProtectionPreferences.smartProtectionCategories(),
+                censorStyle = shortsProtectionPreferences.smartProtectionCensorStyle,
+                areaMode = shortsProtectionPreferences.smartProtectionAreaMode,
+                censorIntensity = shortsProtectionPreferences.activeCensorIntensity(),
+                censorColor = shortsProtectionPreferences.smartProtectionCensorColor,
+                reverseMode = shortsProtectionPreferences.smartProtectionReverseMode,
+                borderEnabled = shortsProtectionPreferences.smartProtectionBorderEnabled,
+                borderColor = shortsProtectionPreferences.smartProtectionBorderColor,
+                borderWidth = shortsProtectionPreferences.smartProtectionBorderWidth,
+                customImagePath = shortsProtectionPreferences.smartProtectionCustomImagePath,
+                customImageScale = shortsProtectionPreferences.smartProtectionCustomImageScale,
+                customImagePadding = shortsProtectionPreferences.smartProtectionCustomImagePadding,
+                customImageOpacity = shortsProtectionPreferences.smartProtectionCustomImageOpacity,
+                customImageMode = shortsProtectionPreferences.smartProtectionCustomImageMode,
+                customImageFolderUri = shortsProtectionPreferences.smartProtectionCustomImageFolderUri,
+                customImageRotation = shortsProtectionPreferences.smartProtectionCustomImageRotation,
+                customImageIntervalSeconds = shortsProtectionPreferences.smartProtectionCustomImageIntervalSeconds,
+                customImagePaths = shortsProtectionPreferences.smartProtectionCustomImagePaths,
+                customImageFit = shortsProtectionPreferences.smartProtectionCustomImageFit,
+                customImageAutoRotate = shortsProtectionPreferences.smartProtectionCustomImageAutoRotate,
                 customImageRefreshToken = customImageRefreshToken,
                 videoKey = shortsQueue.getOrNull(activeIndex)?.uri?.toString().orEmpty(),
-                showStatus = playerPreferences.smartProtectionPerformanceOverlay, performanceBottomPadding = shortsPanelDp + 8.dp
+                showStatus = shortsProtectionPreferences.smartProtectionPerformanceOverlay, performanceBottomPadding = shortsPanelDp + 8.dp
+            )
+            SwitchSourceButton(
+                switched = shortsSwitched,
+                enabled = shortsSwitchSettings.sources.isNotEmpty() || shortsSwitched,
+                onTap = {
+                    val count = shortsSwitchSettings.sources.size
+                    if (count == 0) Toast.makeText(context, "Add switch videos in the in-app player settings.", Toast.LENGTH_SHORT).show()
+                    else shortsSwitchPosition = if (shortsSwitchPosition < 0) 0 else (shortsSwitchPosition + 1) % count
+                },
+                onLongPress = { shortsSwitchPosition = -1 },
+                modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
             )
             val dragPreviewIndex = when {
                 pinnedTransitionPreview -> transitionPreviewIndex
