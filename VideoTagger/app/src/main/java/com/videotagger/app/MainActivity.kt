@@ -4692,6 +4692,15 @@ private fun InAppVideoPlayer(
     var switchSettings by remember { mutableStateOf(SwitchSourceStore.load(context)) }
     var switchPosition by remember { mutableIntStateOf(-1) }
     var showSwitchEditor by remember { mutableStateOf(false) }
+    var switchButtonShownAt by remember { mutableLongStateOf(0L) }
+    var switchButtonVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(switchButtonShownAt) {
+        if (switchButtonShownAt > 0L) {
+            switchButtonVisible = true
+            delay(switchSettings.visibleSeconds * 1000L)
+            switchButtonVisible = false
+        }
+    }
     val protectionPreferences = if (switchPosition >= 0) preferences.withSwitchProtection(switchSettings) else preferences
     var customImageRefreshToken by remember { mutableIntStateOf(0) }
     var showPlayerTagPicker by remember { mutableStateOf(false) }
@@ -4976,7 +4985,7 @@ private fun InAppVideoPlayer(
                 Toast.makeText(context, "This switch video could not be opened.", Toast.LENGTH_LONG).show()
             }
         }
-        SwitchSourceButton(
+        if (switchButtonVisible) SwitchSourceButton(
             switched = switchPosition >= 0,
             enabled = switchSettings.sources.isNotEmpty() || switchPosition >= 0,
             onTap = {
@@ -4985,7 +4994,7 @@ private fun InAppVideoPlayer(
                 else playSwitchSource(if (switchPosition < 0) 0 else (switchPosition + 1) % count)
             },
             onLongPress = { if (switchPosition >= 0) loadVideo(currentIndex) },
-            modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
+            modifier = Modifier.align(switchSettings.buttonAlignment()).padding(12.dp),
         )
         val transitionPreview = playerTransitionPreviewIndex.takeIf { it in queueState.value.indices }
         if (transitionPreview != null && (playerDragOffset != 0f || pinnedPlayerPreview && !playerFrameReady)) {
@@ -5091,6 +5100,7 @@ private fun InAppVideoPlayer(
             .pointerInput(currentIndex, preferences, controlsLocked, transitioningVideo) {
                 detectTapGestures(onTap = {
                     if (!controlsLocked) controlsVisible = !controlsVisible
+                    switchButtonShownAt = SystemClock.elapsedRealtime()
                 }, onDoubleTap = { point ->
                     if (!controlsLocked && preferences.doubleTapSeek) {
                         val delta = if (point.x < size.width / 2f) -preferences.doubleTapSeconds * 1000L else preferences.doubleTapSeconds * 1000L
@@ -9181,6 +9191,15 @@ private fun ShortsFeed(
     val shortsSwitched = shortsSwitchPosition >= 0
     val shortsProtectionPreferences = if (shortsSwitched) playerPreferences.withSwitchProtection(shortsSwitchSettings) else playerPreferences
     LaunchedEffect(activeIndex) { shortsSwitchPosition = -1 }
+    var shortsSwitchShownAt by remember { mutableLongStateOf(0L) }
+    var shortsSwitchVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(shortsSwitchShownAt) {
+        if (shortsSwitchShownAt > 0L) {
+            shortsSwitchVisible = true
+            delay(shortsSwitchSettings.visibleSeconds * 1000L)
+            shortsSwitchVisible = false
+        }
+    }
     val shortsSessionStartedAt = remember { SystemClock.elapsedRealtime() }
     var shortsSessionElapsedMs by remember { mutableLongStateOf(0L) }
     var shortsSessionTimerVisible by remember { mutableStateOf(false) }
@@ -9453,7 +9472,7 @@ private fun ShortsFeed(
                 videoKey = shortsQueue.getOrNull(activeIndex)?.uri?.toString().orEmpty(),
                 showStatus = shortsProtectionPreferences.smartProtectionPerformanceOverlay, performanceBottomPadding = shortsPanelDp + 8.dp
             )
-            SwitchSourceButton(
+            if (shortsSwitchVisible) SwitchSourceButton(
                 switched = shortsSwitched,
                 enabled = shortsSwitchSettings.sources.isNotEmpty() || shortsSwitched,
                 onTap = {
@@ -9462,7 +9481,7 @@ private fun ShortsFeed(
                     else shortsSwitchPosition = if (shortsSwitchPosition < 0) 0 else (shortsSwitchPosition + 1) % count
                 },
                 onLongPress = { shortsSwitchPosition = -1 },
-                modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
+                modifier = Modifier.align(shortsSwitchSettings.buttonAlignment()).padding(12.dp),
             )
             val dragPreviewIndex = when {
                 pinnedTransitionPreview -> transitionPreviewIndex
@@ -9482,7 +9501,7 @@ private fun ShortsFeed(
                 }
             }
             Box(Modifier.fillMaxSize()
-                .pointerInput(shortsQueue, activeIndex) { detectTapGestures(onTap = { controlsVisible = !controlsVisible }) }
+                .pointerInput(shortsQueue, activeIndex) { detectTapGestures(onTap = { controlsVisible = !controlsVisible; shortsSwitchShownAt = SystemClock.elapsedRealtime() }) }
                 .pointerInput(shortsQueue, activeIndex, transitioningShort, showVolumeWarning) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)

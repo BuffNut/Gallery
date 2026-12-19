@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,7 +50,21 @@ internal data class SwitchSettings(
     val sources: List<SwitchSource> = emptyList(),
     val protectionEnabled: Boolean = false,
     val censorStyle: String = "SOLID",
+    /** TOP_START, TOP_END, BOTTOM_START or BOTTOM_END. */
+    val position: String = "TOP_END",
+    /** How long the button stays on screen after a tap. */
+    val visibleSeconds: Int = 3,
 )
+
+private val SWITCH_POSITIONS = listOf("TOP_START" to "Top left", "TOP_END" to "Top right", "BOTTOM_START" to "Bottom left", "BOTTOM_END" to "Bottom right")
+private val SWITCH_VISIBLE_SECONDS = listOf(2, 3, 5, 10)
+
+internal fun SwitchSettings.buttonAlignment(): Alignment = when (position) {
+    "TOP_START" -> Alignment.TopStart
+    "BOTTOM_START" -> Alignment.BottomStart
+    "BOTTOM_END" -> Alignment.BottomEnd
+    else -> Alignment.TopEnd
+}
 
 private val SWITCH_CENSOR_STYLES = listOf("SOLID" to "Solid", "BLUR" to "Blur", "PIXELATE" to "Pixelate")
 
@@ -69,6 +84,8 @@ internal object SwitchSourceStore {
                 },
                 protectionEnabled = json.optBoolean("protectionEnabled", false),
                 censorStyle = json.optString("censorStyle", "SOLID").takeIf { style -> SWITCH_CENSOR_STYLES.any { it.first == style } } ?: "SOLID",
+                position = json.optString("position", "TOP_END").takeIf { p -> SWITCH_POSITIONS.any { it.first == p } } ?: "TOP_END",
+                visibleSeconds = json.optInt("visibleSeconds", 3).takeIf { it in SWITCH_VISIBLE_SECONDS } ?: 3,
             )
         }
     } catch (_: Exception) {
@@ -83,6 +100,8 @@ internal object SwitchSourceStore {
                 .put("sources", array)
                 .put("protectionEnabled", settings.protectionEnabled)
                 .put("censorStyle", settings.censorStyle)
+                .put("position", settings.position)
+                .put("visibleSeconds", settings.visibleSeconds)
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, json.toString()).apply()
         }
     }
@@ -134,6 +153,8 @@ internal fun SwitchSourceEditor(
     var sources by remember { mutableStateOf(initial.sources) }
     var protectionEnabled by remember { mutableStateOf(initial.protectionEnabled) }
     var censorStyle by remember { mutableStateOf(initial.censorStyle) }
+    var position by remember { mutableStateOf(initial.position) }
+    var visibleSeconds by remember { mutableIntStateOf(initial.visibleSeconds) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
             uris.forEach { uri ->
@@ -168,6 +189,18 @@ internal fun SwitchSourceEditor(
                     Text("Protect switched video", modifier = Modifier.weight(1f))
                     Switch(checked = protectionEnabled, onCheckedChange = { protectionEnabled = it })
                 }
+                Text("Button position", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SWITCH_POSITIONS.forEach { (value, label) ->
+                            TextButton(onClick = { position = value }) { Text(if (value == position) "$label ✓" else label) }
+                        }
+                    }
+                Text("Button stays visible after a tap", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SWITCH_VISIBLE_SECONDS.forEach { seconds ->
+                            TextButton(onClick = { visibleSeconds = seconds }) { Text(if (seconds == visibleSeconds) "${seconds}s ✓" else "${seconds}s") }
+                        }
+                    }
                 if (protectionEnabled) {
                     Text("Censor style", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -182,7 +215,8 @@ internal fun SwitchSourceEditor(
         },
         confirmButton = {
             TextButton(onClick = {
-                onSave(SwitchSettings(sources, protectionEnabled, censorStyle))
+                onSave(initial.copy(sources = sources, protectionEnabled = protectionEnabled, censorStyle = censorStyle,
+                    position = position, visibleSeconds = visibleSeconds))
             }) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
