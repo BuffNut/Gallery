@@ -4971,31 +4971,6 @@ private fun InAppVideoPlayer(
             videoKey = queueState.value.getOrNull(currentIndex)?.uri?.toString().orEmpty(),
             showStatus = protectionPreferences.smartProtectionPerformanceOverlay, performanceBottomPadding = bottomPanelDp + 8.dp
         )
-        fun playSwitchSource(position: Int) {
-            val source = switchSettings.sources.getOrNull(position) ?: return
-            try {
-                switchPosition = position
-                playerFrameReady = false
-                player.setMediaItem(MediaItem.fromUri(source.uri))
-                player.prepare()
-                player.play()
-            } catch (error: Exception) {
-                AppDiagnostics.recordError(context, "Video Player", "Loading switch video", "Switch video could not be opened", error)
-                switchPosition = -1
-                Toast.makeText(context, "This switch video could not be opened.", Toast.LENGTH_LONG).show()
-            }
-        }
-        if (switchButtonVisible) SwitchSourceButton(
-            switched = switchPosition >= 0,
-            enabled = switchSettings.sources.isNotEmpty() || switchPosition >= 0,
-            onTap = {
-                val count = switchSettings.sources.size
-                if (count == 0) Toast.makeText(context, "Add switch videos in the player settings.", Toast.LENGTH_SHORT).show()
-                else playSwitchSource(if (switchPosition < 0) 0 else (switchPosition + 1) % count)
-            },
-            onLongPress = { if (switchPosition >= 0) loadVideo(currentIndex) },
-            modifier = Modifier.align(switchSettings.buttonAlignment()).padding(12.dp),
-        )
         val transitionPreview = playerTransitionPreviewIndex.takeIf { it in queueState.value.indices }
         if (transitionPreview != null && (playerDragOffset != 0f || pinnedPlayerPreview && !playerFrameReady)) {
             val previewTranslation = if (pinnedPlayerPreview) 0f
@@ -5305,6 +5280,31 @@ private fun InAppVideoPlayer(
             onPlay = onPlayManualQueue,
             allowPlay = false,
             onDismiss = { showPlaybackQueue = false }
+        )
+        fun playSwitchSource(position: Int) {
+            val source = switchSettings.sources.getOrNull(position) ?: return
+            try {
+                switchPosition = position
+                playerFrameReady = false
+                player.setMediaItem(MediaItem.fromUri(source.uri))
+                player.prepare()
+                player.play()
+            } catch (error: Exception) {
+                AppDiagnostics.recordError(context, "Video Player", "Loading switch video", "Switch video could not be opened", error)
+                switchPosition = -1
+                Toast.makeText(context, "This switch video could not be opened.", Toast.LENGTH_LONG).show()
+            }
+        }
+        if (switchButtonVisible) SwitchSourceButton(
+            switched = switchPosition >= 0,
+            enabled = switchSettings.sources.isNotEmpty() || switchPosition >= 0,
+            onTap = {
+                val count = switchSettings.sources.size
+                if (count == 0) Toast.makeText(context, "Add switch videos in the player settings.", Toast.LENGTH_SHORT).show()
+                else playSwitchSource(if (switchPosition < 0) 0 else (switchPosition + 1) % count)
+            },
+            onLongPress = { if (switchPosition >= 0) loadVideo(currentIndex) },
+            modifier = Modifier.align(switchSettings.buttonAlignment()).padding(12.dp),
         )
         if (showPlaybackEnded) AlertDialog(onDismissRequest = { showPlaybackEnded = false },
             title = { Text(if (customQueueState.value) "Queue ended" else "Playback ended") },
@@ -9472,17 +9472,6 @@ private fun ShortsFeed(
                 videoKey = shortsQueue.getOrNull(activeIndex)?.uri?.toString().orEmpty(),
                 showStatus = shortsProtectionPreferences.smartProtectionPerformanceOverlay, performanceBottomPadding = shortsPanelDp + 8.dp
             )
-            if (shortsSwitchVisible) SwitchSourceButton(
-                switched = shortsSwitched,
-                enabled = shortsSwitchSettings.sources.isNotEmpty() || shortsSwitched,
-                onTap = {
-                    val count = shortsSwitchSettings.sources.size
-                    if (count == 0) Toast.makeText(context, "Add switch videos in the in-app player settings.", Toast.LENGTH_SHORT).show()
-                    else shortsSwitchPosition = if (shortsSwitchPosition < 0) 0 else (shortsSwitchPosition + 1) % count
-                },
-                onLongPress = { shortsSwitchPosition = -1 },
-                modifier = Modifier.align(shortsSwitchSettings.buttonAlignment()).padding(12.dp),
-            )
             val dragPreviewIndex = when {
                 pinnedTransitionPreview -> transitionPreviewIndex
                 shortsDragOffset < 0f -> activeIndex + 1
@@ -9702,6 +9691,17 @@ private fun ShortsFeed(
                     onSeekForward = { player.seekTo((player.currentPosition + playerPreferences.doubleTapSeconds * 1000L).coerceAtMost(max(player.duration, 0L))) },
                     seekSeconds = playerPreferences.doubleTapSeconds,
                 )
+            if (shortsSwitchVisible) SwitchSourceButton(
+                switched = shortsSwitched,
+                enabled = shortsSwitchSettings.sources.isNotEmpty() || shortsSwitched,
+                onTap = {
+                    val count = shortsSwitchSettings.sources.size
+                    if (count == 0) Toast.makeText(context, "Add switch videos in the in-app player settings.", Toast.LENGTH_SHORT).show()
+                    else shortsSwitchPosition = if (shortsSwitchPosition < 0) 0 else (shortsSwitchPosition + 1) % count
+                },
+                onLongPress = { shortsSwitchPosition = -1 },
+                modifier = Modifier.align(shortsSwitchSettings.buttonAlignment()).padding(12.dp),
+            )
             }
         } else {
             Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
