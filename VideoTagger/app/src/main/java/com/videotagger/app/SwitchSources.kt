@@ -29,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -50,16 +51,20 @@ internal data class SwitchSettings(
     val sources: List<SwitchSource> = emptyList(),
     val protectionEnabled: Boolean = false,
     val censorStyle: String = "SOLID",
-    /** TOP_START, TOP_END, BOTTOM_START or BOTTOM_END. */
-    val position: String = "TOP_END",
+    /** LEFT_MIDDLE or LEFT_HIGH: both on the left edge, where no player button sits. */
+    val position: String = "LEFT_MIDDLE",
     /** How long the button stays on screen after a tap. */
     val visibleSeconds: Int = 3,
 )
 
 private val SWITCH_VISIBLE_SECONDS = listOf(2, 3, 5, 10)
+private val SWITCH_POSITIONS = listOf("LEFT_MIDDLE" to "Left, middle", "LEFT_HIGH" to "Left, higher")
 
-/** The middle of the left edge: the only spot free of player buttons in both players. */
-internal fun SwitchSettings.buttonAlignment(): Alignment = Alignment.CenterStart
+/** Positions on the left edge. The right edge holds the control rail and the top and bottom rows hold other buttons. */
+internal fun SwitchSettings.buttonAlignment(): Alignment = when (position) {
+    "LEFT_HIGH" -> BiasAlignment(-1f, -0.4f)
+    else -> BiasAlignment(-1f, 0f)
+}
 
 private val SWITCH_CENSOR_STYLES = listOf("SOLID" to "Solid", "BLUR" to "Blur", "PIXELATE" to "Pixelate")
 
@@ -79,7 +84,7 @@ internal object SwitchSourceStore {
                 },
                 protectionEnabled = json.optBoolean("protectionEnabled", false),
                 censorStyle = json.optString("censorStyle", "SOLID").takeIf { style -> SWITCH_CENSOR_STYLES.any { it.first == style } } ?: "SOLID",
-                position = json.optString("position", "TOP_END").takeIf { p -> SWITCH_POSITIONS.any { it.first == p } } ?: "TOP_END",
+                position = json.optString("position", "LEFT_MIDDLE").takeIf { p -> SWITCH_POSITIONS.any { it.first == p } } ?: "LEFT_MIDDLE",
                 visibleSeconds = json.optInt("visibleSeconds", 3).takeIf { it in SWITCH_VISIBLE_SECONDS } ?: 3,
             )
         }
@@ -184,6 +189,12 @@ internal fun SwitchSourceEditor(
                     Text("Protect switched video", modifier = Modifier.weight(1f))
                     Switch(checked = protectionEnabled, onCheckedChange = { protectionEnabled = it })
                 }
+                Text("Button position", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SWITCH_POSITIONS.forEach { (value, label) ->
+                            TextButton(onClick = { position = value }) { Text(if (value == position) "$label ✓" else label) }
+                        }
+                    }
                 Text("Button stays visible after a tap", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 5.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         SWITCH_VISIBLE_SECONDS.forEach { seconds ->
