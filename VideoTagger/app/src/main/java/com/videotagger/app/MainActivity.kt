@@ -9294,6 +9294,7 @@ private fun ShortsFeed(
             if (shortsSwitchPosition < 0) latestQueue.value.getOrNull(latestIndex.value)?.let { video ->
                 onSavePosition(video.uri.toString(), player.currentPosition.coerceAtLeast(0L))
             }
+            player.clearVideoSurface()
             player.removeListener(listener)
         }
     }
