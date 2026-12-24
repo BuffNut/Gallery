@@ -5486,6 +5486,7 @@ private fun InAppVideoPlayer(
                         }
                     }
                 }
+                }
             },
             confirmButton = { TextButton(onClick = { showPlayerTagPicker = false }) { Text("Done") } }
         )
