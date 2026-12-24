@@ -1045,6 +1045,7 @@ class MainActivity : ComponentActivity() {
                                 onSavePlayerPreferences = ::savePlayerPreferences,
                                 onChooseProtectionFolder = { protectionCensorFolderPicker.launch(null) },
                                 onEditTags = ::editTags,
+                                onCreateTag = ::createTag,
                                 onClose = {
                                     playingIndex = -1
                                     if (!isPlayingCustomQueue) playingQueue = emptyList()
@@ -2817,6 +2818,7 @@ private fun LibraryScreen(
                             Text("Manual tags", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                             TextButton(onClick = { showManageTags = true }) { Text("Manage") }
                         }
+                        NewTagField(tags.map { it.name }, onCreateTag, Modifier.fillMaxWidth().padding(bottom = 8.dp))
                         if (tags.isEmpty()) Text("Create tags to organize your videos.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                             tags.forEach { tag ->
@@ -3648,6 +3650,7 @@ private fun LibraryScreen(
             title = { Text(if (oneVideo) "Edit video tags" else "Tags for ${selectedVideoUris.size} videos") },
             text = {
                 Column(Modifier.heightIn(max = 420.dp)) {
+                    NewTagField(tags.map { it.name }, onCreateTag, Modifier.fillMaxWidth().padding(bottom = 8.dp))
                     if (!oneVideo) {
                         Text("Checked tags will be assigned to every selected video; unchecked tags will be removed.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -4619,6 +4622,7 @@ private fun InAppVideoPlayer(
     onSavePlayerPreferences: (PlayerPreferencesEntity) -> Unit,
     onChooseProtectionFolder: () -> Unit,
     onEditTags: (Set<String>, Set<Long>, Boolean) -> Unit,
+    onCreateTag: (String) -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -4796,9 +4800,10 @@ private fun InAppVideoPlayer(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
                     val video = queueState.value.getOrNull(currentIndex) ?: return
-                    val mode = if (repeatCurrentState.value) "REPEAT" else "NEXT"
+                    val mode = (if (repeatCurrentState.value) PlaybackEndAction.REPEAT else PlaybackEndStore.load(context)).name
                     when (mode) {
-                        "REPEAT" -> player.seekTo(0)
+                        "REPEAT" -> { player.seekTo(0); player.play() }
+                        "STOP" -> controlsVisible = true
                         else -> if (currentIndex < queueState.value.lastIndex) {
                             savedPositions[video.uri.toString()] = 0L
                             onSavePosition(video.uri.toString(), 0L)
@@ -4851,8 +4856,8 @@ private fun InAppVideoPlayer(
         }
     }
 
-    LaunchedEffect(controlsVisible, isPlaying, controlsLocked) {
-        if (controlsVisible && isPlaying) { delay(3500); controlsVisible = false }
+    LaunchedEffect(controlsVisible, isPlaying, controlsLocked, showSpeedMenu) {
+        if (controlsVisible && isPlaying && !showSpeedMenu) { delay(3500); controlsVisible = false }
     }
     LaunchedEffect(player) {
         while (true) {
@@ -5459,8 +5464,10 @@ private fun InAppVideoPlayer(
             onDismissRequest = { showPlayerTagPicker = false },
             title = { Text("Video tags") },
             text = {
-                if (tags.isEmpty()) Text("Create a tag from the Tags tab before assigning it here.")
-                else Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                Column(Modifier.heightIn(max = 420.dp)) {
+                    NewTagField(tags.map { it.name }, onCreateTag, Modifier.fillMaxWidth().padding(bottom = 8.dp))
+                    if (tags.isEmpty()) Text("No tags yet. Create one above.")
+                    else Column(Modifier.verticalScroll(rememberScrollState())) {
                     tags.forEach { tag ->
                         val checked = tag.id in playerTagIds
                         Row(Modifier.fillMaxWidth().clickable {
@@ -6421,6 +6428,7 @@ private fun GallerySettingsDialog(
                     }
                     "player" -> {
                         SettingsPlayerLivePreview(sampleVideos, previewPlayerPreferences, showCensorPreview = false)
+                        PlaybackEndSetting()
                         SettingsSectionTitle("Player controls", "Choose where each button appears. Expand reveals the second row in the player.")
                         PlayerCustomControl.entries.forEach { control ->
                             Text(control.label, style = MaterialTheme.typography.labelLarge,
@@ -9261,8 +9269,17 @@ private fun ShortsFeed(
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
-                    player.pause()
-                    controlsVisible = true
+                    when (PlaybackEndStore.load(context)) {
+                        PlaybackEndAction.REPEAT -> { player.seekTo(0); player.play() }
+                        PlaybackEndAction.NEXT -> if (activeIndex < latestQueue.value.lastIndex) activeIndex += 1 else {
+                            player.pause()
+                            controlsVisible = true
+                        }
+                        PlaybackEndAction.STOP -> {
+                            player.pause()
+                            controlsVisible = true
+                        }
+                    }
                 }
             }
             override fun onRenderedFirstFrame() {
