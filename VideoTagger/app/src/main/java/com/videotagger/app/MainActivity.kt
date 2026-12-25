@@ -865,6 +865,9 @@ class MainActivity : ComponentActivity() {
     private var scanJob: Job? = null
     private var scanGeneration = 0
     private var tagBackupJob: Job? = null
+    private var autoBackupJob: Job? = null
+    private var autoBackupReady = false
+    private var restorePromptVisible by mutableStateOf(false)
 
     private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -913,6 +916,7 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, "Gallery saved a crash report. Open Settings → Diagnostics & Crash Reports to review it.", Toast.LENGTH_LONG).show()
         }
         database = GalleryDatabase.get(this)
+        lifecycleScope.launch { checkForRestorePrompt() }
         AppDiagnostics.recordInformation(this, "App", "Application startup", "Gallery started successfully")
         val downloadFilter = android.content.IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE).apply {
             addAction(YtDlpDownloadWorker.ACTION_GALLERY_YTDLP_COMPLETE)
@@ -944,6 +948,9 @@ class MainActivity : ComponentActivity() {
                 CompositionLocalProvider(LocalDensity provides Density(baseDensity.density * densityScale, baseDensity.fontScale)) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Box(Modifier.fillMaxSize()) {
+                        if (restorePromptVisible) RestoreBackupPrompt(
+                            onRestore = { answerRestorePrompt(true) },
+                            onSkip = { answerRestorePrompt(false) })
                         if (!smartProtectionLockLoaded) {
                             CircularProgressIndicator(Modifier.align(Alignment.Center))
                         } else {
@@ -1091,6 +1098,11 @@ class MainActivity : ComponentActivity() {
                 scanVideos()
             }
         }
+    }
+
+    override fun onStop() {
+        scheduleAutoBackup(delayMs = 0L)
+        super.onStop()
     }
 
     override fun onPause() {
@@ -1258,6 +1270,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun createTag(name: String) {
+        scheduleAutoBackup()
         val normalized = name.trim()
         if (normalized.isNotEmpty()) lifecycleScope.launch {
             database.tagDao().insert(TagEntity(name = normalized))
@@ -1265,6 +1278,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun renameTag(id: Long, name: String) {
+        scheduleAutoBackup()
         val normalized = name.trim()
         if (normalized.isNotEmpty()) lifecycleScope.launch {
             runCatching { database.tagDao().rename(id, normalized) }
@@ -1272,6 +1286,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun deleteTag(id: Long) {
+        scheduleAutoBackup()
         lifecycleScope.launch { database.tagDao().deleteById(id) }
     }
 
@@ -1487,6 +1502,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun savePlayerPreferences(requestedPreferences: PlayerPreferencesEntity) {
+        scheduleAutoBackup()
         val locked = smartProtectionLock?.active == true
         val preferences = if (locked) playerPreferences.preserveProtectionFrom(requestedPreferences) else requestedPreferences
         val previousFolder = if (locked) "" else playerPreferences.smartProtectionCustomImageFolderUri
@@ -1513,6 +1529,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun saveGalleryPreferences(preferences: GalleryPreferencesEntity) {
+        scheduleAutoBackup()
         galleryPreferences = preferences
         lifecycleScope.launch { database.galleryPreferencesDao().save(preferences) }
     }
@@ -1527,35 +1544,12 @@ class MainActivity : ComponentActivity() {
         tagBackupJob = lifecycleScope.launch {
             backupProgressText = "Preparing tag backup…"
             try {
-                val rows = database.videoDao().getAll()
-                val assigned = database.tagDao().getAllAssignments().groupBy { it.videoUri }
-                val allTags = database.tagDao().getAll()
-                val tagsById = allTags.associate { it.id to it.name }
-                val taggedRows = rows.filter { !assigned[it.uri].isNullOrEmpty() }
-                val records = JSONArray()
-                taggedRows.forEachIndexed { index, row ->
-                    coroutineContext.ensureActive()
-                    val hash = (if (row.available) row.contentHash ?: hashVideoCancellable(Uri.parse(row.uri)) else row.contentHash)
-                        ?: if (row.available) error("Fingerprint unavailable for ${row.name}; backup canceled to avoid an unreliable restore") else null
-                    if (hash != null && hash != row.contentHash) database.videoDao().updateContentHash(row.uri, hash)
-                    val assignedNames = JSONArray()
-                    assigned[row.uri].orEmpty().mapNotNull { tagsById[it.tagId] }.forEach { assignedNames.put(it) }
-                    records.put(JSONObject().put("uri", row.uri).put("sha256", hash ?: "")
-                        .put("name", row.name).put("size", row.size).put("durationMs", row.durationMs ?: JSONObject.NULL)
-                        .put("source", row.sourceName).put("tags", assignedNames))
-                    backupProgressText = "Checking tagged videos · ${index + 1} of ${taggedRows.size}"
-                }
-                val pending = runCatching { JSONArray(getSharedPreferences("gallery_library", MODE_PRIVATE)
-                    .getString("pending_tag_restore", "[]") ?: "[]") }.getOrDefault(JSONArray())
-                for (i in 0 until pending.length()) records.put(pending.get(i))
-                val document = JSONObject().put("format", "GalleryTagBackup").put("version", 2)
-                    .put("createdAt", System.currentTimeMillis()).put("tags", JSONArray().also { array -> allTags.forEach { array.put(it.name) } })
-                    .put("videos", records).put("settings", preferencesBackupJson(tagsById)).toString(2)
+                val (document, availableCount) = buildTagBackupDocument()
                 withContext(Dispatchers.IO) {
                     contentResolver.openOutputStream(destination)?.use { it.write(document.toByteArray(Charsets.UTF_8)) }
                         ?: error("Couldn't create the backup file")
                 }
-                operationNotice = "Tag backup saved with fingerprints for ${taggedRows.count { it.available }} available tagged videos."
+                operationNotice = "Tag backup saved with fingerprints for $availableCount available tagged videos."
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -1564,240 +1558,33 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun preferencesBackupJson(tagNamesById: Map<Long, String>): JSONObject {
-        val gallery = galleryPreferences
-        val player = playerPreferences
-        val shorts = shortsPreferences
-        val galleryJson = JSONObject()
-            .put("automaticTagsEnabled", gallery.automaticTagsEnabled)
-            .put("automaticResolutionTags", gallery.automaticResolutionTags)
-            .put("automaticOrientationTags", gallery.automaticOrientationTags)
-            .put("automaticAudioTags", gallery.automaticAudioTags)
-            .put("automaticAspectRatioTags", gallery.automaticAspectRatioTags)
-            .put("showGridFilename", gallery.showGridFilename)
-            .put("showGridDuration", gallery.showGridDuration)
-            .put("showPreviewResolutionBadge", gallery.showPreviewResolutionBadge)
-            .put("fastScrollHideDelayMs", gallery.fastScrollHideDelayMs)
-            .put("fastScrollAlwaysVisible", gallery.fastScrollAlwaysVisible)
-            .put("defaultLayout", gallery.defaultLayout)
-            .put("sortOrder", gallery.sortOrder)
-            .put("showGridInformation", gallery.showGridInformation)
-            .put("showGridModifiedDate", gallery.showGridModifiedDate)
-            .put("showGridResolution", gallery.showGridResolution)
-            .put("showGridSize", gallery.showGridSize)
-            .put("gridColumns", gallery.gridColumns)
-            .put("thumbnailSizeDp", gallery.thumbnailSizeDp)
-            .put("gridSpacingDp", gallery.gridSpacingDp)
-            .put("thumbnailRadiusDp", gallery.thumbnailRadiusDp)
-            .put("accentName", gallery.accentName)
-            .put("amoledBlack", gallery.amoledBlack)
-            .put("density", gallery.density)
-        val playerJson = JSONObject()
-            .put("brightnessSwipe", player.brightnessSwipe)
-            .put("volumeSwipe", player.volumeSwipe)
-            .put("horizontalSeek", player.horizontalSeek)
-            .put("doubleTapSeek", player.doubleTapSeek)
-            .put("doubleTapSeconds", player.doubleTapSeconds)
-            .put("volumeWarning", player.volumeWarning)
-            .put("volumeWarningThreshold", player.volumeWarningThreshold)
-            .put("disableWarningWhenHeadphones", player.disableWarningWhenHeadphones)
-            .put("smartProtectionEnabled", player.smartProtectionEnabled)
-            .put("smartProtectionConfidence", player.smartProtectionConfidence.toDouble())
-            .put("smartProtectionSamplingIntervalMs", player.smartProtectionSamplingIntervalMs)
-            .put("smartProtectionAreaMode", player.smartProtectionAreaMode)
-            .put("smartProtectionCustomImageOpacity", player.smartProtectionCustomImageOpacity)
-            .put("smartProtectionBorderEnabled", player.smartProtectionBorderEnabled)
-            .put("smartProtectionBorderColor", player.smartProtectionBorderColor)
-            .put("smartProtectionBorderWidth", player.smartProtectionBorderWidth)
-            .put("smartProtectionCustomImageFit", player.smartProtectionCustomImageFit)
-            .put("smartProtectionCustomImageAutoRotate", player.smartProtectionCustomImageAutoRotate)
-            .put("smartProtectionPerformanceOverlay", player.smartProtectionPerformanceOverlay)
-                .put("smartProtectionCustomImageMode", player.smartProtectionCustomImageMode)
-                .put("smartProtectionCustomImageRotation", player.smartProtectionCustomImageRotation)
-                .put("smartProtectionCustomImageIntervalSeconds", player.smartProtectionCustomImageIntervalSeconds)
-            .put("smartProtectionAnusConfidence", player.smartProtectionAnusConfidence ?: JSONObject.NULL)
-            .put("smartProtectionNudeBreastsConfidence", player.smartProtectionNudeBreastsConfidence ?: JSONObject.NULL)
-            .put("smartProtectionNippleConfidence", player.smartProtectionNippleConfidence ?: JSONObject.NULL)
-            .put("smartProtectionPenisConfidence", player.smartProtectionPenisConfidence ?: JSONObject.NULL)
-            .put("smartProtectionVaginaConfidence", player.smartProtectionVaginaConfidence ?: JSONObject.NULL)
-            .put("smartProtectionFaceDetector", player.smartProtectionFaceDetector)
-            .put("smartProtectionPuryFiCategories", player.smartProtectionPuryFiCategories)
-            .put("smartProtectionPuryFiThreshold", player.smartProtectionPuryFiThreshold.toDouble())
-            .put("protectFace", player.protectFace)
-            .put("protectFemaleFace", player.protectFemaleFace)
-            .put("protectMaleFace", player.protectMaleFace)
-            .put("smartProtectionFacePadding", player.smartProtectionFacePadding)
-            .put("smartProtectionBodyPadding", player.smartProtectionBodyPadding)
-            .put("playerControlVisibility", player.playerControlVisibility)
-            .put("showPlayerFileName", player.showPlayerFileName)
-            .put("showPlayerSourceFolder", player.showPlayerSourceFolder)
-            .put("showPlayerTags", player.showPlayerTags)
-            .put("showPlayerMetadata", player.showPlayerMetadata)
-            .put("showPlayerProgress", player.showPlayerProgress)
-        val shortsJson = JSONObject()
-            .put("maxDurationMs", shorts.maxDurationMs)
-            .put("orientation", shorts.orientation)
-            .put("excludeWatched", shorts.excludeWatched)
-            .put("shuffle", shorts.shuffle)
-            .put("scaling", shorts.scaling)
-            .put("resolutionFilters", shorts.resolutionFilters)
-        val tagRules = JSONArray()
-        val sourceNamesByUri = sources.associate { it.uri.toString() to it.name }
-        val folderRules = JSONArray()
-        shortsFilterRules.filter { it.targetType == "TAG" }.forEach { rule ->
-            tagNamesById[rule.targetId.toLongOrNull()]?.let { tagName ->
-                tagRules.put(JSONObject().put("tag", tagName).put("included", rule.included))
-            }
+    /** Builds the tag and settings backup document. Returns it with the count of available tagged videos. */
+    private suspend fun buildTagBackupDocument(): Pair<String, Int> {
+        val rows = database.videoDao().getAll()
+        val assigned = database.tagDao().getAllAssignments().groupBy { it.videoUri }
+        val allTags = database.tagDao().getAll()
+        val tagsById = allTags.associate { it.id to it.name }
+        val taggedRows = rows.filter { !assigned[it.uri].isNullOrEmpty() }
+        val records = JSONArray()
+        taggedRows.forEachIndexed { index, row ->
+            coroutineContext.ensureActive()
+            val hash = (if (row.available) row.contentHash ?: hashVideoCancellable(Uri.parse(row.uri)) else row.contentHash)
+                ?: if (row.available) error("Fingerprint unavailable for ${row.name}; backup canceled to avoid an unreliable restore") else null
+            if (hash != null && hash != row.contentHash) database.videoDao().updateContentHash(row.uri, hash)
+            val assignedNames = JSONArray()
+            assigned[row.uri].orEmpty().mapNotNull { tagsById[it.tagId] }.forEach { assignedNames.put(it) }
+            records.put(JSONObject().put("uri", row.uri).put("sha256", hash ?: "")
+                .put("name", row.name).put("size", row.size).put("durationMs", row.durationMs ?: JSONObject.NULL)
+                .put("source", row.sourceName).put("tags", assignedNames))
+            backupProgressText = "Checking tagged videos · ${index + 1} of ${taggedRows.size}"
         }
-        shortsFilterRules.filter { it.targetType == "FOLDER" }.forEach { rule ->
-            sourceNamesByUri[rule.targetId]?.let { folderName ->
-                folderRules.put(JSONObject().put("folder", folderName).put("included", rule.included))
-            }
-        }
-        return JSONObject().put("gallery", galleryJson).put("player", playerJson)
-            .put("shorts", shortsJson).put("shortsTagRules", tagRules)
-            .put("shortsFolderRules", folderRules)
-    }
-
-    private suspend fun restorePreferencesBackup(settings: JSONObject) {
-        val galleryJson = settings.optJSONObject("gallery")
-        val playerJson = settings.optJSONObject("player")
-        val shortsJson = settings.optJSONObject("shorts")
-        fun JSONObject.bool(key: String, current: Boolean) = if (has(key)) optBoolean(key, current) else current
-        fun JSONObject.int(key: String, current: Int) = if (has(key)) optInt(key, current) else current
-        fun JSONObject.long(key: String, current: Long) = if (has(key)) optLong(key, current) else current
-        fun JSONObject.float(key: String, current: Float) = if (has(key)) optDouble(key, current.toDouble()).toFloat() else current
-        fun JSONObject.nullableFloat(key: String, current: Float?): Float? = when {
-            !has(key) -> current
-            isNull(key) -> null
-            else -> optDouble(key, current?.toDouble() ?: 0.9).toFloat().coerceIn(0.5f, 0.99f)
-        }
-        fun JSONObject.string(key: String, current: String) = if (has(key)) optString(key, current) else current
-
-        val oldGallery = galleryPreferences
-        val nextGallery = galleryJson?.let { json -> oldGallery.copy(
-            automaticTagsEnabled = json.bool("automaticTagsEnabled", oldGallery.automaticTagsEnabled),
-            automaticResolutionTags = json.bool("automaticResolutionTags", oldGallery.automaticResolutionTags),
-            automaticOrientationTags = json.bool("automaticOrientationTags", oldGallery.automaticOrientationTags),
-            automaticAudioTags = json.bool("automaticAudioTags", oldGallery.automaticAudioTags),
-            automaticAspectRatioTags = json.bool("automaticAspectRatioTags", oldGallery.automaticAspectRatioTags),
-            showGridFilename = json.bool("showGridFilename", oldGallery.showGridFilename),
-            showGridDuration = json.bool("showGridDuration", oldGallery.showGridDuration),
-            showPreviewResolutionBadge = json.bool("showPreviewResolutionBadge", oldGallery.showPreviewResolutionBadge),
-            fastScrollHideDelayMs = json.int("fastScrollHideDelayMs", oldGallery.fastScrollHideDelayMs).coerceIn(500, 5000),
-            fastScrollAlwaysVisible = json.bool("fastScrollAlwaysVisible", oldGallery.fastScrollAlwaysVisible),
-            defaultLayout = json.string("defaultLayout", oldGallery.defaultLayout).takeIf { it in setOf("GRID", "LIST") } ?: oldGallery.defaultLayout,
-            sortOrder = json.string("sortOrder", oldGallery.sortOrder).takeIf { value -> LibrarySort.entries.any { it.name == value } } ?: oldGallery.sortOrder,
-            showGridInformation = json.bool("showGridInformation", oldGallery.showGridInformation),
-            showGridModifiedDate = json.bool("showGridModifiedDate", oldGallery.showGridModifiedDate),
-            showGridResolution = json.bool("showGridResolution", oldGallery.showGridResolution),
-            showGridSize = json.bool("showGridSize", oldGallery.showGridSize),
-            gridColumns = json.int("gridColumns", oldGallery.gridColumns).let { if (it in setOf(0, 2, 3, 4)) it else oldGallery.gridColumns },
-            thumbnailSizeDp = json.int("thumbnailSizeDp", oldGallery.thumbnailSizeDp).coerceIn(64, 250),
-            gridSpacingDp = json.int("gridSpacingDp", oldGallery.gridSpacingDp).coerceIn(0, 24),
-            thumbnailRadiusDp = json.int("thumbnailRadiusDp", oldGallery.thumbnailRadiusDp).coerceIn(0, 32),
-            accentName = json.string("accentName", oldGallery.accentName).takeIf { isGalleryPaletteId(it) } ?: oldGallery.accentName,
-            amoledBlack = json.bool("amoledBlack", oldGallery.amoledBlack),
-            density = json.string("density", oldGallery.density).takeIf { it in setOf("COMPACT", "COMFORTABLE", "SPACIOUS") } ?: oldGallery.density
-        ) } ?: oldGallery
-
-        val oldPlayer = playerPreferences
-        val nextPlayer = playerJson?.let { json -> oldPlayer.copy(
-            brightnessSwipe = json.bool("brightnessSwipe", oldPlayer.brightnessSwipe),
-            volumeSwipe = json.bool("volumeSwipe", oldPlayer.volumeSwipe),
-            horizontalSeek = json.bool("horizontalSeek", oldPlayer.horizontalSeek),
-            doubleTapSeek = json.bool("doubleTapSeek", oldPlayer.doubleTapSeek),
-            doubleTapSeconds = json.int("doubleTapSeconds", oldPlayer.doubleTapSeconds).coerceIn(1, 120),
-            volumeWarning = json.bool("volumeWarning", oldPlayer.volumeWarning),
-            volumeWarningThreshold = json.int("volumeWarningThreshold", oldPlayer.volumeWarningThreshold).coerceIn(1, 99),
-            disableWarningWhenHeadphones = json.bool("disableWarningWhenHeadphones", oldPlayer.disableWarningWhenHeadphones),
-            smartProtectionEnabled = json.bool("smartProtectionEnabled", oldPlayer.smartProtectionEnabled),
-            smartProtectionConfidence = json.float("smartProtectionConfidence", oldPlayer.smartProtectionConfidence).coerceIn(0.4f, 0.99f),
-            smartProtectionSamplingIntervalMs = json.int("smartProtectionSamplingIntervalMs", oldPlayer.smartProtectionSamplingIntervalMs)
-                .takeIf { it == -1 || it == 0 || it in 50..1000 } ?: oldPlayer.smartProtectionSamplingIntervalMs,
-            smartProtectionAreaMode = json.string("smartProtectionAreaMode", oldPlayer.smartProtectionAreaMode)
-                .takeIf { it in setOf("BOX", "ACCURATE") } ?: oldPlayer.smartProtectionAreaMode,
-            smartProtectionCustomImageOpacity = json.int("smartProtectionCustomImageOpacity", oldPlayer.smartProtectionCustomImageOpacity).coerceIn(0, 100),
-            smartProtectionBorderEnabled = json.bool("smartProtectionBorderEnabled", oldPlayer.smartProtectionBorderEnabled),
-            smartProtectionBorderColor = json.int("smartProtectionBorderColor", oldPlayer.smartProtectionBorderColor),
-            smartProtectionBorderWidth = json.int("smartProtectionBorderWidth", oldPlayer.smartProtectionBorderWidth).coerceIn(1, 24),
-            smartProtectionCustomImageFit = json.string("smartProtectionCustomImageFit", oldPlayer.smartProtectionCustomImageFit),
-            smartProtectionCustomImageAutoRotate = json.bool("smartProtectionCustomImageAutoRotate", oldPlayer.smartProtectionCustomImageAutoRotate),
-            smartProtectionPerformanceOverlay = json.bool("smartProtectionPerformanceOverlay", oldPlayer.smartProtectionPerformanceOverlay),
-            // SAF grants are device-local and deliberately excluded from backups. Never restore
-            // folder mode without a usable persisted folder URI on this installation.
-            smartProtectionCustomImageMode = json.string("smartProtectionCustomImageMode", oldPlayer.smartProtectionCustomImageMode)
-                .takeIf { it in setOf("SINGLE", "FOLDER") }
-                ?.takeIf { it != "FOLDER" || oldPlayer.smartProtectionCustomImageFolderUri.isNotBlank() }
-                ?: if (oldPlayer.smartProtectionCustomImageFolderUri.isNotBlank()) oldPlayer.smartProtectionCustomImageMode else "SINGLE",
-            smartProtectionCustomImageRotation = json.string("smartProtectionCustomImageRotation", oldPlayer.smartProtectionCustomImageRotation)
-                .takeIf { it in setOf("EVERY_5_SECONDS", "EVERY_10_SECONDS", "EVERY_30_SECONDS", "EVERY_MINUTE", "EVERY_VIDEO", "EVERY_SESSION", "MANUAL", "CUSTOM_INTERVAL") }
-                ?: oldPlayer.smartProtectionCustomImageRotation,
-            smartProtectionCustomImageIntervalSeconds = json.int("smartProtectionCustomImageIntervalSeconds", oldPlayer.smartProtectionCustomImageIntervalSeconds).coerceIn(5, 3600),
-            smartProtectionAnusConfidence = json.nullableFloat("smartProtectionAnusConfidence", oldPlayer.smartProtectionAnusConfidence),
-            smartProtectionNudeBreastsConfidence = json.nullableFloat("smartProtectionNudeBreastsConfidence", oldPlayer.smartProtectionNudeBreastsConfidence),
-            smartProtectionNippleConfidence = json.nullableFloat("smartProtectionNippleConfidence", oldPlayer.smartProtectionNippleConfidence),
-            smartProtectionPenisConfidence = json.nullableFloat("smartProtectionPenisConfidence", oldPlayer.smartProtectionPenisConfidence),
-            smartProtectionVaginaConfidence = json.nullableFloat("smartProtectionVaginaConfidence", oldPlayer.smartProtectionVaginaConfidence),
-            smartProtectionFaceDetector = json.string("smartProtectionFaceDetector", oldPlayer.smartProtectionFaceDetector)
-                .takeIf { it == "ML_KIT" || it == "PURYFI" } ?: oldPlayer.smartProtectionFaceDetector,
-            smartProtectionPuryFiCategories = PuryFiCategories.format(PuryFiCategories.parse(
-                json.string("smartProtectionPuryFiCategories", oldPlayer.smartProtectionPuryFiCategories))),
-            smartProtectionPuryFiThreshold = json.float("smartProtectionPuryFiThreshold", oldPlayer.smartProtectionPuryFiThreshold).coerceIn(0.5f, 0.99f),
-            protectFace = json.bool("protectFace", oldPlayer.protectFace),
-            protectFemaleFace = json.bool("protectFemaleFace", oldPlayer.protectFemaleFace),
-            protectMaleFace = json.bool("protectMaleFace", oldPlayer.protectMaleFace),
-            smartProtectionFacePadding = json.int("smartProtectionFacePadding", oldPlayer.smartProtectionFacePadding).coerceIn(0, 50),
-            smartProtectionBodyPadding = json.int("smartProtectionBodyPadding", oldPlayer.smartProtectionBodyPadding).coerceIn(0, 50),
-            playerControlVisibility = json.string("playerControlVisibility", oldPlayer.playerControlVisibility).take(10000),
-            showPlayerFileName = json.bool("showPlayerFileName", oldPlayer.showPlayerFileName),
-            showPlayerSourceFolder = json.bool("showPlayerSourceFolder", oldPlayer.showPlayerSourceFolder),
-            showPlayerTags = json.bool("showPlayerTags", oldPlayer.showPlayerTags),
-            showPlayerMetadata = json.bool("showPlayerMetadata", oldPlayer.showPlayerMetadata),
-            showPlayerProgress = json.bool("showPlayerProgress", oldPlayer.showPlayerProgress)
-        ) } ?: oldPlayer
-
-        val oldShorts = shortsPreferences
-        val nextShorts = shortsJson?.let { json -> oldShorts.copy(
-            maxDurationMs = json.long("maxDurationMs", oldShorts.maxDurationMs).coerceAtLeast(1L),
-            orientation = json.string("orientation", oldShorts.orientation).takeIf { it in setOf("VERTICAL", "HORIZONTAL", "BOTH") } ?: oldShorts.orientation,
-            excludeWatched = json.bool("excludeWatched", oldShorts.excludeWatched),
-            shuffle = json.bool("shuffle", oldShorts.shuffle),
-            scaling = json.string("scaling", oldShorts.scaling).takeIf { it in setOf("FIT", "STRETCH") } ?: oldShorts.scaling,
-            resolutionFilters = json.string("resolutionFilters", oldShorts.resolutionFilters)
-        ) } ?: oldShorts
-
-        database.withTransaction {
-            database.galleryPreferencesDao().save(nextGallery)
-            database.playerPreferencesDao().save(if (smartProtectionLock?.active == true) playerPreferences.preserveProtectionFrom(nextPlayer) else nextPlayer)
-            database.shortsDao().savePreferences(nextShorts)
-            val savedTagRules = settings.optJSONArray("shortsTagRules")
-            if (savedTagRules != null) {
-                database.shortsDao().getAllRules().filter { it.targetType == "TAG" }
-                    .forEach { database.shortsDao().clearRule(it.targetType, it.targetId) }
-                val idsByName = database.tagDao().getAll().associate { it.name.lowercase() to it.id }
-                for (i in 0 until savedTagRules.length()) {
-                    val rule = savedTagRules.optJSONObject(i) ?: continue
-                    val id = idsByName[rule.optString("tag").lowercase()] ?: continue
-                    database.shortsDao().saveRule(ShortsFilterRuleEntity("TAG", id.toString(), rule.optBoolean("included", true)))
-                }
-            }
-            val savedFolderRules = settings.optJSONArray("shortsFolderRules")
-            if (savedFolderRules != null) {
-                database.shortsDao().getAllRules().filter { it.targetType == "FOLDER" }
-                    .forEach { database.shortsDao().clearRule(it.targetType, it.targetId) }
-                for (i in 0 until savedFolderRules.length()) {
-                    val rule = savedFolderRules.optJSONObject(i) ?: continue
-                    sources.filter { it.name.equals(rule.optString("folder"), ignoreCase = true) }.forEach { source ->
-                        database.shortsDao().saveRule(ShortsFilterRuleEntity("FOLDER", source.uri.toString(), rule.optBoolean("included", true)))
-                    }
-                }
-            }
-        }
-        galleryPreferences = nextGallery
-        playerPreferences = if (smartProtectionLock?.active == true) playerPreferences.preserveProtectionFrom(nextPlayer) else nextPlayer
-        shortsPreferences = nextShorts
-        shortsFilterRules = database.shortsDao().getAllRules()
+        val pending = runCatching { JSONArray(getSharedPreferences("gallery_library", MODE_PRIVATE)
+            .getString("pending_tag_restore", "[]") ?: "[]") }.getOrDefault(JSONArray())
+        for (i in 0 until pending.length()) records.put(pending.get(i))
+        val document = JSONObject().put("format", "GalleryTagBackup").put("version", 2)
+            .put("createdAt", System.currentTimeMillis()).put("tags", JSONArray().also { array -> allTags.forEach { array.put(it.name) } })
+            .put("videos", records).put("settings", preferencesBackupJson(tagsById)).toString(2)
+        return document to taggedRows.count { it.available }
     }
 
     private fun importTagBackup(source: Uri) {
@@ -1809,78 +1596,150 @@ class MainActivity : ComponentActivity() {
                     contentResolver.openInputStream(source)?.bufferedReader()?.use { JSONObject(it.readText()) }
                         ?: error("Couldn't read the selected backup")
                 }
-                require(json.optString("format") == "GalleryTagBackup") { "Not a Gallery tag backup" }
-                val importedTags = json.optJSONArray("tags") ?: JSONArray()
-                for (i in 0 until importedTags.length()) database.tagDao().insert(TagEntity(name = importedTags.getString(i)))
-                val tagIds = database.tagDao().getAll().associate { it.name.lowercase() to it.id }
-                val activeRows = database.videoDao().getAll().filter { it.available }
-                val byUri = activeRows.associateBy { it.uri }
-                val importedVideos = json.optJSONArray("videos") ?: JSONArray()
-                val previousPending = runCatching { JSONArray(getSharedPreferences("gallery_library", MODE_PRIVATE)
-                    .getString("pending_tag_restore", "[]") ?: "[]") }.getOrDefault(JSONArray())
-                val restoreCandidates = JSONArray()
-                val seenCandidates = mutableSetOf<String>()
-                (0 until previousPending.length()).mapNotNull { previousPending.optJSONObject(it) }
-                    .plus((0 until importedVideos.length()).mapNotNull { importedVideos.optJSONObject(it) })
-                    .forEach { candidate ->
-                        val key = candidate.optString("sha256").ifBlank { candidate.optString("uri") }
-                        if (seenCandidates.add(key)) restoreCandidates.put(candidate)
-                    }
-                val expectedHashes = (0 until restoreCandidates.length()).mapNotNull { index ->
-                    restoreCandidates.optJSONObject(index)?.optString("sha256")?.takeIf { it.isNotBlank() }
-                }.toSet()
-                val candidateSizes = (0 until restoreCandidates.length()).mapNotNull { index ->
-                    restoreCandidates.optJSONObject(index)?.takeIf { it.optString("sha256").isNotBlank() }
-                        ?.optLong("size", -1L)?.takeIf { it >= 0L }
-                }.toSet()
-                val rowsToIndex = activeRows.filter { row ->
-                    expectedHashes.isNotEmpty() && (
-                        row.contentHash?.let { it in expectedHashes } == true || candidateSizes.isEmpty() || row.size in candidateSizes
-                    )
-                }
-                val currentHashes = HashMap<String, String>()
-                val byHash = HashMap<String, MutableList<VideoEntity>>()
-                rowsToIndex.forEachIndexed { index, row ->
-                    val hash = row.contentHash ?: hashVideoCancellable(Uri.parse(row.uri))?.also {
-                        database.videoDao().updateContentHash(row.uri, it)
-                    }
-                    if (!hash.isNullOrBlank()) {
-                        currentHashes[row.uri] = hash
-                        byHash.getOrPut(hash) { mutableListOf() }.add(row)
-                    }
-                    if (index % 10 == 0 || index == rowsToIndex.lastIndex) backupProgressText = "Matching library videos · ${index + 1} of ${rowsToIndex.size}"
-                }
-                val unresolved = JSONArray()
-                var restoredCount = 0
-                for (i in 0 until restoreCandidates.length()) {
-                    coroutineContext.ensureActive()
-                    val record = restoreCandidates.getJSONObject(i)
-                    val savedHash = record.optString("sha256")
-                    val uriCandidate = byUri[record.optString("uri")]
-                    val target = if (savedHash.isBlank()) null
-                        else uriCandidate?.takeIf { currentHashes[it.uri] == savedHash }
-                            ?: byHash[savedHash]?.singleOrNull()
-                    val names = record.optJSONArray("tags") ?: JSONArray()
-                    if (target == null) {
-                        unresolved.put(record)
-                        continue
-                    }
-                    val ids = (0 until names.length()).mapNotNull { tagIds[names.optString(it).lowercase()] }.toSet()
-                    if (ids.isNotEmpty()) database.tagDao().editAssignments(listOf(target.uri), ids.toList(), true)
-                    restoredCount++
-                }
-                getSharedPreferences("gallery_library", MODE_PRIVATE).edit()
-                    .putString("pending_tag_restore", unresolved.toString()).apply()
-                val restoredSettings = json.optJSONObject("settings") != null
-                json.optJSONObject("settings")?.let { restorePreferencesBackup(it) }
-                operationNotice = if (restoredSettings)
-                    "Restored tags for $restoredCount videos and app settings. ${unresolved.length()} unmatched video records were kept for later recovery."
-                else "Restored tags for $restoredCount videos. This older backup has no saved app settings. ${unresolved.length()} unmatched video records were kept for later recovery."
+                applyTagBackup(json)
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
                 operationNotice = "Couldn't import this file. Select a valid Gallery tag backup."
             } finally { backupProgressText = null; tagBackupJob = null }
+        }
+    }
+
+    /** Restores tags and settings from a parsed backup. Throws when the backup can't be applied. */
+    private suspend fun applyTagBackup(json: JSONObject) {
+        require(json.optString("format") == "GalleryTagBackup") { "Not a Gallery tag backup" }
+        val importedTags = json.optJSONArray("tags") ?: JSONArray()
+        for (i in 0 until importedTags.length()) database.tagDao().insert(TagEntity(name = importedTags.getString(i)))
+        val tagIds = database.tagDao().getAll().associate { it.name.lowercase() to it.id }
+        val activeRows = database.videoDao().getAll().filter { it.available }
+        val byUri = activeRows.associateBy { it.uri }
+        val importedVideos = json.optJSONArray("videos") ?: JSONArray()
+        val previousPending = runCatching { JSONArray(getSharedPreferences("gallery_library", MODE_PRIVATE)
+            .getString("pending_tag_restore", "[]") ?: "[]") }.getOrDefault(JSONArray())
+        val restoreCandidates = JSONArray()
+        val seenCandidates = mutableSetOf<String>()
+        (0 until previousPending.length()).mapNotNull { previousPending.optJSONObject(it) }
+            .plus((0 until importedVideos.length()).mapNotNull { importedVideos.optJSONObject(it) })
+            .forEach { candidate ->
+                val key = candidate.optString("sha256").ifBlank { candidate.optString("uri") }
+                if (seenCandidates.add(key)) restoreCandidates.put(candidate)
+            }
+        val expectedHashes = (0 until restoreCandidates.length()).mapNotNull { index ->
+            restoreCandidates.optJSONObject(index)?.optString("sha256")?.takeIf { it.isNotBlank() }
+        }.toSet()
+        val candidateSizes = (0 until restoreCandidates.length()).mapNotNull { index ->
+            restoreCandidates.optJSONObject(index)?.takeIf { it.optString("sha256").isNotBlank() }
+                ?.optLong("size", -1L)?.takeIf { it >= 0L }
+        }.toSet()
+        val rowsToIndex = activeRows.filter { row ->
+            expectedHashes.isNotEmpty() && (
+                row.contentHash?.let { it in expectedHashes } == true || candidateSizes.isEmpty() || row.size in candidateSizes
+            )
+        }
+        val currentHashes = HashMap<String, String>()
+        val byHash = HashMap<String, MutableList<VideoEntity>>()
+        rowsToIndex.forEachIndexed { index, row ->
+            val hash = row.contentHash ?: hashVideoCancellable(Uri.parse(row.uri))?.also {
+                database.videoDao().updateContentHash(row.uri, it)
+            }
+            if (!hash.isNullOrBlank()) {
+                currentHashes[row.uri] = hash
+                byHash.getOrPut(hash) { mutableListOf() }.add(row)
+            }
+            if (index % 10 == 0 || index == rowsToIndex.lastIndex) backupProgressText = "Matching library videos · ${index + 1} of ${rowsToIndex.size}"
+        }
+        val unresolved = JSONArray()
+        var restoredCount = 0
+        for (i in 0 until restoreCandidates.length()) {
+            coroutineContext.ensureActive()
+            val record = restoreCandidates.getJSONObject(i)
+            val savedHash = record.optString("sha256")
+            val uriCandidate = byUri[record.optString("uri")]
+            val target = if (savedHash.isBlank()) null
+                else uriCandidate?.takeIf { currentHashes[it.uri] == savedHash }
+                    ?: byHash[savedHash]?.singleOrNull()
+            val names = record.optJSONArray("tags") ?: JSONArray()
+            if (target == null) {
+                unresolved.put(record)
+                continue
+            }
+            val ids = (0 until names.length()).mapNotNull { tagIds[names.optString(it).lowercase()] }.toSet()
+            if (ids.isNotEmpty()) database.tagDao().editAssignments(listOf(target.uri), ids.toList(), true)
+            restoredCount++
+        }
+        getSharedPreferences("gallery_library", MODE_PRIVATE).edit()
+            .putString("pending_tag_restore", unresolved.toString()).apply()
+        val restoredSettings = json.optJSONObject("settings") != null
+        json.optJSONObject("settings")?.let { restorePreferencesBackup(it) }
+        operationNotice = if (restoredSettings)
+            "Restored tags for $restoredCount videos and app settings. ${unresolved.length()} unmatched video records were kept for later recovery."
+        else "Restored tags for $restoredCount videos. This older backup has no saved app settings. ${unresolved.length()} unmatched video records were kept for later recovery."
+    }
+
+    private fun scheduleAutoBackup(delayMs: Long = AUTO_BACKUP_DELAY_MS) {
+        autoBackupJob?.cancel()
+        autoBackupJob = lifecycleScope.launch {
+            if (delayMs > 0) delay(delayMs)
+            writeAutoBackup()
+        }
+    }
+
+    private suspend fun writeAutoBackup() {
+        if (!autoBackupReady || tagBackupJob?.isActive == true || !AutoBackupStore.canWrite()) return
+        try {
+            val (document, _) = buildTagBackupDocument()
+            withContext(Dispatchers.IO) { AutoBackupStore.saveIfChanged(document) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // Best effort: the next change or leaving the app tries again.
+        } finally { backupProgressText = null }
+    }
+
+    /** Runs on launch: offers to restore when the library is empty and an automatic backup exists. */
+    private suspend fun checkForRestorePrompt() {
+        val alreadyAnswered = getSharedPreferences("gallery_library", MODE_PRIVATE).getBoolean("auto_restore_handled", false)
+        val hasBackups = withContext(Dispatchers.IO) { AutoBackupStore.validBackups().isNotEmpty() }
+        val libraryEmpty = database.tagDao().getAll().isEmpty()
+        if (!alreadyAnswered && hasBackups && libraryEmpty) restorePromptVisible = true
+        else autoBackupReady = true
+    }
+
+    private fun answerRestorePrompt(restore: Boolean) {
+        restorePromptVisible = false
+        getSharedPreferences("gallery_library", MODE_PRIVATE).edit().putBoolean("auto_restore_handled", true).apply()
+        if (restore) restoreLatestAutoBackup() else autoBackupReady = true
+    }
+
+    /** Restores the newest backup that can be read and applied, falling back to older ones. */
+    private fun restoreLatestAutoBackup() {
+        tagBackupJob?.cancel()
+        tagBackupJob = lifecycleScope.launch {
+            backupProgressText = "Restoring automatic backup…"
+            try {
+                val backups = withContext(Dispatchers.IO) { AutoBackupStore.validBackups() }
+                var restored: java.io.File? = null
+                for ((file, json) in backups) {
+                    try {
+                        applyTagBackup(json)
+                        restored = file
+                        break
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        continue
+                    }
+                }
+                operationNotice = when {
+                    restored != null -> "Restored tags and settings from ${restored.name}."
+                    backups.isEmpty() -> "No automatic backups were found."
+                    else -> "No automatic backup could be restored. Damaged backups were skipped."
+                }
+            } finally {
+                backupProgressText = null
+                tagBackupJob = null
+                autoBackupReady = true
+            }
         }
     }
 
@@ -1909,6 +1768,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun saveShortsPreferences(preferences: ShortsPreferencesEntity) {
+        scheduleAutoBackup()
         shortsPreferences = preferences
         lifecycleScope.launch { database.shortsDao().savePreferences(preferences) }
     }
@@ -2128,6 +1988,7 @@ class MainActivity : ComponentActivity() {
     } catch (_: Exception) { null }
 
     private fun editTags(videoUris: Set<String>, tagIds: Set<Long>, add: Boolean) {
+        scheduleAutoBackup()
         if (videoUris.isNotEmpty() && tagIds.isNotEmpty()) lifecycleScope.launch {
             database.tagDao().editAssignments(videoUris.toList(), tagIds.toList(), add)
         }
@@ -3490,6 +3351,17 @@ private fun LibraryScreen(
 
     LaunchedEffect(currentTab) {
         if (currentTab == LibraryTab.BROWSER || currentTab == LibraryTab.SHORTS) { showAppSettings = false; settingsPage = null }
+        if (currentTab != LibraryTab.TAGS && settingsPage == "tagsNested") settingsPage = null
+    }
+    val tagsOpenedFromSettings = settingsPage == "tagsNested" && !showAppSettings && currentTab == LibraryTab.TAGS
+    BackHandler(enabled = tagsOpenedFromSettings) { showAppSettings = true; settingsPage = null; currentTab = LibraryTab.FOLDERS }
+    if (tagsOpenedFromSettings) Box(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 12.dp, end = 12.dp, top = 12.dp)) {
+        Row(Modifier.fillMaxWidth().height(52.dp).background(MaterialTheme.colorScheme.background), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { showAppSettings = true; settingsPage = null; currentTab = LibraryTab.FOLDERS }) {
+                Icon(Icons.Default.ArrowBack, contentDescription = "Back to settings")
+            }
+            Text("Tags", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1)
+        }
     }
     if (showAppSettings) GallerySettingsDialog(
         onDismiss = { showAppSettings = false },
@@ -3508,7 +3380,7 @@ private fun LibraryScreen(
         hiddenVideoCount = videos.count { it.hidden },
         onExportTags = onRequestTagBackupExport, onImportTags = onRequestTagBackupImport,
         onOpenShorts = { showAppSettings = false; currentTab = LibraryTab.SHORTS },
-        onOpenTags = { settingsPage = "tagsNested"; currentTab = LibraryTab.TAGS; selectionMode = false }
+        onOpenTags = { showAppSettings = false; settingsPage = "tagsNested"; currentTab = LibraryTab.TAGS; selectionMode = false }
     )
     if (showHiddenVideos) AlertDialog(
         onDismissRequest = { showHiddenVideos = false },
@@ -6828,6 +6700,15 @@ private fun GallerySettingsDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         GalleryButton(onClick = onExportTags, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Export tag backup") }
                         GalleryButton(onClick = onImportTags, modifier = Modifier.fillMaxWidth()) { Text("Restore tag backup") }
+                        val autoBackups = remember(page) { AutoBackupStore.list() }
+                        Text(
+                            when {
+                                !AutoBackupStore.canWrite() -> "Automatic backups need all-files access. Allow it in Android settings so backups survive uninstalling the app."
+                                autoBackups.isEmpty() -> "Automatic backups are saved to ${AutoBackupStore.DISPLAY_PATH} after your tags or settings change."
+                                else -> "${autoBackups.size} of ${AutoBackupStore.MAX_BACKUPS} automatic backups kept in ${AutoBackupStore.DISPLAY_PATH}."
+                            },
+                            Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     "duplicates" -> {
                         SettingsSectionTitle("Duplicate cleanup", "Find exact matches, then review before removing files.")
